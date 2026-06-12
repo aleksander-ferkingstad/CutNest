@@ -1,0 +1,110 @@
+"""Click-based command-line entry point."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from pathlib import Path
+
+import click
+
+from cutnest import __version__
+from cutnest.expand import expand
+from cutnest.loader import ProjectError, load_project
+from cutnest.pack.registry import get_strategy
+from cutnest.render.pdf import render_pdf
+
+_OPTIMIZER_CHOICES = ("waste", "cuts", "per-assembly", "first-assembly")
+
+
+@click.command()
+@click.argument(
+    "project_file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=Path("cutlist.toml"),
+)
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Path to write the cutting plan PDF (default: <project>.pdf next to PROJECT_FILE).",
+)
+@click.option(
+    "--test-fit",
+    is_flag=True,
+    default=False,
+    help="Lay out exactly one of each target assembly (prototype run).",
+)
+@click.option(
+    "--optimizer",
+    type=click.Choice(_OPTIMIZER_CHOICES),
+    default=None,
+    help="Override [options].optimizer for this run.",
+)
+@click.option(
+    "-v",
+    "--verbose",
+    is_flag=True,
+    default=False,
+    help="Show solver warnings and per-sheet statistics.",
+)
+@click.version_option(__version__, package_name="cutnest")
+def main(
+    project_file: Path,
+    output: Path | None,
+    test_fit: bool,
+    optimizer: str | None,
+    verbose: bool,
+) -> None:
+    """Solve the cut list described in PROJECT_FILE (default ./cutlist.toml)."""
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.WARNING,
+        format="%(levelname)s: %(message)s",
+    )
+
+    try:
+        project = load_project(project_file)
+    except ProjectError as e:
+        click.echo(str(e), err=True)
+        sys.exit(2)
+
+    chosen = optimizer or project.options.optimizer
+    try:
+        strategy = get_strategy(chosen)
+    except NotImplementedError as e:
+        click.echo(f"error: {e}", err=True)
+        sys.exit(3)
+    except ValueError as e:
+        click.echo(f"error: {e}", err=True)
+        sys.exit(2)
+
+    plan = expand(project, test_fit=test_fit)
+    solution = strategy.solve(plan, project.options)
+
+    out_path = output if output is not None else project_file.with_suffix(".pdf")
+    render_pdf(solution, project, out_path)
+
+    stats = solution.stats()
+    click.echo(f"wrote {out_path}")
+    click.echo(f"  strategy:       {stats['strategy']}")
+    click.echo(f"  sheets used:    {stats['sheets_used']}")
+    click.echo(f"  parts placed:   {stats['parts_placed']}")
+    click.echo(f"  parts unplaced: {stats['parts_unplaced']}")
+    click.echo(f"  overall yield:  {stats['total_yield'] * 100:.1f}%")
+
+    if verbose:
+        for sheet in solution.sheets:
+            click.echo(
+                f"    {sheet.stock_id} #{sheet.index + 1}: "
+                f"{len(sheet.placements)} parts, "
+                f"yield {sheet.yield_fraction * 100:.1f}%"
+            )
+
+    if solution.unplaced:
+        click.echo(f"warning: {len(solution.unplaced)} part(s) could not be placed", err=True)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

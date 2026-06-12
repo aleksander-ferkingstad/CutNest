@@ -1,0 +1,20 @@
+[project]
+name = "broken-zero-quantity"
+units = "mm"
+
+[stock.plywood-18mm]
+material = "plywood"
+length = 2420
+width = 1200
+thickness = 18
+quantity = 5
+
+[assembly.cab]
+stock = "plywood-18mm"
+parts = [
+    { name = "panel", length = 100, width = 100, quantity = 0 },
+]
+
+[[targets]]
+assembly = "cab"
+quantity = 1

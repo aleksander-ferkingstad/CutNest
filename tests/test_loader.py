@@ -1,0 +1,106 @@
+"""Tests for the TOML loader and pydantic models."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from cutnest.loader import ProjectError, load_project
+from cutnest.model import Oversize, Part
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+FULL_SAMPLE = FIXTURES / "full_sample.toml"
+
+
+def test_loads_repo_cutlist() -> None:
+    project = load_project(REPO_ROOT / "cutlist.toml")
+
+    # The live cutlist.toml is user-editable; just assert it parses and that
+    # the basic top-level structure is sane.
+    assert project.project.name
+    assert project.project.units == "mm"
+    assert project.stock
+    assert project.assembly
+    assert project.targets
+
+
+def test_loads_full_sample_fixture() -> None:
+    project = load_project(FULL_SAMPLE)
+
+    assert project.project.name == "kitchen-cabinets"
+    assert set(project.stock) == {"plywood-18mm", "hardboard-6mm"}
+    assert set(project.assembly) == {"60cm-cabinet", "80cm-cabinet"}
+    assert project.stock["plywood-18mm"].quantity == 10
+    assert project.options.optimizer == "waste"
+    assert project.options.kerf == pytest.approx(2.2)
+    assert [t.assembly for t in project.targets] == ["60cm-cabinet", "80cm-cabinet"]
+
+
+def test_oversize_int_normalizes_to_pair() -> None:
+    project = load_project(FULL_SAMPLE)
+    door = next(p for p in project.assembly["80cm-cabinet"].parts if p.name == "door")
+    assert door.oversize == Oversize(length=2.0, width=2.0)
+
+
+def test_per_part_stock_override() -> None:
+    project = load_project(FULL_SAMPLE)
+    back = next(p for p in project.assembly["60cm-cabinet"].parts if p.name == "back")
+    assert back.stock == "hardboard-6mm"
+    resolved = project.resolved_stock_for("60cm-cabinet", back)
+    assert resolved.id == "hardboard-6mm"
+
+
+def test_default_stock_used_when_part_has_none() -> None:
+    project = load_project(FULL_SAMPLE)
+    side = next(p for p in project.assembly["60cm-cabinet"].parts if p.name == "side panel")
+    assert side.stock is None
+    resolved = project.resolved_stock_for("60cm-cabinet", side)
+    assert resolved.id == "plywood-18mm"
+
+
+@pytest.mark.parametrize(
+    ("fixture", "needle"),
+    [
+        ("missing_assembly.toml", "unknown assembly"),
+        ("missing_stock.toml", "unknown stock"),
+        ("part_too_big.toml", "does not fit"),
+        ("no_resolvable_stock.toml", "no stock"),
+        ("zero_quantity.toml", "greater than 0"),
+    ],
+)
+def test_validation_failures(fixture: str, needle: str) -> None:
+    with pytest.raises(ProjectError) as excinfo:
+        load_project(FIXTURES / fixture)
+    assert needle in str(excinfo.value)
+
+
+def test_missing_file() -> None:
+    with pytest.raises(ProjectError, match="not found"):
+        load_project(FIXTURES / "does-not-exist.toml")
+
+
+@given(
+    name=st.text(min_size=1, max_size=20).filter(lambda s: s.strip()),
+    length=st.floats(min_value=1.0, max_value=1000.0, allow_nan=False),
+    width=st.floats(min_value=1.0, max_value=1000.0, allow_nan=False),
+    quantity=st.integers(min_value=1, max_value=100),
+)
+def test_part_round_trip(name: str, length: float, width: float, quantity: int) -> None:
+    part = Part(name=name, length=length, width=width, quantity=quantity)
+    assert part.length == length
+    assert part.width == width
+    assert part.quantity == quantity
+    again = Part.model_validate(part.model_dump())
+    assert again == part
+
+
+@given(
+    oversize=st.floats(min_value=0.0, max_value=50.0, allow_nan=False),
+)
+def test_oversize_scalar_normalized(oversize: float) -> None:
+    part = Part(name="p", length=10, width=10, quantity=1, oversize=oversize)  # type: ignore[arg-type]
+    assert part.oversize == Oversize(length=oversize, width=oversize)

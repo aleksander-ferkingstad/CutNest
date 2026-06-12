@@ -1,0 +1,160 @@
+"""Tests for the waste-minimizing packer and the strategy registry."""
+
+from __future__ import annotations
+
+from itertools import combinations
+from pathlib import Path
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from cutnest.expand import PartInstance, Plan, expand
+from cutnest.loader import load_project
+from cutnest.model import Options, Stock
+from cutnest.pack.registry import get_strategy, implemented_strategies
+from cutnest.pack.waste import WasteStrategy
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _project():
+    return load_project(REPO_ROOT / "cutlist.toml")
+
+
+def test_registry_returns_waste_strategy() -> None:
+    s = get_strategy("waste")
+    assert isinstance(s, WasteStrategy)
+    assert "waste" in implemented_strategies()
+
+
+@pytest.mark.parametrize("name", ["per-assembly", "first-assembly"])
+def test_planned_strategies_raise_not_implemented(name: str) -> None:
+    with pytest.raises(NotImplementedError, match="not yet implemented"):
+        get_strategy(name)
+
+
+def test_unknown_strategy_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="unknown optimizer"):
+        get_strategy("nonsense")
+
+
+def test_waste_packs_sample_project_fully() -> None:
+    project = _project()
+    plan = expand(project)
+    solution = WasteStrategy().solve(plan, project.options)
+
+    assert solution.parts_placed == len(plan)
+    assert solution.unplaced == ()
+    # Cannot use more sheets than the stock allows.
+    for stock_id, stock in project.stock.items():
+        used = sum(1 for s in solution.sheets if s.stock_id == stock_id)
+        assert used <= stock.quantity, (
+            f"used {used} sheets of {stock_id} but only {stock.quantity} available"
+        )
+
+
+def test_placements_stay_inside_sheet() -> None:
+    project = _project()
+    plan = expand(project)
+    solution = WasteStrategy().solve(plan, project.options)
+
+    for sheet in solution.sheets:
+        for p in sheet.placements:
+            assert p.x >= 0
+            assert p.y >= 0
+            assert p.x + p.length <= sheet.length + 1e-6
+            assert p.y + p.width <= sheet.width + 1e-6
+
+
+def test_placements_do_not_overlap() -> None:
+    project = _project()
+    plan = expand(project)
+    solution = WasteStrategy().solve(plan, project.options)
+
+    for sheet in solution.sheets:
+        for a, b in combinations(sheet.placements, 2):
+            assert not _overlap(a, b), (
+                f"overlap on sheet {sheet.stock_id}#{sheet.index}: {a} vs {b}"
+            )
+
+
+def test_stats_shape_and_yield_within_bounds() -> None:
+    project = _project()
+    plan = expand(project)
+    solution = WasteStrategy().solve(plan, project.options)
+
+    stats = solution.stats()
+    assert stats["strategy"] == "waste"
+    assert stats["parts_placed"] == len(plan)
+    assert stats["parts_unplaced"] == 0
+    assert stats["sheets_used"] == solution.sheets_used
+    assert 0.0 < stats["total_yield"] <= 1.0
+
+
+def test_test_fit_uses_fewer_sheets() -> None:
+    project = _project()
+    full = WasteStrategy().solve(expand(project), project.options)
+    proto = WasteStrategy().solve(expand(project, test_fit=True), project.options)
+
+    assert proto.parts_placed < full.parts_placed
+    assert proto.sheets_used <= full.sheets_used
+
+
+def _overlap(a, b) -> bool:
+    if a.x + a.length <= b.x + 1e-9 or b.x + b.length <= a.x + 1e-9:
+        return False
+    return not (a.y + a.width <= b.y + 1e-9 or b.y + b.width <= a.y + 1e-9)
+
+
+# --- Hypothesis property: small random part lists always fully place ----------
+
+_STOCK = Stock(
+    id="test-stock",
+    material="plywood",
+    length=1000.0,
+    width=1000.0,
+    thickness=10.0,
+    quantity=10,
+)
+
+
+@given(
+    parts=st.lists(
+        st.tuples(
+            st.floats(min_value=10.0, max_value=200.0, allow_nan=False),
+            st.floats(min_value=10.0, max_value=200.0, allow_nan=False),
+        ),
+        min_size=1,
+        max_size=12,
+    ),
+    allow_rotation=st.booleans(),
+)
+@settings(max_examples=30, suppress_health_check=[HealthCheck.too_slow])
+def test_small_random_parts_are_all_placed(
+    parts: list[tuple[float, float]], allow_rotation: bool
+) -> None:
+    """Up to 12 small parts on a generous sheet must always be fully packed."""
+    instances = tuple(
+        PartInstance(
+            assembly_id="t",
+            assembly_index=0,
+            target_index=0,
+            part_id=i,
+            part_name=f"p{i}",
+            stock_id=_STOCK.id,
+            length=length,
+            width=width,
+        )
+        for i, (length, width) in enumerate(parts)
+    )
+    plan = Plan(
+        instances=instances,
+        stocks={_STOCK.id: _STOCK},
+        by_stock={_STOCK.id: instances},
+    )
+    options = Options(allow_rotation=allow_rotation, kerf=2.0)
+    solution = WasteStrategy().solve(plan, options)
+
+    assert solution.parts_placed == len(instances)
+    assert solution.unplaced == ()
