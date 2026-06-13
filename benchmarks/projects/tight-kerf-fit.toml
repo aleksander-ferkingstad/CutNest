@@ -1,0 +1,63 @@
+[project]
+name = "tight-kerf-fit"
+units = "mm"
+
+# A geometrically tight project: parts sized so the packer should fit
+# them *exactly* into the sheet given the declared kerf. Catches kerf
+# rounding bugs (a stray +0.1 mm anywhere in the model would knock
+# parts off the sheet and trip the bench gate via either an extra
+# sheet or an unplaced part).
+#
+# Math, with kerf=4 and trim_edge=0 (the kerf model is "gap between
+# parts, not inflation on each part" -- see tests/test_cuts.py for
+# the protective unit test):
+#
+#   sheet length      = 1004
+#   sheet width       = 1004
+#   parts per row     = 2  -> 2 * 500 + 1 * 4 = 1004  (exact fit)
+#   parts per column  = 2  -> 2 * 500 + 1 * 4 = 1004  (exact fit)
+#   -> 4 parts of 500x500 fill a single 1004x1004 sheet
+#
+# Yield is (4 * 500 * 500) / (1004 * 1004) = 1_000_000 / 1_008_016
+# ~= 99.2%, the theoretical maximum for the layout. Any regression
+# that adds a sliver of phantom kerf anywhere will either spill to
+# a second sheet or leave a part unplaced.
+#
+# Strategy split, honest documentation: `cuts` (kerf-as-gap) places
+# all 4 parts on one sheet at 99.2% yield -- the predicted behaviour.
+# `waste` (kerf-as-per-part-inflation, the rectpack model) inflates
+# each 500 mm side to 504 mm, which means only one inflated part
+# fits per inflated row (504+504 = 1008 > 1004), and the project
+# spills to 2 sheets with 2 parts unplaced. This isn't a bug we
+# introduce here; it's a latent flaw in the waste kerf model that
+# this benchmark now pins so any future kerf rework will be measured
+# against it. Fixing the waste kerf model is tracked in Phase 0.
+
+[stock.exact-fit-stock]
+material  = "mdf"
+length    = 1004
+width     = 1004
+thickness = 18
+quantity  = 2          # one extra in case a future packer experiment
+                       # needs the headroom; today only one is used.
+
+
+[assembly.tile]
+stock = "exact-fit-stock"
+parts = [
+    { id = 1, name = "tile", length = 500, width = 500, quantity = 4 },
+]
+
+
+[[targets]]
+assembly = "tile"
+quantity = 1
+
+
+[options]
+optimizer      = "cuts"
+kerf           = 4.0     # exactly half a saw blade's worth, twice
+cut_method     = "guillotine"
+allow_rotation = true
+respect_grain  = false
+trim_edge      = 0       # keep the math head-arithmetic friendly

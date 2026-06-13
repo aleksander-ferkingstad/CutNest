@@ -1,7 +1,7 @@
 {
   "schema_version": 5,
   "cutnest_version": "0.1.0",
-  "generated_at": "2026-06-13T21:10:33+00:00",
+  "generated_at": "2026-06-13T21:12:54+00:00",
   "projects": {
     "bookshelf-simple": {
       "parts_total": 27,
@@ -343,6 +343,48 @@
           ],
           "largest_offcut_ratio": 1.34,
           "cuts_total": 38
+        }
+      }
+    },
+    "tight-kerf-fit": {
+      "parts_total": 4,
+      "strategies": {
+        "cuts": {
+          "sheets_used": 1,
+          "parts_placed": 4,
+          "parts_unplaced": 0,
+          "total_yield": 0.992,
+          "yield_per_sheet": [
+            0.992
+          ],
+          "sheets_per_stock": {
+            "exact-fit-stock": 1
+          },
+          "largest_offcut": [
+            4.0,
+            1004.0
+          ],
+          "largest_offcut_ratio": 251.0,
+          "cuts_total": 3
+        },
+        "waste": {
+          "sheets_used": 2,
+          "parts_placed": 2,
+          "parts_unplaced": 2,
+          "total_yield": 0.248,
+          "yield_per_sheet": [
+            0.248,
+            0.248
+          ],
+          "sheets_per_stock": {
+            "exact-fit-stock": 2
+          },
+          "largest_offcut": [
+            1004.0,
+            504.0
+          ],
+          "largest_offcut_ratio": 1.99,
+          "cuts_total": 4
         }
       }
     },

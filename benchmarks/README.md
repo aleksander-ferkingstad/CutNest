@@ -29,6 +29,7 @@ Each project file is a regular CutNest `cutlist.toml`. The file stem
 | `grain-locked` | Shelf unit with per-part `grain` + `respect_grain=true`. Pins both packers' orientation logic. |
 | `with-oversize` | Edge-banded cabinet doors mixed with un-banded sides. Exercises both `oversize` syntaxes (scalar uniform + per-axis dict). |
 | `cost-weighted` | Drawer boxes with priced plywood + hardboard. Locks in `total_cost` aggregation across multiple priced stocks (and exposes a real cost gap between `cuts` and `waste`). |
+| `tight-kerf-fit` | 4 parts sized to *exactly* tile a 1004x1004 sheet at kerf=4. Catches kerf rounding bugs; also pins the known waste-vs-cuts behavioural split on tight fits. |
 
 Add a new project by dropping `benchmarks/projects/<name>.toml`, then
 running `uv run cutnest-bench --update` to record its baseline numbers.
