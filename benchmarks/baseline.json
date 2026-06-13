@@ -1,7 +1,7 @@
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "cutnest_version": "0.1.0",
-  "generated_at": "2026-06-13T09:37:56+00:00",
+  "generated_at": "2026-06-13T09:43:58+00:00",
   "projects": {
     "bookshelf-simple": {
       "parts_total": 27,
@@ -24,6 +24,7 @@
             740.0,
             940.0
           ],
+          "largest_offcut_ratio": 1.27,
           "cuts_total": 79
         },
         "waste": {
@@ -44,6 +45,7 @@
             1594.0,
             1220.0
           ],
+          "largest_offcut_ratio": 1.31,
           "cuts_total": 75
         }
       }
@@ -70,6 +72,7 @@
             362.0,
             1896.0
           ],
+          "largest_offcut_ratio": 5.24,
           "cuts_total": 294
         },
         "waste": {
@@ -91,6 +94,7 @@
             2170.0,
             1635.0
           ],
+          "largest_offcut_ratio": 1.33,
           "cuts_total": 314
         }
       }
@@ -117,6 +121,7 @@
             1877.0,
             1220.0
           ],
+          "largest_offcut_ratio": 1.54,
           "cuts_total": 92
         },
         "waste": {
@@ -137,6 +142,7 @@
             1028.0,
             1220.0
           ],
+          "largest_offcut_ratio": 1.19,
           "cuts_total": 81
         }
       }
@@ -164,6 +170,7 @@
             375.6,
             1200.0
           ],
+          "largest_offcut_ratio": 3.19,
           "cuts_total": 164
         },
         "waste": {
@@ -186,6 +193,7 @@
             600.0,
             480.0
           ],
+          "largest_offcut_ratio": 1.25,
           "cuts_total": 180
         }
       }
@@ -210,6 +218,7 @@
             600.0,
             1011.0
           ],
+          "largest_offcut_ratio": 1.69,
           "cuts_total": 597
         },
         "waste": {
@@ -229,6 +238,7 @@
             1436.0,
             617.0
           ],
+          "largest_offcut_ratio": 2.33,
           "cuts_total": 659
         }
       }
@@ -257,6 +267,7 @@
             800.0,
             820.0
           ],
+          "largest_offcut_ratio": 1.02,
           "cuts_total": 84
         },
         "waste": {
@@ -280,6 +291,7 @@
             1637.0,
             800.0
           ],
+          "largest_offcut_ratio": 2.05,
           "cuts_total": 80
         }
       }

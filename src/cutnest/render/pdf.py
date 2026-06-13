@@ -315,18 +315,26 @@ def _draw_summary(fig: Figure, project: Project, solution: Solution) -> None:
 
     # Largest recoverable offcut per sheet — the biggest single piece of
     # waste the cutter can save without re-stacking offcuts. Sheets that
-    # are perfectly packed don't get a line (nothing to save).
+    # are perfectly packed (or whose only offcuts are below
+    # `min_offcut_to_track`) don't get a line.
+    min_side = project.options.min_offcut_to_track
     offcuts = [
-        (sheet, region) for sheet, region in largest_offcut_per_sheet(solution.sheets) if region
+        (sheet, region)
+        for sheet, region in largest_offcut_per_sheet(solution.sheets, min_side=min_side)
+        if region
     ]
     if offcuts:
         lines.append("")
         lines.append("Largest offcut per sheet:")
         # Right-align dimensions in a fixed column so the eye can scan
-        # for the biggest piece quickly.
+        # for the biggest piece quickly; aspect ratio sits in its own
+        # column on the right (1.0 = square, larger = more sliver-like).
         for sheet, region in offcuts:
             tag = f"sheet {sheet.index + 1} ({sheet.stock_id})"
-            lines.append(f"  {tag:<28}  {region.length:>5.0f} x {region.width:>5.0f} mm")
+            lines.append(
+                f"  {tag:<28}  {region.length:>5.0f} x {region.width:>5.0f} mm   "
+                f"ratio {region.aspect_ratio:>4.2f}"
+            )
 
     fig.text(
         0.08,

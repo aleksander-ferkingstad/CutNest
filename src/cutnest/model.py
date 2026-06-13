@@ -109,6 +109,11 @@ class Options(BaseModel):
     allow_rotation: bool = True
     respect_grain: bool = False
     trim_edge: NonNegativeFloat = 0.0
+    # Offcuts whose shorter edge is below this threshold (mm) don't
+    # count as recoverable scrap when scoring the largest offcut.
+    # Default 0 = no filter; raise it to the smallest part width your
+    # shop will reuse (e.g. 50-100 mm for cabinet offcuts).
+    min_offcut_to_track: NonNegativeFloat = 0.0
 
 
 class Project(BaseModel):

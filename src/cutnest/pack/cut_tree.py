@@ -58,6 +58,20 @@ class Region:
     def area(self) -> float:
         return self.length * self.width
 
+    @property
+    def aspect_ratio(self) -> float:
+        """Long-side / short-side. 1.0 = square; larger = more sliver-like.
+
+        Cuttability proxy: a 1000x100 strip (ratio 10:1) is much less
+        useful than a 500x400 piece (1.25:1) even though the area is
+        comparable, because most cabinet parts don't fit a thin sliver.
+        """
+        long = max(self.length, self.width)
+        short = min(self.length, self.width)
+        if short <= 0:
+            return float("inf")
+        return long / short
+
 
 @dataclass(frozen=True)
 class PartLeaf:
@@ -110,7 +124,7 @@ def iter_leaves(node: CutNode) -> Iterator[CutNode]:
         yield node
 
 
-def largest_offcut(tree: CutNode) -> Region | None:
+def largest_offcut(tree: CutNode, *, min_side: float = 0.0) -> Region | None:
     """Return the largest empty region in the cut tree, or None if perfectly packed.
 
     This is the biggest single piece of waste the cutter can save without
@@ -120,29 +134,37 @@ def largest_offcut(tree: CutNode) -> Region | None:
     reusable material than a sheet with the same total waste fragmented
     across many small pieces, even though both have the same yield %.
 
+    ``min_side`` (mm) filters out offcuts whose *shorter* edge is below
+    the threshold — a 1000x10 mm sliver is technically a big offcut but
+    not usable for anything, so it shouldn't count as recoverable. The
+    short-side test (rather than area) matches the real constraint: any
+    woodworking part has a minimum width.
+
     Note that small kerf-thin slivers between adjacent parts also show up
-    as empty leaves; they're never the largest, so they don't affect the
-    result. A future filter on minimum useful offcut size (see
-    ``min_offcut_to_track`` in the roadmap) will unlock complementary
-    metrics like total recoverable area above threshold.
+    as empty leaves; with ``min_side > 0`` they're filtered out, otherwise
+    they're simply never the largest so they don't affect the result.
     """
     largest: Region | None = None
     for leaf in iter_leaves(tree):
         if not isinstance(leaf, EmptyLeaf):
+            continue
+        if min_side > 0 and min(leaf.region.length, leaf.region.width) < min_side:
             continue
         if largest is None or leaf.region.area > largest.area:
             largest = leaf.region
     return largest
 
 
-def largest_offcut_per_sheet(sheets: Iterable[Sheet]) -> list[tuple[Sheet, Region | None]]:
+def largest_offcut_per_sheet(
+    sheets: Iterable[Sheet], *, min_side: float = 0.0
+) -> list[tuple[Sheet, Region | None]]:
     """Apply :func:`largest_offcut` to every sheet, preserving input order.
 
     Builds the cut tree once per sheet. Returns ``(sheet, region | None)``
     pairs so callers can format per-sheet output without having to thread
     the sheet handle through themselves.
     """
-    return [(sheet, largest_offcut(build_cut_tree(sheet))) for sheet in sheets]
+    return [(sheet, largest_offcut(build_cut_tree(sheet), min_side=min_side)) for sheet in sheets]
 
 
 def count_cuts(tree: CutNode) -> int:

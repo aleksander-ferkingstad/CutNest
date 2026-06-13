@@ -92,3 +92,8 @@ respect_grain  = false              # if true, parts with `grain` set cannot
                                     # be rotated against their grain.
 # trim_edge    = 0                  # optional: trim this much off every
                                     # sheet edge before packing.
+# min_offcut_to_track = 0           # optional: offcuts narrower than this
+                                    # (mm, shorter edge) are ignored when
+                                    # scoring the largest reusable offcut.
+                                    # Pick the smallest part width your
+                                    # shop will actually reuse (e.g. 50).
