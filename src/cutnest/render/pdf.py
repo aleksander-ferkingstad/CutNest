@@ -10,7 +10,7 @@ from matplotlib.patches import Rectangle
 
 from cutnest.model import Project
 from cutnest.pack.base import Sheet, Solution
-from cutnest.pack.cut_tree import CutBranch, CutNode, build_cut_tree
+from cutnest.pack.cut_tree import CutBranch, CutNode, build_cut_tree, largest_offcut_per_sheet
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
@@ -308,6 +308,21 @@ def _draw_summary(fig: Figure, project: Project, solution: Solution) -> None:
             f"  {stock_id:<20} sheets {int(agg['sheets'])}/{available}   "
             f"parts {int(agg['parts'])}   yield {yld:.1f}%"
         )
+
+    # Largest recoverable offcut per sheet — the biggest single piece of
+    # waste the cutter can save without re-stacking offcuts. Sheets that
+    # are perfectly packed don't get a line (nothing to save).
+    offcuts = [
+        (sheet, region) for sheet, region in largest_offcut_per_sheet(solution.sheets) if region
+    ]
+    if offcuts:
+        lines.append("")
+        lines.append("Largest offcut per sheet:")
+        # Right-align dimensions in a fixed column so the eye can scan
+        # for the biggest piece quickly.
+        for sheet, region in offcuts:
+            tag = f"sheet {sheet.index + 1} ({sheet.stock_id})"
+            lines.append(f"  {tag:<28}  {region.length:>5.0f} x {region.width:>5.0f} mm")
 
     fig.text(
         0.08,

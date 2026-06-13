@@ -32,7 +32,7 @@ fat strips of width ``kerf`` if needed for richer rendering.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -133,6 +133,16 @@ def largest_offcut(tree: CutNode) -> Region | None:
         if largest is None or leaf.region.area > largest.area:
             largest = leaf.region
     return largest
+
+
+def largest_offcut_per_sheet(sheets: Iterable[Sheet]) -> list[tuple[Sheet, Region | None]]:
+    """Apply :func:`largest_offcut` to every sheet, preserving input order.
+
+    Builds the cut tree once per sheet. Returns ``(sheet, region | None)``
+    pairs so callers can format per-sheet output without having to thread
+    the sheet handle through themselves.
+    """
+    return [(sheet, largest_offcut(build_cut_tree(sheet))) for sheet in sheets]
 
 
 def _build(region: Region, placements: list[Placement]) -> CutNode:
