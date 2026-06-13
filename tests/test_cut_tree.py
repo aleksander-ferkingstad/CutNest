@@ -411,6 +411,51 @@ def test_largest_margin_peeled_first_when_multiple_margins_compete() -> None:
     assert (biggest.length, biggest.width) == (900.0, 800.0)
 
 
+def test_count_cuts_kerf_discounts_inter_part_sliver_peels() -> None:
+    # Three parts in a row with a 2.2 mm kerf gap between them. The
+    # tree separates them with two cuts at the part boundaries and
+    # peels a 2.2-mm-wide empty sliver in front of each trailing part.
+    # Without kerf-discount the count is inflated; passing the kerf
+    # collapses those phantom peels.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=200.0, width=600.0),
+        _placement(1, x=202.2, y=0.0, length=200.0, width=600.0),
+        _placement(2, x=404.4, y=0.0, length=200.0, width=600.0),
+    ]
+    sheet = _make_sheet(parts, length=604.4, width=600.0)
+    tree = build_cut_tree(sheet)
+
+    # Raw tree count: 2 separating cuts + 2 kerf-peel sliver branches.
+    assert count_cuts(tree) == 4
+    # Kerf-discounted count: just the 2 real separating cuts.
+    assert count_cuts(tree, kerf=2.2) == 2
+
+
+def test_count_cuts_kerf_discount_keeps_genuine_offcut_peels() -> None:
+    # A single part with a generous right margin: that peel produces a
+    # wide empty leaf and must NOT be discounted as a kerf sliver no
+    # matter how the kerf is set.
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 200.0, 600.0)], length=1000.0, width=600.0)
+    tree = build_cut_tree(sheet)
+    # One real peel (the 800 x 600 right strip).
+    assert count_cuts(tree) == 1
+    assert count_cuts(tree, kerf=2.2) == 1
+
+
+def test_count_cuts_kerf_default_matches_raw_node_count() -> None:
+    # Backward-compatibility: callers that don't pass kerf still get
+    # the raw `CutBranch` count.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=400.0, width=200.0),
+        _placement(1, x=402.2, y=0.0, length=400.0, width=200.0),
+    ]
+    sheet = _make_sheet(parts, length=802.2, width=200.0)
+    tree = build_cut_tree(sheet)
+    # 1 separating cut + 1 kerf-peel = 2 raw branches.
+    assert count_cuts(tree) == 2
+    assert count_cuts(tree, kerf=2.2) == 1
+
+
 # ---------------------------------------------------------------------------
 # Region.aspect_ratio and largest_offcut min_side filter
 # ---------------------------------------------------------------------------

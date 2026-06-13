@@ -132,7 +132,7 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.
     if sheet.placements:
         tree = build_cut_tree(sheet)
         _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
-        cut_count = count_cuts(tree)
+        cut_count = count_cuts(tree, kerf=kerf)
 
     title = f"{project.project.name}  —  sheet {sheet.index + 1}  ({sheet.stock_id})"
     fig.suptitle(title, fontsize=14, y=0.965)

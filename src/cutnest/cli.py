@@ -95,8 +95,10 @@ def main(
 
     # Total saw passes across all sheets, computed from the guillotine
     # cut tree. Complements the yield % with a workflow-cost signal:
-    # same yield + fewer cuts = faster, safer job at the saw.
-    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets))
+    # same yield + fewer cuts = faster, safer job at the saw. Pass
+    # the project's kerf so the count discounts kerf-thin sliver
+    # peels that don't represent extra physical passes.
+    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf))
     click.echo(f"  total cuts:     {cuts_total}")
 
     # Largest recoverable offcut across the whole solution. Complements

@@ -177,31 +177,60 @@ def largest_offcut_per_sheet(
     return [(sheet, largest_offcut(build_cut_tree(sheet), min_side=min_side)) for sheet in sheets]
 
 
-def count_cuts(tree: CutNode) -> int:
-    """Count the guillotine cuts (``CutBranch`` nodes) in ``tree``.
+def count_cuts(tree: CutNode, *, kerf: float = 0.0) -> int:
+    """Count the physical saw passes represented by ``tree``.
 
-    Each internal node in a guillotine cut tree corresponds to exactly one
-    saw cut that splits a region in two, so the count is a faithful proxy
-    for "how many saw passes does this sheet take?". It includes the
-    margin-trim cuts that peel empty waste off a single part as well as
-    the separating cuts between multiple parts; both cost the cutter a
-    real saw pass.
+    Each ``CutBranch`` in a guillotine cut tree corresponds to a region
+    being split in two, but not every branch is a separate saw pass.
+    When two parts sit kerf-distance apart, the cut that separates them
+    already removes the kerf material; the kerf-thin empty leaf the
+    recovery puts on the trailing side of one part is bookkeeping
+    rather than a real second pass.
+
+    With ``kerf > 0`` such phantom branches are discounted: a branch
+    whose one child is an :class:`EmptyLeaf` no wider than ``kerf``
+    along the cut axis doesn't increment the count. The default
+    ``kerf=0.0`` preserves the raw tree-node count for callers that
+    want it (and for the perfectly-packed and empty-sheet edge cases,
+    where there are no phantom branches anyway).
 
     Returns 0 for sheets that are a single leaf (perfectly filled or
-    completely empty), which matches the saw-pass interpretation: nothing
-    to cut.
+    completely empty), which matches the saw-pass interpretation:
+    nothing to cut.
     """
-    if isinstance(tree, CutBranch):
-        return 1 + count_cuts(tree.first) + count_cuts(tree.second)
-    return 0
+    if not isinstance(tree, CutBranch):
+        return 0
+    inner = count_cuts(tree.first, kerf=kerf) + count_cuts(tree.second, kerf=kerf)
+    if kerf > 0 and _is_kerf_sliver_peel(tree, kerf):
+        return inner
+    return 1 + inner
 
 
-def count_cuts_per_sheet(sheets: Iterable[Sheet]) -> list[tuple[Sheet, int]]:
+def count_cuts_per_sheet(sheets: Iterable[Sheet], *, kerf: float = 0.0) -> list[tuple[Sheet, int]]:
     """Apply :func:`count_cuts` to every sheet, preserving input order.
 
     Builds the cut tree once per sheet. Returns ``(sheet, count)`` pairs.
+    Pass ``kerf`` from the project options to get a true saw-pass count
+    (kerf-thin sliver peels between adjacent parts are discounted).
     """
-    return [(sheet, count_cuts(build_cut_tree(sheet))) for sheet in sheets]
+    return [(sheet, count_cuts(build_cut_tree(sheet), kerf=kerf)) for sheet in sheets]
+
+
+def _is_kerf_sliver_peel(branch: CutBranch, kerf: float) -> bool:
+    """True iff the branch just isolates a kerf-thin empty sliver.
+
+    Such a branch represents the trailing-side kerf strip after a
+    separating cut, not a fresh saw pass — the parent cut's own blade
+    removed that material.
+    """
+    threshold = kerf + _EPS
+    for child in (branch.first, branch.second):
+        if not isinstance(child, EmptyLeaf):
+            continue
+        extent = child.region.length if branch.axis == "x" else child.region.width
+        if extent <= threshold:
+            return True
+    return False
 
 
 def _build(region: Region, placements: list[Placement]) -> CutNode:

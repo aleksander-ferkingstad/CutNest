@@ -153,7 +153,9 @@ def _run_strategy(
 
     # Total saw-pass count across all sheets — a workflow-cost signal
     # complementing the material-cost signals (yield, largest offcut).
-    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets))
+    # Pass the project's kerf so the count discounts kerf-thin sliver
+    # peels that don't represent extra physical passes.
+    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf))
 
     return StrategyResult(
         sheets_used=solution.sheets_used,
