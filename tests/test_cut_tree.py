@@ -306,11 +306,12 @@ def test_largest_offcut_picks_the_biggest_empty_region() -> None:
     )
     region = largest_offcut(build_cut_tree(sheet))
     assert region is not None
-    # Algorithm peels right margin first (axis x): right empty leaf is
-    # 800 x 600 = 480_000 mm², beats the eventual bottom strip
-    # 200 x 500 = 100_000 mm².
-    assert region.area == 800.0 * 600.0
-    assert (region.length, region.width) == (800.0, 600.0)
+    # Algorithm peels the bigger margin first: bottom strip is
+    # 1000 x 500 = 500_000 mm², beats the eventual right strip
+    # 800 x 100 = 80_000 mm². Picking the larger margin first keeps
+    # the largest offcut as one whole rectangle.
+    assert region.area == 1000.0 * 500.0
+    assert (region.length, region.width) == (1000.0, 500.0)
 
 
 def test_largest_offcut_ignores_part_leaves() -> None:
@@ -365,6 +366,49 @@ def test_count_cuts_three_for_2x2_grid() -> None:
         _placement(3, x=500.0, y=300.0, length=500.0, width=300.0),
     ]
     assert count_cuts(build_cut_tree(_make_sheet(parts))) == 3
+
+
+def test_shared_bottom_margin_is_one_cut_not_per_column() -> None:
+    # Three parts in a top row with a shared empty band underneath.
+    # The naive "split between parts first" approach would chop that
+    # bottom band into three per-column strips (3 extra cuts and 3
+    # smaller offcuts); we want one full-region bottom peel that keeps
+    # the band whole.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=300.0, width=200.0),
+        _placement(1, x=300.0, y=0.0, length=300.0, width=200.0),
+        _placement(2, x=600.0, y=0.0, length=300.0, width=200.0),
+    ]
+    sheet = _make_sheet(parts, length=900.0, width=600.0)
+    tree = build_cut_tree(sheet)
+
+    # Bottom band is 900 x 400 = 360_000 mm², which beats any
+    # per-column slice (300 x 400 = 120_000 each).
+    biggest = largest_offcut(tree)
+    assert biggest is not None
+    assert (biggest.length, biggest.width) == (900.0, 400.0)
+
+    # 1 bottom-margin peel + 2 separating cuts on the top strip = 3.
+    # (No kerf gaps here, parts are flush.)
+    assert count_cuts(tree) == 3
+
+
+def test_largest_margin_peeled_first_when_multiple_margins_compete() -> None:
+    # Three parts in a top-left corner: bottom margin is 800 mm and
+    # right margin is 100 mm. Bottom is larger so it must be peeled
+    # first; if we peeled right first the bottom strip would only span
+    # 800 mm (not the full 900 mm sheet length).
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=400.0, width=200.0),
+        _placement(1, x=400.0, y=0.0, length=400.0, width=200.0),
+    ]
+    sheet = _make_sheet(parts, length=900.0, width=1000.0)
+    biggest = largest_offcut(build_cut_tree(sheet))
+    assert biggest is not None
+    # Full-width bottom strip: 900 x 800 = 720_000 mm². Picking right
+    # first would have given 100 x 1000 = 100_000 as the largest right
+    # leaf, then 800 x 800 = 640_000 as the bottom — strictly worse.
+    assert (biggest.length, biggest.width) == (900.0, 800.0)
 
 
 # ---------------------------------------------------------------------------

@@ -22,12 +22,22 @@ raises :class:`NonGuillotinableError` — a strong signal that the
 packer has regressed and is producing a layout no saw can actually
 execute as a sequence of full-length cuts.
 
+The recovery is *shape-aware*: at every step it prefers to peel any
+empty margin that spans the entire current region before splitting
+between parts, and among competing margins it picks the one that
+yields the largest empty leaf. This biases the tree toward fewer,
+longer cuts and fewer, larger offcuts — which is what you want both
+at the saw (fewer passes, more accurate full-sheet rips) and at the
+offcut rack (one big reusable rectangle beats N small slivers of the
+same total area).
+
 Kerf handling is intentionally minimal here. Cuts are represented as
 infinitely thin lines positioned at a part boundary; the kerf strip
 between two adjacent parts ends up as a thin empty leaf attached to
 the trailing side of one of them. That's accurate enough for
-sequencing and offcut accounting; a future PR can promote cuts to
-fat strips of width ``kerf`` if needed for richer rendering.
+sequencing and offcut accounting; :func:`count_cuts` takes an
+optional ``kerf`` parameter to discount such kerf-thin sliver peels
+when reporting "how many saw passes does this layout take?".
 """
 
 from __future__ import annotations
@@ -198,47 +208,85 @@ def _build(region: Region, placements: list[Placement]) -> CutNode:
     if not placements:
         return EmptyLeaf(region)
 
-    # Multiple parts: find the first separating cut that doesn't cross any
-    # placement. Try every candidate cut coordinate from part boundaries
-    # along both axes; the first one that cleanly partitions the parts is
-    # used.
-    if len(placements) >= 2:
-        branch = _try_separating_cut(region, placements, "x") or _try_separating_cut(
-            region, placements, "y"
-        )
-        if branch is not None:
-            return branch
-        raise NonGuillotinableError(
-            f"could not find a guillotine cut for region {region} with {len(placements)} placements"
-        )
+    # Peel any empty margin that spans the entire current region first,
+    # picking the margin that yields the *largest* empty leaf. This
+    # matters in two ways:
+    #
+    # 1. **Fewer cuts.** When multiple parts share a flush edge (e.g.
+    #    a top row of side-panels with empty space underneath), peeling
+    #    the shared margin produces one full-region rip instead of N
+    #    per-column rips inside each separated sub-region.
+    # 2. **More useful offcuts.** "Largest first" keeps the biggest
+    #    empty leaf as one whole rectangle, before subsequent margin
+    #    peels (or separating cuts) chop the region down. For the
+    #    canonical case of a row of parts at the top-left, peeling
+    #    the bottom strip first gives an offcut of `region.length x
+    #    bottom`, whereas peeling the right strip first followed by
+    #    the bottom strip would only give `(region.length - right) x
+    #    bottom` — a smaller, more sliver-like piece.
+    #
+    # The single-part case is just the same logic applied repeatedly
+    # until no margins remain.
+    min_x = min(p.x for p in placements)
+    min_y = min(p.y for p in placements)
+    max_x = max(p.x + p.length for p in placements)
+    max_y = max(p.y + p.width for p in placements)
+    left = min_x - region.x
+    right = (region.x + region.length) - max_x
+    top = min_y - region.y
+    bottom = (region.y + region.width) - max_y
 
-    # Single part: peel any empty margin off the leading edges first
-    # (top/left), then the trailing edges (bottom/right). Each peel is
-    # one guillotine cut producing an EmptyLeaf + a smaller region.
-    part = placements[0]
-    if part.x - region.x > _EPS:
-        cut = part.x - region.x
-        left = EmptyLeaf(Region(region.x, region.y, cut, region.width))
-        right_region = Region(part.x, region.y, region.length - cut, region.width)
-        return CutBranch(region, "x", cut, left, _build(right_region, placements))
-    if part.y - region.y > _EPS:
-        cut = part.y - region.y
-        top = EmptyLeaf(Region(region.x, region.y, region.length, cut))
-        bottom_region = Region(region.x, part.y, region.length, region.width - cut)
-        return CutBranch(region, "y", cut, top, _build(bottom_region, placements))
-    if (region.x + region.length) - (part.x + part.length) > _EPS:
-        cut = part.length
-        left_region = Region(region.x, region.y, cut, region.width)
-        right = EmptyLeaf(Region(region.x + cut, region.y, region.length - cut, region.width))
-        return CutBranch(region, "x", cut, _build(left_region, placements), right)
-    if (region.y + region.width) - (part.y + part.width) > _EPS:
-        cut = part.width
-        top_region = Region(region.x, region.y, region.length, cut)
-        bottom = EmptyLeaf(Region(region.x, region.y + cut, region.length, region.width - cut))
-        return CutBranch(region, "y", cut, _build(top_region, placements), bottom)
+    # Each candidate is (side, amount, leaf_area). The leaf area is what
+    # we'd produce by peeling that side now, while the region still
+    # spans the full perpendicular extent.
+    candidates: list[tuple[str, float, float]] = []
+    if left > _EPS:
+        candidates.append(("left", left, left * region.width))
+    if right > _EPS:
+        candidates.append(("right", right, right * region.width))
+    if top > _EPS:
+        candidates.append(("top", top, top * region.length))
+    if bottom > _EPS:
+        candidates.append(("bottom", bottom, bottom * region.length))
 
-    # No margin left — the part exactly fills the region.
-    return PartLeaf(region, part)
+    if candidates:
+        # Largest leaf wins; ties broken alphabetically so the choice is
+        # deterministic across runs (and easy to reason about in tests).
+        candidates.sort(key=lambda t: (-t[2], t[0]))
+        side, amount, _ = candidates[0]
+        if side == "left":
+            empty = EmptyLeaf(Region(region.x, region.y, amount, region.width))
+            rest = Region(region.x + amount, region.y, region.length - amount, region.width)
+            return CutBranch(region, "x", amount, empty, _build(rest, placements))
+        if side == "right":
+            keep = region.length - amount
+            kept = Region(region.x, region.y, keep, region.width)
+            empty = EmptyLeaf(Region(region.x + keep, region.y, amount, region.width))
+            return CutBranch(region, "x", keep, _build(kept, placements), empty)
+        if side == "top":
+            empty = EmptyLeaf(Region(region.x, region.y, region.length, amount))
+            rest = Region(region.x, region.y + amount, region.length, region.width - amount)
+            return CutBranch(region, "y", amount, empty, _build(rest, placements))
+        # side == "bottom"
+        keep = region.width - amount
+        kept = Region(region.x, region.y, region.length, keep)
+        empty = EmptyLeaf(Region(region.x, region.y + keep, region.length, amount))
+        return CutBranch(region, "y", keep, _build(kept, placements), empty)
+
+    # No margins left. Either we're down to a single part that exactly
+    # fills the region, or we need to split between several adjacent
+    # parts.
+    if len(placements) == 1:
+        return PartLeaf(region, placements[0])
+
+    branch = _try_separating_cut(region, placements, "x") or _try_separating_cut(
+        region, placements, "y"
+    )
+    if branch is not None:
+        return branch
+    raise NonGuillotinableError(
+        f"could not find a guillotine cut for region {region} with {len(placements)} placements"
+    )
 
 
 def _try_separating_cut(
