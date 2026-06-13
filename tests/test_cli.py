@@ -34,7 +34,7 @@ def test_cli_test_fit_flag(tmp_path: Path) -> None:
     assert "parts placed:   17" in result.output
 
 
-def test_cli_unsupported_optimizer_exits_3(tmp_path: Path) -> None:
+def test_cli_unknown_optimizer_rejected_by_click(tmp_path: Path) -> None:
     runner = CliRunner()
     result = runner.invoke(
         main,
@@ -47,8 +47,10 @@ def test_cli_unsupported_optimizer_exits_3(tmp_path: Path) -> None:
         ],
     )
 
-    assert result.exit_code == 3
-    assert "not yet implemented" in result.output
+    # click rejects values that aren't in the Choice list at parse time
+    # with usage-error exit code 2.
+    assert result.exit_code == 2
+    assert "Invalid value for '--optimizer'" in result.output
 
 
 def test_cli_invalid_project_exits_2(tmp_path: Path) -> None:

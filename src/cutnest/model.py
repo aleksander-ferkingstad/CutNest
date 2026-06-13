@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-Optimizer = Literal["waste", "cuts", "per-assembly", "first-assembly"]
+Optimizer = Literal["waste", "cuts"]
 CutMethod = Literal["guillotine", "free"]
 Grain = Literal["length", "width"]
 

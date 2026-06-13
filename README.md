@@ -27,12 +27,6 @@ few less common workflows aimed at prototyping and incremental builds:
   optimizer. Example use case: you're planning 8 kitchen cabinets but want
   to build one first and make sure your design is good before cutting the
   rest.
-- **`per-assembly`** — keep each sheet as close to "one complete assembly"
-  as possible, so you can cut → assemble → verify → repeat through the run.
-- **`first-assembly`** — pack the first target on as few sheets as possible
-  so you can start cutting and assembling immediately, then bulk-pack the
-  rest with the normal waste-minimizing layout, reusing the offcuts from
-  the first batch.
 - **`waste`** — pure material-efficiency: a guillotine packer (`rectpack`)
   tries to fit parts into the smallest number of sheets, even if that means
   awkward, non-aligned cuts.
@@ -87,7 +81,7 @@ See [cutlist.toml](cutlist.toml) for a full annotated example.
 | `[project]`        | Project name and units. `units = "mm"` is the only supported value for now. |
 | `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
 | `[assembly.<id>]`  | A named group of parts that belong together. `stock` is the default stock for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
-| `[[targets]]`      | What to actually produce: an `assembly` name and a `quantity`. Order matters for the `first-assembly` and `per-assembly` optimizers. |
+| `[[targets]]`      | What to actually produce: an `assembly` name and a `quantity`. |
 | `[options]`        | Solver settings: `optimizer`, `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge`. |
 
 ### Validation rules
@@ -133,7 +127,7 @@ Options:
                           Useful for prototyping a single build before
                           committing the full run.
   --optimizer STRATEGY    Override [options].optimizer for this run.
-                          One of: waste, cuts, per-assembly, first-assembly.
+                          One of: waste, cuts.
   -o, --output PATH       Write the solved layout to PATH (svg/pdf/json).
   --format FORMAT         Output format when --output is a directory or -.
   -v, --verbose           Show solver progress and per-sheet statistics.
@@ -155,9 +149,11 @@ implemented:
 - **`waste`** — a guillotine packer built on `rectpack` that minimises the
   number of sheets used, at the cost of more complex cut sequences.
 
-The remaining optimizer names (`per-assembly`, `first-assembly`) are
-recognized by the schema but exit with a clear "not yet implemented"
-message for now.
+Future multi-metric optimization (weighted cut-count / recoverable-scrap /
+cost objectives) is tracked in [TODO.md](TODO.md) as
+`feat/optimization-profile`; the assembly-first workflows that earlier
+versions sketched as separate optimizers will be reintroduced through that
+profile system once the metric layer lands.
 
 ### Quickstart
 

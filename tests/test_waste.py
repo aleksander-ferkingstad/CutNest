@@ -28,12 +28,6 @@ def test_registry_returns_waste_strategy() -> None:
     assert "waste" in implemented_strategies()
 
 
-@pytest.mark.parametrize("name", ["per-assembly", "first-assembly"])
-def test_planned_strategies_raise_not_implemented(name: str) -> None:
-    with pytest.raises(NotImplementedError, match="not yet implemented"):
-        get_strategy(name)
-
-
 def test_unknown_strategy_raises_value_error() -> None:
     with pytest.raises(ValueError, match="unknown optimizer"):
         get_strategy("nonsense")

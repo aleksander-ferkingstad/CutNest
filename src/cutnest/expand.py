@@ -14,7 +14,7 @@ class PartInstance:
 
     assembly_id: str
     assembly_index: int  # 0-based copy number within the target's quantity
-    target_index: int  # index into Project.targets, for per-assembly strategies
+    target_index: int  # index into Project.targets (preserves target order)
     part_id: int | None
     part_name: str
     stock_id: str

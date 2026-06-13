@@ -65,8 +65,7 @@ parts = [
 
 
 # ---------- Targets ----------
-# What you actually want to produce. Order matters for the
-# "first-assembly" and "per-assembly" optimizers.
+# What you actually want to produce.
 
 [[targets]]
 assembly = "60cm-cabinet"
@@ -80,19 +79,10 @@ quantity = 3
 # ---------- Solver options ----------
 [options]
 # optimizer strategies:
-#   "waste"          – minimize total material waste (default).
+#   "waste"          – minimize total material waste.
 #   "cuts"           – minimize number/length of cuts; favours guillotine-
-#                      friendly layouts that are quick and easy to cut.
-#   "per-assembly"   – pack parts so each sheet contains as many *complete*
-#                      assemblies as possible. Lets you cut, assemble and
-#                      verify one cabinet at a time before continuing,
-#                      reducing the cost of a mistake.
-#   "first-assembly" – pack the first target on as few sheets as possible,
-#                      then bulk-pack the remaining targets with the
-#                      "waste" strategy *reusing the offcuts* from the
-#                      first batch. Good when you want to start cutting
-#                      and assembling immediately while still getting an
-#                      efficient layout for the rest.
+#                      friendly layouts that are quick and easy to cut
+#                      (recommended default).
 optimizer      = "cuts"
 
 kerf           = 2.2                # saw blade width
