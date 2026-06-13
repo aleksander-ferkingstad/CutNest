@@ -1,4 +1,4 @@
-"""Track-saw-friendly packer using First-Fit Decreasing Height shelves.
+"""Track-saw-friendly packer using Decreasing-Height shelves + beam search.
 
 This strategy produces strict two-stage guillotine layouts:
 
@@ -10,20 +10,28 @@ This strategy produces strict two-stage guillotine layouts:
 That trades a few percent of yield against the `waste` strategy for
 *dramatically* simpler cutting on a track saw or table saw.
 
-Algorithm (FFDH):
+Algorithm:
 
-    sort parts by their larger dimension, descending
-    for each part:
-        try to fit on an existing shelf (first that fits, in either
-            orientation if rotation is allowed)
-        otherwise open a new shelf at the bottom of the unused area
-        otherwise move the part to the next sheet
+    for each candidate heuristic (sort order x placement policy x
+                                  new-shelf orientation x orientation):
+        compute the next sheet from the remaining parts
+    keep the top BEAM_WIDTH partial solutions, ranked by
+       (sheets used so far, -area packed so far)
+    repeat until every state in the beam is terminal
+
+Every candidate produces a valid shelf-shaped layout, so the track-saw
+property is preserved regardless of which one wins. Beam search lets
+the packer mix candidates *across* sheets (e.g. "4 vertical sides on
+sheet A but 3 sides + 4 bottoms on sheet B"), which a per-sheet greedy
+search can't discover.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any, Literal
 
 from cutnest.expand import PartInstance, Plan
 from cutnest.model import Options
@@ -33,6 +41,16 @@ logger = logging.getLogger(__name__)
 
 _EPS = 1e-6
 
+# Beam search width. Microseconds per branch; 24 covers the interesting
+# combinations on real-world cabinet jobs without exploding cost.
+_BEAM_WIDTH = 24
+
+# (length-along-shelf, shelf-height, rotated)
+_Orientation = tuple[float, float, bool]
+_PlacementPolicy = Literal["first", "best-width"]
+_NewShelfPreference = Literal["shorter", "taller"]
+_OrientationStrategy = Literal["shorter", "taller", "density"]
+
 
 @dataclass
 class _Shelf:
@@ -41,6 +59,71 @@ class _Shelf:
     y: float  # top edge of the shelf
     height: float
     cursor_x: float = 0.0  # next free x within the shelf
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """One heuristic configuration to try when packing a sheet."""
+
+    name: str
+    sort_key: Callable[[PartInstance], Any]
+    placement: _PlacementPolicy
+    new_shelf: _NewShelfPreference
+    orient: _OrientationStrategy = "shorter"
+
+
+# Decreasing-height shelf variants. Each is guaranteed to produce a
+# valid shelf-shaped layout; beam search picks the right combination
+# across sheets. Three orientation strategies are mixed in:
+#  - "shorter": classic; smaller side of each part becomes shelf-height
+#  - "taller":  bigger side becomes shelf-height (sometimes fits more
+#               parts per shelf even though shelves are taller)
+#  - "density": per-part, pick whichever orientation fits more parts on
+#               a full-length shelf (often the win for cabinet sides)
+_CANDIDATES: tuple[_Candidate, ...] = (
+    # Classic FFDH / BFDH with shorter orientation.
+    _Candidate("max-dim/first/short", lambda p: -max(p.length, p.width), "first", "shorter"),
+    _Candidate("max-dim/best/short", lambda p: -max(p.length, p.width), "best-width", "shorter"),
+    _Candidate("height/first/short", lambda p: (-p.width, -p.length), "first", "shorter"),
+    _Candidate("height/best/short", lambda p: (-p.width, -p.length), "best-width", "shorter"),
+    _Candidate("length/first/short", lambda p: (-p.length, -p.width), "first", "shorter"),
+    _Candidate("length/best/short", lambda p: (-p.length, -p.width), "best-width", "shorter"),
+    _Candidate("area/best/short", lambda p: -p.length * p.width, "best-width", "shorter"),
+    _Candidate("perim/best/short", lambda p: -(p.length + p.width), "best-width", "shorter"),
+    # Density-oriented variants: rotate each part to fit more per shelf.
+    # These are the ones that discover "4 vertical 60-cm sides per
+    # sheet" instead of "3 horizontal sides + 1 leftover".
+    _Candidate(
+        "max-dim/best/density",
+        lambda p: -max(p.length, p.width),
+        "best-width",
+        "shorter",
+        "density",
+    ),
+    _Candidate(
+        "area/best/density", lambda p: -p.length * p.width, "best-width", "shorter", "density"
+    ),
+    _Candidate(
+        "height/best/density", lambda p: (-p.width, -p.length), "best-width", "shorter", "density"
+    ),
+    _Candidate(
+        "length/best/density",
+        lambda p: (-p.length, -p.width),
+        "best-width",
+        "shorter",
+        "density",
+    ),
+    _Candidate(
+        "length/first/density",
+        lambda p: (-p.length, -p.width),
+        "first",
+        "shorter",
+        "density",
+    ),
+    # Taller-orientation variants: open shelves at the larger dimension.
+    # Useful when subsequent parts are short enough to share the tall shelf.
+    _Candidate("max-dim/best/tall", lambda p: -max(p.length, p.width), "best-width", "taller"),
+)
 
 
 class CutsStrategy:
@@ -83,38 +166,87 @@ def _shelf_pack_stock(
     instances: list[PartInstance],
     options: Options,
 ) -> tuple[list[Sheet], list[PartInstance]]:
+    """Beam-search across candidate-per-sheet choices."""
     kerf = options.kerf
     allow_rotation = options.allow_rotation
 
-    # Sort by the larger inflated dimension descending. Big parts go first
-    # and define each shelf's height; smaller parts then backfill.
-    def sort_key(inst: PartInstance) -> float:
-        return -max(inst.length + kerf, inst.width + kerf)
+    initial = _State(remaining=tuple(instances), sheets=(), area=0.0)
+    beam: list[_State] = [initial]
 
-    remaining = sorted(instances, key=sort_key)
-    sheets: list[Sheet] = []
+    while True:
+        next_beam: list[_State] = []
+        any_expanded = False
+        for state in beam:
+            if not state.remaining or len(state.sheets) >= available:
+                next_beam.append(state)
+                continue
+            expanded = False
+            for candidate in _CANDIDATES:
+                sorted_parts = sorted(state.remaining, key=candidate.sort_key)
+                placed, leftover = _pack_one_sheet(
+                    sorted_parts,
+                    sheet_length,
+                    sheet_width,
+                    kerf,
+                    allow_rotation,
+                    candidate,
+                )
+                if not placed:
+                    continue
+                expanded = True
+                area_added = sum(p.length * p.width for p in placed)
+                next_beam.append(
+                    _State(
+                        remaining=tuple(leftover),
+                        sheets=(*state.sheets, tuple(placed)),
+                        area=state.area + area_added,
+                    )
+                )
+            if expanded:
+                any_expanded = True
+            else:
+                next_beam.append(state)  # stuck — keep as terminal
 
-    sheet_index = 0
-    while remaining and sheet_index < available:
-        placements, leftover = _pack_one_sheet(
-            remaining, sheet_length, sheet_width, kerf, allow_rotation
-        )
-        if not placements:
-            # Nothing fits on a fresh sheet — give up.
+        # Dedupe: keep best (highest area) state per (remainder, sheet count).
+        seen: dict[tuple[tuple[PartInstance, ...], int], _State] = {}
+        for s in next_beam:
+            key = (s.remaining, len(s.sheets))
+            existing = seen.get(key)
+            if existing is None or s.area > existing.area:
+                seen[key] = s
+        next_beam = sorted(seen.values(), key=lambda s: s.score)
+        beam = next_beam[:_BEAM_WIDTH]
+
+        if not any_expanded:
             break
-        sheets.append(
-            Sheet(
-                stock_id=stock_id,
-                index=sheet_index,
-                length=sheet_length,
-                width=sheet_width,
-                placements=tuple(placements),
-            )
-        )
-        sheet_index += 1
-        remaining = leftover
 
-    return sheets, remaining
+    best = min(beam, key=lambda s: (len(s.remaining), len(s.sheets), -s.area))
+
+    sheets = [
+        Sheet(
+            stock_id=stock_id,
+            index=i,
+            length=sheet_length,
+            width=sheet_width,
+            placements=p,
+        )
+        for i, p in enumerate(best.sheets)
+    ]
+    return sheets, list(best.remaining)
+
+
+@dataclass(frozen=True)
+class _State:
+    """A partial beam-search solution."""
+
+    remaining: tuple[PartInstance, ...]
+    sheets: tuple[tuple[Placement, ...], ...]
+    area: float
+
+    @property
+    def score(self) -> tuple[int, float]:
+        # Lower is better. Prefer fewer sheets, then more area packed.
+        return (len(self.sheets), -self.area)
 
 
 def _pack_one_sheet(
@@ -123,6 +255,7 @@ def _pack_one_sheet(
     sheet_width: float,
     kerf: float,
     allow_rotation: bool,
+    candidate: _Candidate,
 ) -> tuple[list[Placement], list[PartInstance]]:
     shelves: list[_Shelf] = []
     placements: list[Placement] = []
@@ -130,11 +263,20 @@ def _pack_one_sheet(
     used_y = 0.0
 
     for inst in parts:
-        orientations = _orientations(inst, kerf, allow_rotation)
-        if _try_existing_shelves(inst, orientations, shelves, sheet_length, placements):
+        orientations = _orientations(inst, kerf, allow_rotation, sheet_length, candidate.orient)
+        if _try_existing_shelves(
+            inst, orientations, shelves, sheet_length, placements, candidate.placement
+        ):
             continue
         new_used_y = _try_new_shelf(
-            inst, orientations, shelves, used_y, sheet_length, sheet_width, placements
+            inst,
+            orientations,
+            shelves,
+            used_y,
+            sheet_length,
+            sheet_width,
+            placements,
+            candidate.new_shelf,
         )
         if new_used_y is not None:
             used_y = new_used_y
@@ -145,21 +287,48 @@ def _pack_one_sheet(
 
 
 def _orientations(
-    inst: PartInstance, kerf: float, allow_rotation: bool
-) -> list[tuple[float, float, bool]]:
-    """Return (length, height, rotated) tuples to try, biggest-shelf-fit first."""
-    base = (inst.length + kerf, inst.width + kerf, False)
+    inst: PartInstance,
+    kerf: float,
+    allow_rotation: bool,
+    sheet_length: float,
+    strategy: _OrientationStrategy,
+) -> list[_Orientation]:
+    """Return (length, height, rotated) tuples to try, preferred first."""
+    base: _Orientation = (inst.length + kerf, inst.width + kerf, False)
     if not allow_rotation or inst.length == inst.width:
         return [base]
-    rotated = (inst.width + kerf, inst.length + kerf, True)
-    # Prefer the orientation whose height (shelf-direction extent) is smaller,
-    # so small offcuts stay small.
+    rotated: _Orientation = (inst.width + kerf, inst.length + kerf, True)
+    if strategy == "taller":
+        return sorted([base, rotated], key=lambda o: -o[1])
+    if strategy == "density":
+        # Conservative: only flip from the classical "shorter" choice when
+        # the *taller* orientation packs strictly more parts per shelf.
+        # Catches "4 vertical sides vs 3 horizontal sides" without screwing
+        # up braces or 80-cm bottoms (where rotating gives no fit gain).
+        fit_base = int(sheet_length // base[0]) if base[0] > 0 else 0
+        fit_rotated = int(sheet_length // rotated[0]) if rotated[0] > 0 else 0
+        if fit_rotated > fit_base and rotated[1] > base[1]:
+            return [rotated, base]
+    # Default "shorter": prefer the smaller-height orientation.
     return sorted([base, rotated], key=lambda o: o[1])
 
 
 def _try_existing_shelves(
     inst: PartInstance,
-    orientations: list[tuple[float, float, bool]],
+    orientations: list[_Orientation],
+    shelves: list[_Shelf],
+    sheet_length: float,
+    placements: list[Placement],
+    policy: _PlacementPolicy,
+) -> bool:
+    if policy == "first":
+        return _place_first_fit(inst, orientations, shelves, sheet_length, placements)
+    return _place_best_width(inst, orientations, shelves, sheet_length, placements)
+
+
+def _place_first_fit(
+    inst: PartInstance,
+    orientations: list[_Orientation],
     shelves: list[_Shelf],
     sheet_length: float,
     placements: list[Placement],
@@ -167,34 +336,68 @@ def _try_existing_shelves(
     for w, h, rotated in orientations:
         for shelf in shelves:
             if h <= shelf.height + _EPS and shelf.cursor_x + w <= sheet_length + _EPS:
-                placements.append(
-                    Placement(
-                        instance=inst,
-                        x=shelf.cursor_x,
-                        y=shelf.y,
-                        length=w,
-                        width=h,
-                        rotated=rotated,
-                    )
-                )
-                shelf.cursor_x += w
+                _place(inst, shelf, w, h, rotated, placements)
                 return True
     return False
 
 
+def _place_best_width(
+    inst: PartInstance,
+    orientations: list[_Orientation],
+    shelves: list[_Shelf],
+    sheet_length: float,
+    placements: list[Placement],
+) -> bool:
+    """Pick the (orientation, shelf) combo leaving the smallest horizontal gap."""
+    best: tuple[float, _Shelf, float, float, bool] | None = None
+    for w, h, rotated in orientations:
+        for shelf in shelves:
+            if h <= shelf.height + _EPS and shelf.cursor_x + w <= sheet_length + _EPS:
+                gap = sheet_length - shelf.cursor_x - w
+                if best is None or gap < best[0]:
+                    best = (gap, shelf, w, h, rotated)
+    if best is None:
+        return False
+    _, shelf, w, h, rotated = best
+    _place(inst, shelf, w, h, rotated, placements)
+    return True
+
+
+def _place(
+    inst: PartInstance,
+    shelf: _Shelf,
+    w: float,
+    h: float,
+    rotated: bool,
+    placements: list[Placement],
+) -> None:
+    placements.append(
+        Placement(
+            instance=inst,
+            x=shelf.cursor_x,
+            y=shelf.y,
+            length=w,
+            width=h,
+            rotated=rotated,
+        )
+    )
+    shelf.cursor_x += w
+
+
 def _try_new_shelf(
     inst: PartInstance,
-    orientations: list[tuple[float, float, bool]],
+    orientations: list[_Orientation],
     shelves: list[_Shelf],
     used_y: float,
     sheet_length: float,
     sheet_width: float,
     placements: list[Placement],
+    preference: _NewShelfPreference,
 ) -> float | None:
     """Open a new shelf for this part. Returns the new `used_y` or `None`."""
-    # When opening a new shelf, prefer the orientation that uses up the
-    # *least* vertical space — leaves the most room for further shelves.
-    for w, h, rotated in sorted(orientations, key=lambda o: o[1]):
+    # `_orientations` already sorts smaller-height first; flip for "taller".
+    ordered = orientations if preference == "shorter" else sorted(orientations, key=lambda o: -o[1])
+    for w, h, rotated in ordered:
         if w <= sheet_length + _EPS and used_y + h <= sheet_width + _EPS:
             shelves.append(_Shelf(y=used_y, height=h, cursor_x=w))
             placements.append(
