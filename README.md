@@ -165,6 +165,23 @@ uv run cutnest --test-fit     # lay out one of each assembly only
 uv run cutnest --help         # full CLI surface
 ```
 
+### Comparing two runs
+
+When tuning algorithms or fiddling with options, snapshot a
+`baseline.json` aside, make your change, regenerate, and diff:
+
+```sh
+cp benchmarks/baseline.json /tmp/before.json
+# ...make a change to the packer / options...
+uv run cutnest-bench --update --no-pdf            # rewrites benchmarks/baseline.json
+uv run cutnest-diff /tmp/before.json benchmarks/baseline.json --only-changes
+```
+
+`cutnest-diff` prints per-project per-strategy deltas for sheets,
+cuts, yield, largest offcut, offcut ratio, and unplaced parts.
+Improvements are green ✓, regressions red ✗, and the exit code is
+`1` when any metric regressed (handy as a CI gate).
+
 ### Development
 
 ```sh

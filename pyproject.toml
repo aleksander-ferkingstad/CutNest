@@ -45,6 +45,7 @@ Issues = "https://github.com/aleksander-ferkingstad/CutNest/issues"
 [project.scripts]
 cutnest = "cutnest.cli:main"
 cutnest-bench = "cutnest.bench:main"
+cutnest-diff = "cutnest.diff:main"
 
 [build-system]
 requires = ["hatchling"]
