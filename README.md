@@ -72,7 +72,8 @@ cut_method     = "guillotine"
 allow_rotation = true
 ```
 
-See [cutlist.toml](cutlist.toml) for a full annotated example.
+See [cutlist.toml](https://github.com/aleksander-ferkingstad/CutNest/blob/main/cutlist.toml)
+for a full annotated example.
 
 ### Sections
 
@@ -150,10 +151,10 @@ implemented:
   number of sheets used, at the cost of more complex cut sequences.
 
 Future multi-metric optimization (weighted cut-count / recoverable-scrap /
-cost objectives) is tracked in [TODO.md](TODO.md) as
-`feat/optimization-profile`; the assembly-first workflows that earlier
-versions sketched as separate optimizers will be reintroduced through that
-profile system once the metric layer lands.
+cost objectives) will land as `feat/optimization-profile`; the
+assembly-first workflows that earlier versions sketched as separate
+optimizers will be reintroduced through that profile system once the
+metric layer lands.
 
 ### Quickstart
 
