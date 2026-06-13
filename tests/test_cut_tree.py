@@ -17,6 +17,7 @@ from cutnest.pack.cut_tree import (
     Region,
     build_cut_tree,
     iter_leaves,
+    largest_offcut,
 )
 from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.waste import WasteStrategy
@@ -274,3 +275,56 @@ def test_cut_tree_recovers_from_waste_strategy(
         tree = build_cut_tree(sheet)
         _all_placements_appear_once(sheet, tree)
         _leaves_partition_the_sheet(sheet, tree)
+
+
+# ---------------------------------------------------------------------------
+# largest_offcut
+# ---------------------------------------------------------------------------
+
+
+def test_largest_offcut_is_none_for_perfectly_packed_sheet() -> None:
+    # Single part exactly fills the sheet; no empty leaves anywhere.
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 1000.0, 600.0)])
+    assert largest_offcut(build_cut_tree(sheet)) is None
+
+
+def test_largest_offcut_is_none_for_empty_sheet_is_the_sheet_itself() -> None:
+    # An empty sheet's whole usable area is one big offcut.
+    sheet = _make_sheet([])
+    region = largest_offcut(build_cut_tree(sheet))
+    assert region == Region(0.0, 0.0, 1000.0, 600.0)
+
+
+def test_largest_offcut_picks_the_biggest_empty_region() -> None:
+    # One small part top-left leaves an L-shaped waste. The cut tree
+    # splits that L into two rectangles; the larger one should win.
+    sheet = _make_sheet(
+        [_placement(0, 0.0, 0.0, 200.0, 100.0)],
+        length=1000.0,
+        width=600.0,
+    )
+    region = largest_offcut(build_cut_tree(sheet))
+    assert region is not None
+    # Algorithm peels right margin first (axis x): right empty leaf is
+    # 800 x 600 = 480_000 mm², beats the eventual bottom strip
+    # 200 x 500 = 100_000 mm².
+    assert region.area == 800.0 * 600.0
+    assert (region.length, region.width) == (800.0, 600.0)
+
+
+def test_largest_offcut_ignores_part_leaves() -> None:
+    # Two parts side-by-side with a kerf-sized gap. The largest offcut
+    # must be the right-hand empty region, not any part region.
+    sheet = _make_sheet(
+        [
+            _placement(0, 0.0, 0.0, 300.0, 600.0),
+            _placement(1, 303.0, 0.0, 300.0, 600.0),
+        ],
+        length=1000.0,
+        width=600.0,
+    )
+    region = largest_offcut(build_cut_tree(sheet))
+    assert region is not None
+    # Right empty strip = 1000 - 603 = 397 mm wide, 600 tall.
+    assert region.length == 397.0
+    assert region.width == 600.0

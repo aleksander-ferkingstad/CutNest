@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "cutnest_version": "0.1.0",
-  "generated_at": "2026-06-13T08:21:09+00:00",
+  "generated_at": "2026-06-13T09:14:55+00:00",
   "projects": {
     "bookshelf-simple": {
       "parts_total": 27,
@@ -19,7 +19,11 @@
           ],
           "sheets_per_stock": {
             "plywood": 4
-          }
+          },
+          "largest_offcut": [
+            740.0,
+            940.0
+          ]
         },
         "waste": {
           "sheets_used": 4,
@@ -34,7 +38,11 @@
           ],
           "sheets_per_stock": {
             "plywood": 4
-          }
+          },
+          "largest_offcut": [
+            1594.0,
+            1220.0
+          ]
         }
       }
     },
@@ -55,7 +63,11 @@
           ],
           "sheets_per_stock": {
             "sheet": 5
-          }
+          },
+          "largest_offcut": [
+            362.0,
+            1896.0
+          ]
         },
         "waste": {
           "sheets_used": 5,
@@ -71,7 +83,11 @@
           ],
           "sheets_per_stock": {
             "sheet": 5
-          }
+          },
+          "largest_offcut": [
+            2170.0,
+            1635.0
+          ]
         }
       }
     },
@@ -92,7 +108,11 @@
           ],
           "sheets_per_stock": {
             "oak-18mm": 5
-          }
+          },
+          "largest_offcut": [
+            1877.0,
+            1220.0
+          ]
         },
         "waste": {
           "sheets_used": 4,
@@ -107,7 +127,11 @@
           ],
           "sheets_per_stock": {
             "oak-18mm": 4
-          }
+          },
+          "largest_offcut": [
+            1028.0,
+            1220.0
+          ]
         }
       }
     },
@@ -129,7 +153,11 @@
           ],
           "sheets_per_stock": {
             "plywood-18mm": 6
-          }
+          },
+          "largest_offcut": [
+            375.6,
+            1200.0
+          ]
         },
         "waste": {
           "sheets_used": 6,
@@ -146,7 +174,11 @@
           ],
           "sheets_per_stock": {
             "plywood-18mm": 6
-          }
+          },
+          "largest_offcut": [
+            600.0,
+            480.0
+          ]
         }
       }
     },
@@ -165,7 +197,11 @@
           ],
           "sheets_per_stock": {
             "plywood": 3
-          }
+          },
+          "largest_offcut": [
+            600.0,
+            1011.0
+          ]
         },
         "waste": {
           "sheets_used": 3,
@@ -179,7 +215,11 @@
           ],
           "sheets_per_stock": {
             "plywood": 3
-          }
+          },
+          "largest_offcut": [
+            1436.0,
+            617.0
+          ]
         }
       }
     },
@@ -202,7 +242,11 @@
           "sheets_per_stock": {
             "hardboard-6mm": 2,
             "plywood-18mm": 4
-          }
+          },
+          "largest_offcut": [
+            800.0,
+            820.0
+          ]
         },
         "waste": {
           "sheets_used": 6,
@@ -220,7 +264,11 @@
           "sheets_per_stock": {
             "hardboard-6mm": 2,
             "plywood-18mm": 4
-          }
+          },
+          "largest_offcut": [
+            1637.0,
+            800.0
+          ]
         }
       }
     }

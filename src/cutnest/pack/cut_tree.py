@@ -32,7 +32,7 @@ fat strips of width ``kerf`` if needed for richer rendering.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -108,6 +108,41 @@ def iter_leaves(node: CutNode) -> Iterator[CutNode]:
         yield from iter_leaves(node.second)
     else:
         yield node
+
+
+def largest_offcut(tree: CutNode) -> Region | None:
+    """Return the largest empty region in the cut tree, or None if perfectly packed.
+
+    This is the biggest single piece of waste the cutter can save without
+    re-stacking offcuts — it falls out naturally from the guillotine cuts
+    the saw already has to make. As a "recoverable scrap" signal it
+    complements the yield number: a sheet with one big offcut yields more
+    reusable material than a sheet with the same total waste fragmented
+    across many small pieces, even though both have the same yield %.
+
+    Note that small kerf-thin slivers between adjacent parts also show up
+    as empty leaves; they're never the largest, so they don't affect the
+    result. A future filter on minimum useful offcut size (see
+    ``min_offcut_to_track`` in the roadmap) will unlock complementary
+    metrics like total recoverable area above threshold.
+    """
+    largest: Region | None = None
+    for leaf in iter_leaves(tree):
+        if not isinstance(leaf, EmptyLeaf):
+            continue
+        if largest is None or leaf.region.area > largest.area:
+            largest = leaf.region
+    return largest
+
+
+def largest_offcut_per_sheet(sheets: Iterable[Sheet]) -> list[tuple[Sheet, Region | None]]:
+    """Apply :func:`largest_offcut` to every sheet, preserving input order.
+
+    Builds the cut tree once per sheet. Returns ``(sheet, region | None)``
+    pairs so callers can format per-sheet output without having to thread
+    the sheet handle through themselves.
+    """
+    return [(sheet, largest_offcut(build_cut_tree(sheet))) for sheet in sheets]
 
 
 def _build(region: Region, placements: list[Placement]) -> CutNode:

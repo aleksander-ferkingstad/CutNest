@@ -11,6 +11,7 @@ import click
 from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.loader import ProjectError, load_project
+from cutnest.pack.cut_tree import largest_offcut_per_sheet
 from cutnest.pack.registry import get_strategy, implemented_strategies, planned_strategies
 from cutnest.render.pdf import render_pdf
 
@@ -100,6 +101,22 @@ def main(
     click.echo(f"  overall yield:  {stats['total_yield'] * 100:.1f}%")
     if stats.get("total_cost") is not None:
         click.echo(f"  total cost:     {stats['total_cost']:.2f}")
+
+    # Largest recoverable offcut across the whole solution. Complements
+    # the yield % with a usable-piece signal: same yield + bigger offcut
+    # = more material the cutter can save.
+    per_sheet = largest_offcut_per_sheet(solution.sheets)
+    best = max(
+        ((sheet, region) for sheet, region in per_sheet if region is not None),
+        key=lambda pair: pair[1].area,
+        default=None,
+    )
+    if best is not None:
+        sheet, region = best
+        click.echo(
+            f"  largest offcut: {region.length:.0f} x {region.width:.0f} mm "
+            f"(sheet {sheet.index + 1}, {sheet.stock_id})"
+        )
 
     if verbose:
         for sheet in solution.sheets:
