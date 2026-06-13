@@ -145,6 +145,33 @@ def largest_offcut_per_sheet(sheets: Iterable[Sheet]) -> list[tuple[Sheet, Regio
     return [(sheet, largest_offcut(build_cut_tree(sheet))) for sheet in sheets]
 
 
+def count_cuts(tree: CutNode) -> int:
+    """Count the guillotine cuts (``CutBranch`` nodes) in ``tree``.
+
+    Each internal node in a guillotine cut tree corresponds to exactly one
+    saw cut that splits a region in two, so the count is a faithful proxy
+    for "how many saw passes does this sheet take?". It includes the
+    margin-trim cuts that peel empty waste off a single part as well as
+    the separating cuts between multiple parts; both cost the cutter a
+    real saw pass.
+
+    Returns 0 for sheets that are a single leaf (perfectly filled or
+    completely empty), which matches the saw-pass interpretation: nothing
+    to cut.
+    """
+    if isinstance(tree, CutBranch):
+        return 1 + count_cuts(tree.first) + count_cuts(tree.second)
+    return 0
+
+
+def count_cuts_per_sheet(sheets: Iterable[Sheet]) -> list[tuple[Sheet, int]]:
+    """Apply :func:`count_cuts` to every sheet, preserving input order.
+
+    Builds the cut tree once per sheet. Returns ``(sheet, count)`` pairs.
+    """
+    return [(sheet, count_cuts(build_cut_tree(sheet))) for sheet in sheets]
+
+
 def _build(region: Region, placements: list[Placement]) -> CutNode:
     if not placements:
         return EmptyLeaf(region)
