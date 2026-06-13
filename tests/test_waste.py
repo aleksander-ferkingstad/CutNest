@@ -236,6 +236,47 @@ def test_trim_edge_shrinks_usable_area_in_waste() -> None:
             assert p.y + p.width <= sheet.width + 1e-6
 
 
+def test_waste_placement_dims_exclude_kerf() -> None:
+    """Placements report the part's real footprint, not the kerf-inflated cell.
+
+    rectpack inflates each rectangle by `kerf` on both axes so the
+    saw-blade gap is reserved between neighbours. The packer must strip
+    that inflation back off before emitting placements, otherwise the
+    PDF would draw oversized parts and the kerf gap would be invisible.
+    """
+    stock = Stock(
+        id="t",
+        material="plywood",
+        length=1000.0,
+        width=400.0,
+        thickness=10.0,
+        quantity=1,
+    )
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="p",
+        stock_id=stock.id,
+        length=300.0,
+        width=200.0,
+    )
+    instances = tuple(inst for _ in range(2))
+    plan = Plan(
+        instances=instances,
+        stocks={stock.id: stock},
+        by_stock={stock.id: instances},
+    )
+    options = Options(allow_rotation=False, kerf=10.0)
+    solution = WasteStrategy().solve(plan, options)
+    assert solution.parts_placed == 2
+    for p in solution.sheets[0].placements:
+        # Length/width match the part as packed (uninflated).
+        assert p.length == pytest.approx(300.0)
+        assert p.width == pytest.approx(200.0)
+
+
 def _overlap(a, b) -> bool:
     if a.x + a.length <= b.x + 1e-9 or b.x + b.length <= a.x + 1e-9:
         return False

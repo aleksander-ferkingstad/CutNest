@@ -124,15 +124,19 @@ def _pack_stock(
         for rect in abin:
             inst = instances[rect.rid]
             placed_rids.add(rect.rid)
-            # rectpack reports (x, y, width, height) of the placed cell.
-            placed_l = rect.width
-            placed_w = rect.height
+            # rectpack reports (x, y, width, height) of the placed cell,
+            # which is inflated by kerf on both axes. The actual part
+            # occupies the top-left of that cell — strip the kerf so the
+            # placement records the real part dimensions; the trailing
+            # kerf strip is implicit empty space until the next part.
+            placed_l = rect.width - kerf
+            placed_w = rect.height - kerf
             if locks[rect.rid] is not None:
                 # Grain-locked: rotation reflects the pre-orientation we
                 # forced, not anything rectpack did.
                 rotated = bool(locks[rect.rid])
             else:
-                rotated = not _close(placed_l, inst.length + kerf)
+                rotated = not _close(placed_l, inst.length)
             bin_to_placements[bin_idx].append(
                 Placement(
                     instance=inst,

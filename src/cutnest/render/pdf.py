@@ -17,16 +17,22 @@ A4_LANDSCAPE = (11.69, 8.27)
 # Page margins as a fraction of the figure: [left, bottom, width, height].
 _SHEET_AXES_RECT = (0.05, 0.10, 0.90, 0.80)
 
+# Don't try to draw a kerf band against a placement that's already at the
+# usable-area origin — covers floating-point fuzz from packers that hit
+# x=0 or y=0 exactly.
+_KERF_EPS = 1e-6
+
 
 def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Path:
     """Write a printable cutting plan to `out_path` and return the resolved path."""
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
+    kerf = project.options.kerf
     with PdfPages(out) as pdf:
         for sheet in solution.sheets:
             fig = Figure(figsize=A4_LANDSCAPE)
-            _draw_sheet(fig, project, sheet)
+            _draw_sheet(fig, project, sheet, kerf=kerf)
             pdf.savefig(fig)
         fig = Figure(figsize=A4_LANDSCAPE)
         _draw_summary(fig, project, solution)
@@ -35,7 +41,7 @@ def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Pa
     return out
 
 
-def _draw_sheet(fig: Figure, project: Project, sheet: Sheet) -> None:
+def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.0) -> None:
     ax = fig.add_axes(_SHEET_AXES_RECT)
     ax.set_aspect("equal", adjustable="box")
     nominal_l = sheet.nominal_length
@@ -110,13 +116,47 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet) -> None:
     for placement in sheet.placements:
         _draw_placement(ax, placement, offset=trim)
 
+    # Kerf bands sit in the gaps between adjacent parts so the user can
+    # see where the saw lines actually fall. Bands attach to the leading
+    # edges (top/left) of a placement; the rightmost / bottom-most parts
+    # don't get a trailing band (no cut needed against the sheet edge).
+    if kerf > 0:
+        for placement in sheet.placements:
+            if placement.x > _KERF_EPS:
+                ax.add_patch(
+                    Rectangle(
+                        (placement.x + trim - kerf, placement.y + trim),
+                        kerf,
+                        placement.width,
+                        facecolor="#d9534f",
+                        edgecolor="none",
+                        alpha=0.55,
+                    )
+                )
+            if placement.y > _KERF_EPS:
+                ax.add_patch(
+                    Rectangle(
+                        (placement.x + trim, placement.y + trim - kerf),
+                        placement.length,
+                        kerf,
+                        facecolor="#d9534f",
+                        edgecolor="none",
+                        alpha=0.55,
+                    )
+                )
+
     title = f"{project.project.name}  —  sheet {sheet.index + 1}  ({sheet.stock_id})"
     fig.suptitle(title, fontsize=14, y=0.965)
 
     scale = _figure_scale(fig, sheet)
-    trim_suffix = f"   |   trim {trim:.0f} mm" if trim > 0 else ""
+    extras: list[str] = []
+    if trim > 0:
+        extras.append(f"trim {trim:.0f} mm")
+    if kerf > 0:
+        extras.append(f"kerf {kerf:.1f} mm")
+    extras_suffix = ("   |   " + "   |   ".join(extras)) if extras else ""
     footer = (
-        f"{nominal_l:.0f} x {nominal_w:.0f} mm{trim_suffix}   |   "
+        f"{nominal_l:.0f} x {nominal_w:.0f} mm{extras_suffix}   |   "
         f"{len(sheet.placements)} parts placed   |   "
         f"yield {sheet.yield_fraction * 100:.1f}%   |   "
         f"scale ~1:{scale:.0f} on A4 landscape"

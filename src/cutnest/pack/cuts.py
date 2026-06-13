@@ -277,7 +277,6 @@ def _pack_one_sheet(
     for inst in parts:
         orientations = _orientations(
             inst,
-            kerf,
             allow_rotation,
             sheet_length,
             candidate.orient,
@@ -285,7 +284,7 @@ def _pack_one_sheet(
             stock_grain=stock_grain,
         )
         if _try_existing_shelves(
-            inst, orientations, shelves, sheet_length, placements, candidate.placement
+            inst, orientations, shelves, sheet_length, kerf, placements, candidate.placement
         ):
             continue
         new_used_y = _try_new_shelf(
@@ -295,6 +294,7 @@ def _pack_one_sheet(
             used_y,
             sheet_length,
             sheet_width,
+            kerf,
             placements,
             candidate.new_shelf,
         )
@@ -308,7 +308,6 @@ def _pack_one_sheet(
 
 def _orientations(
     inst: PartInstance,
-    kerf: float,
     allow_rotation: bool,
     sheet_length: float,
     strategy: _OrientationStrategy,
@@ -316,9 +315,13 @@ def _orientations(
     respect_grain: bool,
     stock_grain: Grain | None,
 ) -> list[_Orientation]:
-    """Return (length, height, rotated) tuples to try, preferred first."""
-    base: _Orientation = (inst.length + kerf, inst.width + kerf, False)
-    rotated: _Orientation = (inst.width + kerf, inst.length + kerf, True)
+    """Return (length, height, rotated) tuples to try, preferred first.
+
+    Dimensions are the part's *actual* size — kerf is accounted for
+    in the placement spacing logic, not by inflating each rectangle.
+    """
+    base: _Orientation = (inst.length, inst.width, False)
+    rotated: _Orientation = (inst.width, inst.length, True)
     if respect_grain and inst.grain is not None:
         # Grain lock collapses to a single orientation; the other one is
         # not allowed regardless of allow_rotation / strategy.
@@ -346,12 +349,13 @@ def _try_existing_shelves(
     orientations: list[_Orientation],
     shelves: list[_Shelf],
     sheet_length: float,
+    kerf: float,
     placements: list[Placement],
     policy: _PlacementPolicy,
 ) -> bool:
     if policy == "first":
-        return _place_first_fit(inst, orientations, shelves, sheet_length, placements)
-    return _place_best_width(inst, orientations, shelves, sheet_length, placements)
+        return _place_first_fit(inst, orientations, shelves, sheet_length, kerf, placements)
+    return _place_best_width(inst, orientations, shelves, sheet_length, kerf, placements)
 
 
 def _place_first_fit(
@@ -359,12 +363,13 @@ def _place_first_fit(
     orientations: list[_Orientation],
     shelves: list[_Shelf],
     sheet_length: float,
+    kerf: float,
     placements: list[Placement],
 ) -> bool:
     for w, h, rotated in orientations:
         for shelf in shelves:
             if h <= shelf.height + _EPS and shelf.cursor_x + w <= sheet_length + _EPS:
-                _place(inst, shelf, w, h, rotated, placements)
+                _place(inst, shelf, w, h, rotated, kerf, placements)
                 return True
     return False
 
@@ -374,6 +379,7 @@ def _place_best_width(
     orientations: list[_Orientation],
     shelves: list[_Shelf],
     sheet_length: float,
+    kerf: float,
     placements: list[Placement],
 ) -> bool:
     """Pick the (orientation, shelf) combo leaving the smallest horizontal gap."""
@@ -387,7 +393,7 @@ def _place_best_width(
     if best is None:
         return False
     _, shelf, w, h, rotated = best
-    _place(inst, shelf, w, h, rotated, placements)
+    _place(inst, shelf, w, h, rotated, kerf, placements)
     return True
 
 
@@ -397,6 +403,7 @@ def _place(
     w: float,
     h: float,
     rotated: bool,
+    kerf: float,
     placements: list[Placement],
 ) -> None:
     placements.append(
@@ -409,7 +416,11 @@ def _place(
             rotated=rotated,
         )
     )
-    shelf.cursor_x += w
+    # cursor_x tracks where the *next* part would start, with the kerf
+    # gap to this placement already reserved. The last part on the shelf
+    # never has its trailing kerf consumed — there's no neighbour to cut
+    # against.
+    shelf.cursor_x += w + kerf
 
 
 def _try_new_shelf(
@@ -419,6 +430,7 @@ def _try_new_shelf(
     used_y: float,
     sheet_length: float,
     sheet_width: float,
+    kerf: float,
     placements: list[Placement],
     preference: _NewShelfPreference,
 ) -> float | None:
@@ -427,7 +439,7 @@ def _try_new_shelf(
     ordered = orientations if preference == "shorter" else sorted(orientations, key=lambda o: -o[1])
     for w, h, rotated in ordered:
         if w <= sheet_length + _EPS and used_y + h <= sheet_width + _EPS:
-            shelves.append(_Shelf(y=used_y, height=h, cursor_x=w))
+            shelves.append(_Shelf(y=used_y, height=h, cursor_x=w + kerf))
             placements.append(
                 Placement(
                     instance=inst,
@@ -438,7 +450,9 @@ def _try_new_shelf(
                     rotated=rotated,
                 )
             )
-            return used_y + h
+            # Same kerf-adjusted "next start" model as cursor_x, but for
+            # shelves. Last shelf doesn't reserve a trailing kerf.
+            return used_y + h + kerf
     return None
 
 

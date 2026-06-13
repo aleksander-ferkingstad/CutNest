@@ -30,12 +30,18 @@ def lock_rotation(inst: PartInstance, stock_grain: Grain | None) -> bool | None:
 
 @dataclass(frozen=True)
 class Placement:
-    """One part placed on one sheet."""
+    """One part placed on one sheet.
+
+    ``length``/``width`` are the part's actual dimensions in the
+    orientation it was placed (not inflated by kerf). The kerf strip
+    between this part and its neighbours lives in the empty space
+    around the placement, not inside it.
+    """
 
     instance: PartInstance
     x: float
     y: float
-    length: float  # as packed (includes kerf inflation)
+    length: float
     width: float
     rotated: bool
 
