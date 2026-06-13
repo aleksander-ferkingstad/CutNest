@@ -64,10 +64,18 @@ def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Pa
 
     kerf = project.options.kerf
     color_map = _assembly_color_map(project)
+    total_sheets = len(solution.sheets)
     with PdfPages(out) as pdf:
         for sheet in solution.sheets:
             fig = Figure(figsize=A4_LANDSCAPE)
-            _draw_sheet(fig, project, sheet, kerf=kerf, color_map=color_map)
+            _draw_sheet(
+                fig,
+                project,
+                sheet,
+                kerf=kerf,
+                color_map=color_map,
+                total_sheets=total_sheets,
+            )
             pdf.savefig(fig)
         fig = Figure(figsize=A4_LANDSCAPE)
         _draw_summary(fig, project, solution, color_map=color_map)
@@ -83,6 +91,7 @@ def _draw_sheet(
     *,
     kerf: float = 0.0,
     color_map: dict[str, str] | None = None,
+    total_sheets: int | None = None,
 ) -> None:
     ax = fig.add_axes(_SHEET_AXES_RECT)
     ax.set_aspect("equal", adjustable="box")
@@ -174,7 +183,15 @@ def _draw_sheet(
         _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
         cut_count = count_cuts(tree, kerf=kerf)
 
-    title = f"{project.project.name}  —  sheet {sheet.index + 1}  ({sheet.stock_id})"
+    # "sheet N of M" gives the cutter immediate context: which page
+    # of the job they're holding, how many to go. Falls back to bare
+    # "sheet N" when the total isn't known (e.g. someone calling
+    # `_draw_sheet` directly in a test).
+    if total_sheets is not None:
+        sheet_label = f"sheet {sheet.index + 1} of {total_sheets}"
+    else:
+        sheet_label = f"sheet {sheet.index + 1}"
+    title = f"{project.project.name}  -  {sheet_label}  ({sheet.stock_id})"
     fig.suptitle(title, fontsize=14, y=0.965)
 
     scale = _figure_scale(fig, sheet)

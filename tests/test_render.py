@@ -80,3 +80,28 @@ def test_assembly_color_map_is_stable_across_calls() -> None:
     """Same project in → same colours out (no random ordering)."""
     project = load_project(REPO_ROOT / "cutlist.toml")
     assert _assembly_color_map(project) == _assembly_color_map(project)
+
+
+def test_draw_sheet_title_shows_sheet_n_of_m(tmp_path: Path) -> None:
+    """Per-sheet page title must include 'sheet N of M' so the cutter
+    can immediately see which page of the job they're holding."""
+    from matplotlib.figure import Figure
+
+    from cutnest.render.pdf import _draw_sheet
+
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = WasteStrategy().solve(expand(project), project.options)
+    assert len(solution.sheets) >= 2, "test setup expected a multi-sheet solution"
+
+    fig = Figure()
+    _draw_sheet(
+        fig,
+        project,
+        solution.sheets[0],
+        kerf=project.options.kerf,
+        total_sheets=len(solution.sheets),
+    )
+
+    title = fig.get_suptitle()
+    assert f"sheet 1 of {len(solution.sheets)}" in title
+    assert solution.sheets[0].stock_id in title
