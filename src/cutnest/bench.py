@@ -21,11 +21,12 @@ from typing import Any
 from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.loader import ProjectError, load_project
+from cutnest.pack.cut_tree import largest_offcut_per_sheet
 from cutnest.pack.registry import get_strategy, implemented_strategies
 from cutnest.render.pdf import render_pdf
 
 # Schema version of baseline.json — bump on backwards-incompatible changes.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Yield drop, in fraction (0.005 == 0.5 pp), tolerated vs the baseline
 # before we flag a regression. Catches a kerf change or an off-by-one
@@ -44,6 +45,11 @@ class StrategyResult:
     yield_per_sheet: tuple[float, ...]
     sheets_per_stock: dict[str, int]
     total_cost: float | None = None
+    # Largest recoverable offcut across all sheets in this run (the
+    # biggest single empty leaf in any sheet's guillotine cut tree).
+    # None when the layout is perfectly packed or the strategy errored.
+    largest_offcut_length: float | None = None
+    largest_offcut_width: float | None = None
     error: str | None = None
 
     def to_json(self) -> dict[str, Any]:
@@ -59,6 +65,11 @@ class StrategyResult:
         }
         if self.total_cost is not None:
             out["total_cost"] = round(self.total_cost, 2)
+        if self.largest_offcut_length is not None and self.largest_offcut_width is not None:
+            out["largest_offcut"] = [
+                round(self.largest_offcut_length, 1),
+                round(self.largest_offcut_width, 1),
+            ]
         return out
 
 
@@ -110,6 +121,21 @@ def _run_strategy(
         sheets_per_stock[sheet.stock_id] = sheets_per_stock.get(sheet.stock_id, 0) + 1
 
     stats = solution.stats(stocks=project.stock)
+
+    # Track the biggest reachable offcut across the run. Picks the
+    # largest single empty leaf in any sheet's cut tree, dropping
+    # perfectly-packed sheets (no empty leaves) along the way.
+    largest_l: float | None = None
+    largest_w: float | None = None
+    largest_area = 0.0
+    for _, region in largest_offcut_per_sheet(solution.sheets):
+        if region is None:
+            continue
+        if region.area > largest_area:
+            largest_area = region.area
+            largest_l = region.length
+            largest_w = region.width
+
     return StrategyResult(
         sheets_used=solution.sheets_used,
         parts_placed=solution.parts_placed,
@@ -118,6 +144,8 @@ def _run_strategy(
         yield_per_sheet=tuple(s.yield_fraction for s in solution.sheets),
         sheets_per_stock=sheets_per_stock,
         total_cost=stats.get("total_cost"),
+        largest_offcut_length=largest_l,
+        largest_offcut_width=largest_w,
     )
 
 
