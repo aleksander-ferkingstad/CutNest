@@ -8,7 +8,7 @@ from cutnest.expand import expand
 from cutnest.loader import load_project
 from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.waste import WasteStrategy
-from cutnest.render.pdf import render_pdf
+from cutnest.render.pdf import _ASSEMBLY_PALETTE, _assembly_color_map, render_pdf
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -47,3 +47,36 @@ def test_render_pdf_includes_cut_sequence_for_cuts_strategy(tmp_path: Path) -> N
     out = render_pdf(solution, project, tmp_path / "cuts.pdf")
     assert out.exists()
     assert out.read_bytes().startswith(b"%PDF")
+
+
+def test_assembly_color_map_single_assembly_returns_empty() -> None:
+    """With only one assembly there is no point tinting — the renderer
+    should fall through to its single-colour default."""
+    # The default `cutlist.toml` has 2 assemblies, so synthesise a
+    # 1-assembly project by trimming the dict.
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    assert len(project.assembly) >= 1
+    first_key = next(iter(project.assembly))
+    project.assembly = {first_key: project.assembly[first_key]}
+
+    assert _assembly_color_map(project) == {}
+
+
+def test_assembly_color_map_assigns_distinct_palette_colors() -> None:
+    """Every assembly gets the next palette colour, in TOML insertion order."""
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    cmap = _assembly_color_map(project)
+
+    assert set(cmap.keys()) == set(project.assembly.keys())
+    # Distinct colours across assemblies (until the palette wraps).
+    assert len(set(cmap.values())) == min(len(cmap), len(_ASSEMBLY_PALETTE))
+    # First assembly gets the historical light-blue (back-compat for
+    # single-cabinet projects that grow a second cabinet later).
+    first_key = next(iter(project.assembly))
+    assert cmap[first_key] == _ASSEMBLY_PALETTE[0]
+
+
+def test_assembly_color_map_is_stable_across_calls() -> None:
+    """Same project in → same colours out (no random ordering)."""
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    assert _assembly_color_map(project) == _assembly_color_map(project)

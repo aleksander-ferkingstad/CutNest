@@ -24,6 +24,38 @@ A4_LANDSCAPE = (11.69, 8.27)
 # Page margins as a fraction of the figure: [left, bottom, width, height].
 _SHEET_AXES_RECT = (0.05, 0.10, 0.90, 0.80)
 
+# Per-assembly fill palette. Quiet pastels so the dark navy part edges
+# and the red kerf strips still dominate the visual; deliberately no
+# red shade so the eye can always reserve red == saw cut. First entry
+# is the historical part fill (light blue), keeping single-assembly
+# projects visually identical to before this change.
+_ASSEMBLY_PALETTE: tuple[str, ...] = (
+    "#cfe2f3",  # light blue
+    "#d9ead3",  # light green
+    "#fce5cd",  # light peach
+    "#ead1dc",  # light pink
+    "#fff2cc",  # light yellow
+    "#d9d2e9",  # light lavender
+    "#c9daf8",  # light steel blue
+    "#e6e6e6",  # light gray (cycle / overflow)
+)
+_PART_FILL_DEFAULT = _ASSEMBLY_PALETTE[0]
+_PART_EDGE_COLOR = "#1f3a5f"  # uniform dark navy for visual consistency
+
+
+def _assembly_color_map(project: Project) -> dict[str, str]:
+    """Stable fill colour per assembly id, in TOML insertion order.
+
+    Cycles back through the palette if a project has more assemblies
+    than palette entries (rare for cabinetry; honest fallback if it
+    happens). Returns an empty dict when there's only one assembly,
+    so the renderer keeps the single-colour default in that case.
+    """
+    ids = list(project.assembly.keys())
+    if len(ids) <= 1:
+        return {}
+    return {aid: _ASSEMBLY_PALETTE[i % len(_ASSEMBLY_PALETTE)] for i, aid in enumerate(ids)}
+
 
 def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Path:
     """Write a printable cutting plan to `out_path` and return the resolved path."""
@@ -31,19 +63,27 @@ def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Pa
     out.parent.mkdir(parents=True, exist_ok=True)
 
     kerf = project.options.kerf
+    color_map = _assembly_color_map(project)
     with PdfPages(out) as pdf:
         for sheet in solution.sheets:
             fig = Figure(figsize=A4_LANDSCAPE)
-            _draw_sheet(fig, project, sheet, kerf=kerf)
+            _draw_sheet(fig, project, sheet, kerf=kerf, color_map=color_map)
             pdf.savefig(fig)
         fig = Figure(figsize=A4_LANDSCAPE)
-        _draw_summary(fig, project, solution)
+        _draw_summary(fig, project, solution, color_map=color_map)
         pdf.savefig(fig)
 
     return out
 
 
-def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.0) -> None:
+def _draw_sheet(
+    fig: Figure,
+    project: Project,
+    sheet: Sheet,
+    *,
+    kerf: float = 0.0,
+    color_map: dict[str, str] | None = None,
+) -> None:
     ax = fig.add_axes(_SHEET_AXES_RECT)
     ax.set_aspect("equal", adjustable="box")
     nominal_l = sheet.nominal_length
@@ -116,7 +156,7 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.
         )
 
     for placement in sheet.placements:
-        _draw_placement(ax, placement, offset=trim)
+        _draw_placement(ax, placement, offset=trim, color_map=color_map)
 
     # Guillotine cuts: walk the cut tree and draw each cut as a
     # kerf-wide strip in the saw-blade color. The strip's thickness
@@ -154,19 +194,29 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.
     fig.text(0.5, 0.04, footer, ha="center", fontsize=9)
 
 
-def _draw_placement(ax, placement, *, offset: float = 0.0) -> None:
+def _draw_placement(
+    ax,
+    placement,
+    *,
+    offset: float = 0.0,
+    color_map: dict[str, str] | None = None,
+) -> None:
     x0 = placement.x + offset
     y0 = placement.y + offset
     length = placement.length
     width = placement.width
+
+    fill = _PART_FILL_DEFAULT
+    if color_map:
+        fill = color_map.get(placement.instance.assembly_id, fill)
 
     ax.add_patch(
         Rectangle(
             (x0, y0),
             length,
             width,
-            facecolor="#cfe2f3",
-            edgecolor="#1f3a5f",
+            facecolor=fill,
+            edgecolor=_PART_EDGE_COLOR,
             linewidth=0.6,
         )
     )
@@ -318,7 +368,13 @@ def _figure_scale(fig: Figure, sheet: Sheet) -> float:
     return max(sheet.nominal_length / draw_w_mm, sheet.nominal_width / draw_h_mm)
 
 
-def _draw_summary(fig: Figure, project: Project, solution: Solution) -> None:
+def _draw_summary(
+    fig: Figure,
+    project: Project,
+    solution: Solution,
+    *,
+    color_map: dict[str, str] | None = None,
+) -> None:
     stats = solution.stats()
     by_stock: dict[str, dict[str, float]] = {}
     for sheet in solution.sheets:
@@ -381,3 +437,64 @@ def _draw_summary(fig: Figure, project: Project, solution: Solution) -> None:
         family="monospace",
         fontsize=11,
     )
+
+    # Assembly colour legend — only shown when parts are tinted by
+    # assembly (i.e. the project has more than one). Renders as a
+    # column of swatch + name rows in its own axes so the cutter can
+    # scan it once and remember which colour groups belong together
+    # when stacking cut pieces for distribution.
+    if color_map:
+        _draw_assembly_legend(fig, color_map)
+
+
+def _draw_assembly_legend(fig: Figure, color_map: dict[str, str]) -> None:
+    """Render a colour-swatch legend mapping each assembly to its fill."""
+    n = len(color_map)
+    # Allocate a slim axes on the right side of the summary page.
+    row_h = 0.035
+    legend_h = min(0.55, max(0.08, n * row_h + 0.06))
+    legend_top = 0.85
+    ax = fig.add_axes((0.62, legend_top - legend_h, 0.32, legend_h))
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    ax.text(
+        0.0,
+        1.0,
+        "Assembly colours",
+        ha="left",
+        va="top",
+        fontsize=12,
+        weight="bold",
+    )
+
+    swatch_w = 0.08
+    swatch_h = 0.6 / max(n, 1)
+    row_gap = 0.85 / max(n, 1)
+    y = 1.0 - 0.12
+    for assembly_id, color in color_map.items():
+        y_bot = y - swatch_h
+        ax.add_patch(
+            Rectangle(
+                (0.0, y_bot),
+                swatch_w,
+                swatch_h,
+                facecolor=color,
+                edgecolor=_PART_EDGE_COLOR,
+                linewidth=0.6,
+            )
+        )
+        ax.text(
+            swatch_w + 0.03,
+            y_bot + swatch_h / 2,
+            assembly_id,
+            ha="left",
+            va="center",
+            fontsize=10,
+            family="monospace",
+        )
+        y -= row_gap
