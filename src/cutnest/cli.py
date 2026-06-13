@@ -101,8 +101,11 @@ def main(
 
     # Largest recoverable offcut across the whole solution. Complements
     # the yield % with a usable-piece signal: same yield + bigger offcut
-    # = more material the cutter can save.
-    per_sheet = largest_offcut_per_sheet(solution.sheets)
+    # = more material the cutter can save. Filtered by
+    # `min_offcut_to_track` so kerf slivers and unusably-thin strips
+    # don't count.
+    min_side = project.options.min_offcut_to_track
+    per_sheet = largest_offcut_per_sheet(solution.sheets, min_side=min_side)
     best = max(
         ((sheet, region) for sheet, region in per_sheet if region is not None),
         key=lambda pair: pair[1].area,
@@ -112,7 +115,8 @@ def main(
         sheet, region = best
         click.echo(
             f"  largest offcut: {region.length:.0f} x {region.width:.0f} mm "
-            f"(sheet {sheet.index + 1}, {sheet.stock_id})"
+            f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, "
+            f"{sheet.stock_id})"
         )
 
     if verbose:
