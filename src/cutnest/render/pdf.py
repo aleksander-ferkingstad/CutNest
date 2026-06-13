@@ -403,7 +403,7 @@ def _draw_summary(
         agg["total"] += sheet.total_area
         agg["parts"] += len(sheet.placements)
 
-    fig.suptitle(f"{project.project.name}  —  summary", fontsize=16, y=0.95)
+    fig.suptitle(f"{project.project.name}  -  summary", fontsize=16, y=0.95)
 
     lines = [
         f"Strategy:        {stats['strategy']}",

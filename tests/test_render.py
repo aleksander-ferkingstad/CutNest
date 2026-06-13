@@ -105,3 +105,23 @@ def test_draw_sheet_title_shows_sheet_n_of_m(tmp_path: Path) -> None:
     title = fig.get_suptitle()
     assert f"sheet 1 of {len(solution.sheets)}" in title
     assert solution.sheets[0].stock_id in title
+
+
+def test_draw_summary_title_uses_hyphen_separator() -> None:
+    """Sheet and summary titles both use ASCII hyphens (no em-dashes), so
+    the title rendering is consistent across pages and free of the kind
+    of unicode that confuses copy-paste into a shop-floor terminal."""
+    from matplotlib.figure import Figure
+
+    from cutnest.render.pdf import _draw_summary
+
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = WasteStrategy().solve(expand(project), project.options)
+
+    fig = Figure()
+    _draw_summary(fig, project, solution)
+
+    title = fig.get_suptitle()
+    assert "summary" in title
+    assert project.project.name in title
+    assert "—" not in title, "summary title must use ASCII hyphens, not em-dashes"
