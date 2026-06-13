@@ -26,6 +26,8 @@ Each project file is a regular CutNest `cutlist.toml`. The file stem
 | `bookshelf-simple` | Three identical bookshelves from a single stock. Few part types, lots of duplication. |
 | `multi-stock` | Cabinets with plywood carcasses + hardboard backs. Exercises per-stock partitioning. |
 | `many-strips` | 200 thin strips from one stock. Many-small-parts stress test for the inner shelf-packing loop. |
+| `grain-locked` | Shelf unit with per-part `grain` + `respect_grain=true`. Pins both packers' orientation logic. |
+| `with-oversize` | Edge-banded cabinet doors mixed with un-banded sides. Exercises both `oversize` syntaxes (scalar uniform + per-axis dict). |
 
 Add a new project by dropping `benchmarks/projects/<name>.toml`, then
 running `uv run cutnest-bench --update` to record its baseline numbers.
