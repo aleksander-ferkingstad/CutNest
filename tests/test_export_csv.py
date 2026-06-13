@@ -1,0 +1,177 @@
+"""Tests for the per-part CSV exporter."""
+
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+from cutnest.expand import expand
+from cutnest.export.csv import COLUMNS, write_csv
+from cutnest.loader import load_project
+from cutnest.pack.cuts import CutsStrategy
+from cutnest.pack.waste import WasteStrategy
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _read(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    with path.open(encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        rows = list(reader)
+    return list(reader.fieldnames or []), rows
+
+
+def test_write_csv_header_matches_columns_contract(tmp_path: Path) -> None:
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = WasteStrategy().solve(expand(project), project.options)
+
+    out = write_csv(solution, project, tmp_path / "cuts.csv")
+
+    header, _ = _read(out)
+    assert tuple(header) == COLUMNS
+
+
+def test_write_csv_row_count_matches_placed_plus_unplaced(tmp_path: Path) -> None:
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = WasteStrategy().solve(expand(project), project.options)
+
+    out = write_csv(solution, project, tmp_path / "cuts.csv")
+    _, rows = _read(out)
+
+    placed = sum(len(s.placements) for s in solution.sheets)
+    assert len(rows) == placed + len(solution.unplaced)
+
+
+def test_write_csv_per_placement_fields_match_solution(tmp_path: Path) -> None:
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = WasteStrategy().solve(expand(project), project.options)
+
+    out = write_csv(solution, project, tmp_path / "cuts.csv")
+    _, rows = _read(out)
+
+    by_part: dict[tuple[str, str, str], dict[str, str]] = {}
+    for r in rows:
+        if r["sheet"] == "unplaced":
+            continue
+        key = (r["sheet"], r["assembly"], r["copy"])
+        # Multiple parts in the same (sheet, assembly, copy) is fine —
+        # just index the first one we see for this spot check.
+        by_part.setdefault(key, r)
+
+    # Spot-check one specific placement: first placement on sheet 1.
+    sheet = solution.sheets[0]
+    expected_first = sorted(sheet.placements, key=lambda p: (p.y, p.x))[0]
+    first = next(
+        r
+        for r in rows
+        if r["sheet"] == "1"
+        and r["assembly"] == expected_first.instance.assembly_id
+        and int(r["x_mm"]) == round(expected_first.x + sheet.trim_edge)
+    )
+
+    assert first["stock"] == sheet.stock_id
+    assert first["part_name"] == expected_first.instance.part_name
+    assert int(first["y_mm"]) == round(expected_first.y + sheet.trim_edge)
+    assert int(first["length_mm"]) == round(expected_first.length)
+    assert int(first["width_mm"]) == round(expected_first.width)
+    assert first["rotated"] in {"TRUE", "FALSE"}
+    assert int(first["native_length_mm"]) == round(expected_first.instance.length)
+    assert int(first["native_width_mm"]) == round(expected_first.instance.width)
+
+
+def test_write_csv_coordinates_include_trim_edge_offset(tmp_path: Path) -> None:
+    """x/y in the CSV should be absolute on the nominal sheet, i.e.
+    they include the trim band offset just like the PDF does."""
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = WasteStrategy().solve(expand(project), project.options)
+
+    # If trim_edge is zero this test is trivially true — but the test
+    # still proves there's no double-subtraction bug introduced later.
+    out = write_csv(solution, project, tmp_path / "cuts.csv")
+    _, rows = _read(out)
+
+    sheet = solution.sheets[0]
+    trim = sheet.trim_edge
+    # The smallest x on sheet 1 should equal the smallest placement x
+    # plus trim — never less than trim itself.
+    sheet1_xs = [int(r["x_mm"]) for r in rows if r["sheet"] == "1"]
+    assert min(sheet1_xs) >= trim
+
+
+def test_write_csv_unplaced_rows_have_empty_position(tmp_path: Path) -> None:
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    # Force unplaced parts by stripping stock down to one sheet.
+    only_one_stock = next(iter(project.stock))
+    project.stock[only_one_stock].quantity = 1
+    # Drop the other stock entirely; rectpack will simply leave anything
+    # that doesn't fit unplaced.
+    for sid in list(project.stock):
+        if sid != only_one_stock:
+            project.stock.pop(sid)
+
+    solution = CutsStrategy().solve(expand(project), project.options)
+    assert solution.unplaced, "test setup expected at least one unplaced part"
+
+    out = write_csv(solution, project, tmp_path / "cuts.csv")
+    _, rows = _read(out)
+
+    unplaced_rows = [r for r in rows if r["sheet"] == "unplaced"]
+    assert len(unplaced_rows) == len(solution.unplaced)
+    for r in unplaced_rows:
+        assert r["x_mm"] == ""
+        assert r["y_mm"] == ""
+        assert r["length_mm"] == ""
+        assert r["width_mm"] == ""
+        # native dimensions still populated so the row is actionable.
+        assert r["native_length_mm"] != ""
+        assert r["native_width_mm"] != ""
+
+
+def test_write_csv_rows_ordered_top_down_left_to_right(tmp_path: Path) -> None:
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = WasteStrategy().solve(expand(project), project.options)
+
+    out = write_csv(solution, project, tmp_path / "cuts.csv")
+    _, rows = _read(out)
+
+    # Within each sheet, rows must be ordered by (y, x).
+    by_sheet: dict[str, list[tuple[int, int]]] = {}
+    for r in rows:
+        if r["sheet"] == "unplaced":
+            continue
+        by_sheet.setdefault(r["sheet"], []).append((int(r["y_mm"]), int(r["x_mm"])))
+
+    for sheet_id, coords in by_sheet.items():
+        assert coords == sorted(coords), f"sheet {sheet_id} not sorted by (y, x)"
+
+
+def test_write_csv_creates_parent_directory(tmp_path: Path) -> None:
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = WasteStrategy().solve(expand(project), project.options)
+
+    nested = tmp_path / "deep" / "nested" / "cuts.csv"
+    out = write_csv(solution, project, nested)
+
+    assert out.exists()
+    assert out == nested
+
+
+def test_columns_contract_is_stable() -> None:
+    """Trip-wire: anyone adding/removing a column must update this test
+    AND think about whether downstream consumers will break."""
+    assert COLUMNS == (
+        "sheet",
+        "stock",
+        "assembly",
+        "copy",
+        "part_id",
+        "part_name",
+        "x_mm",
+        "y_mm",
+        "length_mm",
+        "width_mm",
+        "rotated",
+        "native_length_mm",
+        "native_width_mm",
+        "grain",
+    )

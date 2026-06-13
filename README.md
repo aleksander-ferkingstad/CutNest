@@ -162,8 +162,25 @@ metric layer lands.
 uv sync                       # install runtime + dev deps
 uv run cutnest                # reads ./cutlist.toml, writes ./cutlist.pdf
 uv run cutnest --test-fit     # lay out one of each assembly only
+uv run cutnest --csv cuts.csv # also dump a per-part CSV cut list
 uv run cutnest --help         # full CLI surface
 ```
+
+### Per-part CSV
+
+`--csv PATH` writes a row-per-placement CSV alongside the PDF. Schema:
+
+```
+sheet,stock,assembly,copy,part_id,part_name,x_mm,y_mm,length_mm,width_mm,rotated,native_length_mm,native_width_mm,grain
+1,plywood-18mm,80cm-cabinet,1,4,side panel,10,10,720,800,FALSE,720,800,
+1,plywood-18mm,80cm-cabinet,1,4,side panel,732,10,800,720,TRUE,720,800,
+...
+```
+
+Coordinates include the trim-edge offset so x/y are absolute on the
+nominal sheet (matching what the PDF prints). Rows are ordered
+`(stock, sheet, y, x)` for natural reading. Unplaced parts (if any)
+get tail rows with `sheet=unplaced` and empty position columns.
 
 ### Comparing two runs
 

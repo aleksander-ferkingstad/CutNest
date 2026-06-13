@@ -10,6 +10,7 @@ import click
 
 from cutnest import __version__
 from cutnest.expand import expand
+from cutnest.export.csv import write_csv
 from cutnest.loader import ProjectError, load_project
 from cutnest.pack.cut_tree import count_cuts_per_sheet, largest_offcut_per_sheet
 from cutnest.pack.registry import get_strategy, implemented_strategies
@@ -38,6 +39,16 @@ _OPTIMIZER_CHOICES = implemented_strategies()
     help="Lay out exactly one of each target assembly (prototype run).",
 )
 @click.option(
+    "--csv",
+    "csv_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "Also write a per-part CSV cut list to this path "
+        "(one row per placement, plus tail rows for any unplaced parts)."
+    ),
+)
+@click.option(
     "--optimizer",
     type=click.Choice(_OPTIMIZER_CHOICES),
     default=None,
@@ -55,6 +66,7 @@ def main(
     project_file: Path,
     output: Path | None,
     test_fit: bool,
+    csv_path: Path | None,
     optimizer: str | None,
     verbose: bool,
 ) -> None:
@@ -82,6 +94,10 @@ def main(
 
     out_path = output if output is not None else project_file.with_suffix(".pdf")
     render_pdf(solution, project, out_path)
+
+    if csv_path is not None:
+        write_csv(solution, project, csv_path)
+        click.echo(f"wrote {csv_path}")
 
     stats = solution.stats(stocks=project.stock)
     click.echo(f"wrote {out_path}")
