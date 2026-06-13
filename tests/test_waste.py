@@ -194,6 +194,48 @@ def test_respect_grain_off_does_not_force_rotation() -> None:
     assert solution.parts_placed == 1
 
 
+def test_trim_edge_shrinks_usable_area_in_waste() -> None:
+    """Placements must stay inside the trimmed (usable) sheet area."""
+    stock = Stock(
+        id="t",
+        material="plywood",
+        length=1000.0,
+        width=600.0,
+        thickness=10.0,
+        quantity=4,
+    )
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="p",
+        stock_id=stock.id,
+        length=200.0,
+        width=200.0,
+    )
+    instances = tuple(inst for _ in range(6))
+    plan = Plan(
+        instances=instances,
+        stocks={stock.id: stock},
+        by_stock={stock.id: instances},
+    )
+    options = Options(allow_rotation=True, trim_edge=20.0, kerf=0.0)
+    solution = WasteStrategy().solve(plan, options)
+
+    assert solution.parts_placed == len(instances)
+    for sheet in solution.sheets:
+        assert sheet.trim_edge == 20.0
+        # Sheet.length/width are the usable dims; nominal restores stock.
+        assert sheet.length == 960.0
+        assert sheet.width == 560.0
+        assert sheet.nominal_length == 1000.0
+        assert sheet.nominal_width == 600.0
+        for p in sheet.placements:
+            assert p.x + p.length <= sheet.length + 1e-6
+            assert p.y + p.width <= sheet.width + 1e-6
+
+
 def _overlap(a, b) -> bool:
     if a.x + a.length <= b.x + 1e-9 or b.x + b.length <= a.x + 1e-9:
         return False

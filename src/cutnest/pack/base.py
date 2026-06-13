@@ -56,9 +56,10 @@ class Sheet:
 
     stock_id: str
     index: int  # 0-based within this stock
-    length: float
-    width: float
+    length: float  # usable length (nominal minus 2*trim_edge)
+    width: float  # usable width (nominal minus 2*trim_edge)
     placements: tuple[Placement, ...]
+    trim_edge: float = 0.0  # squaring allowance trimmed off each edge
 
     @property
     def total_area(self) -> float:
@@ -71,6 +72,16 @@ class Sheet:
     @property
     def yield_fraction(self) -> float:
         return (self.used_area / self.total_area) if self.total_area else 0.0
+
+    @property
+    def nominal_length(self) -> float:
+        """Stock length before the trim cuts are taken off."""
+        return self.length + 2 * self.trim_edge
+
+    @property
+    def nominal_width(self) -> float:
+        """Stock width before the trim cuts are taken off."""
+        return self.width + 2 * self.trim_edge
 
 
 @dataclass(frozen=True)

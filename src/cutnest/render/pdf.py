@@ -38,33 +38,85 @@ def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Pa
 def _draw_sheet(fig: Figure, project: Project, sheet: Sheet) -> None:
     ax = fig.add_axes(_SHEET_AXES_RECT)
     ax.set_aspect("equal", adjustable="box")
-    ax.set_xlim(0, sheet.length)
-    ax.set_ylim(sheet.width, 0)  # origin at top-left, like a CAD drawing
+    nominal_l = sheet.nominal_length
+    nominal_w = sheet.nominal_width
+    ax.set_xlim(0, nominal_l)
+    ax.set_ylim(nominal_w, 0)  # origin at top-left, like a CAD drawing
     ax.set_xticks([])
     ax.set_yticks([])
     for spine in ax.spines.values():
         spine.set_visible(False)
 
+    # Outer sheet rectangle at nominal stock dimensions.
     ax.add_patch(
         Rectangle(
             (0, 0),
-            sheet.length,
-            sheet.width,
+            nominal_l,
+            nominal_w,
             fill=False,
             linewidth=1.5,
             edgecolor="black",
         )
     )
 
+    # Trim-edge band along all four sides (the squaring allowance the
+    # user trims off before laying out the parts). Drawn as four strips
+    # so the usable area in the middle stays clear of the band fill.
+    trim = sheet.trim_edge
+    if trim > 0:
+        band_color = "#f1d6c0"  # warm light tan, easy to spot but quiet
+        band_alpha = 0.55
+        ax.add_patch(  # top
+            Rectangle(
+                (0, 0),
+                nominal_l,
+                trim,
+                facecolor=band_color,
+                edgecolor="none",
+                alpha=band_alpha,
+            )
+        )
+        ax.add_patch(  # bottom
+            Rectangle(
+                (0, nominal_w - trim),
+                nominal_l,
+                trim,
+                facecolor=band_color,
+                edgecolor="none",
+                alpha=band_alpha,
+            )
+        )
+        ax.add_patch(  # left
+            Rectangle(
+                (0, trim),
+                trim,
+                nominal_w - 2 * trim,
+                facecolor=band_color,
+                edgecolor="none",
+                alpha=band_alpha,
+            )
+        )
+        ax.add_patch(  # right
+            Rectangle(
+                (nominal_l - trim, trim),
+                trim,
+                nominal_w - 2 * trim,
+                facecolor=band_color,
+                edgecolor="none",
+                alpha=band_alpha,
+            )
+        )
+
     for placement in sheet.placements:
-        _draw_placement(ax, placement)
+        _draw_placement(ax, placement, offset=trim)
 
     title = f"{project.project.name}  —  sheet {sheet.index + 1}  ({sheet.stock_id})"
     fig.suptitle(title, fontsize=14, y=0.965)
 
     scale = _figure_scale(fig, sheet)
+    trim_suffix = f"   |   trim {trim:.0f} mm" if trim > 0 else ""
     footer = (
-        f"{sheet.length:.0f} x {sheet.width:.0f} mm   |   "
+        f"{nominal_l:.0f} x {nominal_w:.0f} mm{trim_suffix}   |   "
         f"{len(sheet.placements)} parts placed   |   "
         f"yield {sheet.yield_fraction * 100:.1f}%   |   "
         f"scale ~1:{scale:.0f} on A4 landscape"
@@ -72,10 +124,10 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet) -> None:
     fig.text(0.5, 0.04, footer, ha="center", fontsize=9)
 
 
-def _draw_placement(ax, placement) -> None:
+def _draw_placement(ax, placement, *, offset: float = 0.0) -> None:
     ax.add_patch(
         Rectangle(
-            (placement.x, placement.y),
+            (placement.x + offset, placement.y + offset),
             placement.length,
             placement.width,
             facecolor="#cfe2f3",
@@ -89,8 +141,8 @@ def _draw_placement(ax, placement) -> None:
     if inst.part_id is not None:
         label = f"#{inst.part_id} {label}"
 
-    cx = placement.x + placement.length / 2
-    cy = placement.y + placement.width / 2
+    cx = placement.x + offset + placement.length / 2
+    cy = placement.y + offset + placement.width / 2
     # Font size that fits in the smaller dimension of the placement. The
     # constants are tuned for sheets ~2.4 m wide rendered on A4.
     short_side = min(placement.length, placement.width)
@@ -101,8 +153,8 @@ def _draw_placement(ax, placement) -> None:
     if placement.rotated:
         dims += "  (R)"
     ax.text(
-        placement.x + 5,
-        placement.y + 5,
+        placement.x + offset + 5,
+        placement.y + offset + 5,
         dims,
         ha="left",
         va="top",
@@ -116,7 +168,7 @@ def _figure_scale(fig: Figure, sheet: Sheet) -> float:
     fig_w_in, fig_h_in = fig.get_size_inches()
     draw_w_mm = fig_w_in * _SHEET_AXES_RECT[2] * 25.4
     draw_h_mm = fig_h_in * _SHEET_AXES_RECT[3] * 25.4
-    return max(sheet.length / draw_w_mm, sheet.width / draw_h_mm)
+    return max(sheet.nominal_length / draw_w_mm, sheet.nominal_width / draw_h_mm)
 
 
 def _draw_summary(fig: Figure, project: Project, solution: Solution) -> None:

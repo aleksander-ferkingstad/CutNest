@@ -57,8 +57,6 @@ class WasteStrategy:
                 "cut_method=%r is not yet supported; using guillotine.",
                 options.cut_method,
             )
-        if options.trim_edge > 0:
-            logger.warning("trim_edge=%s is not yet applied.", options.trim_edge)
 
 
 def _pack_stock(
@@ -75,6 +73,9 @@ def _pack_stock(
         return [], []
 
     kerf = options.kerf
+    trim = options.trim_edge
+    usable_length = sheet_length - 2 * trim
+    usable_width = sheet_width - 2 * trim
 
     # Decide per-instance whether grain forces a rotation. rectpack only
     # exposes rotation as a global flag, so if *any* instance is grain-locked
@@ -112,7 +113,7 @@ def _pack_stock(
 
     # Add as many sheets of this stock as are available.
     for _ in range(available_sheets):
-        packer.add_bin(sheet_length, sheet_width)
+        packer.add_bin(usable_length, usable_width)
 
     packer.pack()
 
@@ -150,9 +151,10 @@ def _pack_stock(
             Sheet(
                 stock_id=stock_id,
                 index=used_index,
-                length=sheet_length,
-                width=sheet_width,
+                length=usable_length,
+                width=usable_width,
                 placements=placements,
+                trim_edge=trim,
             )
         )
 

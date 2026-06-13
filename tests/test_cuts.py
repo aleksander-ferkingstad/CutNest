@@ -126,6 +126,45 @@ def test_respect_grain_locks_orientation_in_cuts() -> None:
     assert by_id[2].rotated is False
 
 
+def test_trim_edge_shrinks_usable_area_in_cuts() -> None:
+    """Placements must stay inside the trimmed (usable) sheet area."""
+    stock = Stock(
+        id="t",
+        material="plywood",
+        length=1000.0,
+        width=600.0,
+        thickness=10.0,
+        quantity=4,
+    )
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="p",
+        stock_id=stock.id,
+        length=200.0,
+        width=200.0,
+    )
+    instances = tuple(inst for _ in range(6))
+    plan = Plan(
+        instances=instances,
+        stocks={stock.id: stock},
+        by_stock={stock.id: instances},
+    )
+    options = Options(allow_rotation=True, trim_edge=20.0, kerf=0.0)
+    solution = CutsStrategy().solve(plan, options)
+
+    assert solution.parts_placed == len(instances)
+    for sheet in solution.sheets:
+        assert sheet.trim_edge == 20.0
+        assert sheet.length == 960.0
+        assert sheet.width == 560.0
+        for p in sheet.placements:
+            assert p.x + p.length <= sheet.length + 1e-6
+            assert p.y + p.width <= sheet.width + 1e-6
+
+
 def _assert_shelf_shape(sheet: Sheet) -> None:
     by_row: dict[float, list] = defaultdict(list)
     for p in sheet.placements:

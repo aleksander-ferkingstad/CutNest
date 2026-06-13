@@ -172,6 +172,9 @@ def _shelf_pack_stock(
     kerf = options.kerf
     allow_rotation = options.allow_rotation
     respect_grain = options.respect_grain
+    trim = options.trim_edge
+    usable_length = sheet_length - 2 * trim
+    usable_width = sheet_width - 2 * trim
 
     initial = _State(remaining=tuple(instances), sheets=(), area=0.0)
     beam: list[_State] = [initial]
@@ -188,8 +191,8 @@ def _shelf_pack_stock(
                 sorted_parts = sorted(state.remaining, key=candidate.sort_key)
                 placed, leftover = _pack_one_sheet(
                     sorted_parts,
-                    sheet_length,
-                    sheet_width,
+                    usable_length,
+                    usable_width,
                     kerf,
                     allow_rotation,
                     candidate,
@@ -231,9 +234,10 @@ def _shelf_pack_stock(
         Sheet(
             stock_id=stock_id,
             index=i,
-            length=sheet_length,
-            width=sheet_width,
+            length=usable_length,
+            width=usable_width,
             placements=p,
+            trim_edge=trim,
         )
         for i, p in enumerate(best.sheets)
     ]
@@ -439,5 +443,7 @@ def _try_new_shelf(
 
 
 def _warn_unsupported(options: Options) -> None:
-    if options.trim_edge > 0:
-        logger.warning("trim_edge=%s is not yet applied.", options.trim_edge)
+    # Tier 1 covers cost, respect_grain, trim_edge, and kerf. Nothing
+    # to warn about at the moment — the hook stays so future options
+    # have a single place to land.
+    _ = options

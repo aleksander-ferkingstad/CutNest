@@ -104,3 +104,25 @@ def test_part_round_trip(name: str, length: float, width: float, quantity: int) 
 def test_oversize_scalar_normalized(oversize: float) -> None:
     part = Part(name="p", length=10, width=10, quantity=1, oversize=oversize)  # type: ignore[arg-type]
     assert part.oversize == Oversize(length=oversize, width=oversize)
+
+
+def test_trim_edge_too_large_for_stock_fails(tmp_path: Path) -> None:
+    src = (FIXTURES / "full_sample.toml").read_text()
+    src += "\ntrim_edge = 700\n"  # > half of any stock dimension
+    proj = tmp_path / "trimmed.toml"
+    proj.write_text(src)
+    with pytest.raises(ProjectError, match="trim_edge"):
+        load_project(proj)
+
+
+def test_trim_edge_makes_part_overflow_fails(tmp_path: Path) -> None:
+    """A part that fits the nominal sheet but not the trimmed area errors out."""
+    src = (FIXTURES / "full_sample.toml").read_text()
+    # Trim eats more than the door's clearance: 720x396 door on 2420x1200
+    # plywood -> with trim_edge=350, usable width is 500 -> still fits at
+    # 396 wide. Use 405 to push the door off the usable width.
+    src += "\ntrim_edge = 405\n"
+    proj = tmp_path / "trimmed.toml"
+    proj.write_text(src)
+    with pytest.raises(ProjectError, match="does not fit"):
+        load_project(proj)
