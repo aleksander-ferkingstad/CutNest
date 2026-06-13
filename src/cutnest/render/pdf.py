@@ -10,7 +10,13 @@ from matplotlib.patches import Rectangle
 
 from cutnest.model import Project
 from cutnest.pack.base import Sheet, Solution
-from cutnest.pack.cut_tree import CutBranch, CutNode, build_cut_tree, largest_offcut_per_sheet
+from cutnest.pack.cut_tree import (
+    CutBranch,
+    CutNode,
+    build_cut_tree,
+    count_cuts,
+    largest_offcut_per_sheet,
+)
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
@@ -125,7 +131,8 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.
     cut_count = 0
     if sheet.placements:
         tree = build_cut_tree(sheet)
-        cut_count = _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
+        _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
+        cut_count = count_cuts(tree)
 
     title = f"{project.project.name}  —  sheet {sheet.index + 1}  ({sheet.stock_id})"
     fig.suptitle(title, fontsize=14, y=0.965)
@@ -197,21 +204,19 @@ _CUT_HAIRLINE_WIDTH = 0.4
 _CUT_HAIRLINE_ALPHA = 0.45
 
 
-def _draw_cut_strips(ax, root: CutNode, *, offset: float, kerf: float) -> int:
-    """Draw each guillotine cut as a kerf-wide strip. Returns the cut count.
+def _draw_cut_strips(ax, root: CutNode, *, offset: float, kerf: float) -> None:
+    """Draw each guillotine cut as a kerf-wide strip.
 
     The strip is centered on the cut position so it represents the saw
     blade's actual footprint (material removed = kerf wide, centered on
     the cut line). When kerf is zero, falls back to a hairline so the
     cut structure remains visible.
     """
-    counter = [0]
     half = kerf / 2.0
 
     def visit(node: CutNode) -> None:
         if not isinstance(node, CutBranch):
             return
-        counter[0] += 1
         r = node.region
         if node.axis == "x":
             xc = r.x + node.position + offset
@@ -267,7 +272,6 @@ def _draw_cut_strips(ax, root: CutNode, *, offset: float, kerf: float) -> int:
         visit(node.second)
 
     visit(root)
-    return counter[0]
 
 
 def _figure_scale(fig: Figure, sheet: Sheet) -> float:
