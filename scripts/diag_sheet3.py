@@ -8,9 +8,7 @@ from cutnest.pack.cuts import _CANDIDATES, _pack_one_sheet
 
 
 def fmt_parts(placements):
-    counts = Counter(
-        (p.instance.part_name, round(p.length), round(p.width)) for p in placements
-    )
+    counts = Counter((p.instance.part_name, round(p.length), round(p.width)) for p in placements)
     return ", ".join(
         f"{c}x{n} {length}x{width}" for (n, length, width), c in sorted(counts.items())
     )
@@ -47,15 +45,11 @@ def main():
     print("\n--- Trying each candidate for sheet 3 ---")
     for c in _CANDIDATES:
         srt = sorted(remaining, key=c.sort_key)
-        placed, leftover = _pack_one_sheet(
-            srt, stock.length, stock.width, kerf, allow_rot, c
-        )
+        placed, leftover = _pack_one_sheet(srt, stock.length, stock.width, kerf, allow_rot, c)
         util = sum(p.length * p.width for p in placed) / sheet_area * 100
         print(f"  {c.name:30s}: {len(placed):3d} parts, {util:.1f}%")
         print(f"      sheet3: {fmt_parts(placed)}")
-        leftover_counts = Counter(
-            (p.part_name, round(p.length), round(p.width)) for p in leftover
-        )
+        leftover_counts = Counter((p.part_name, round(p.length), round(p.width)) for p in leftover)
         leftover_str = ", ".join(f"{c}x{n}" for (n, _, _), c in sorted(leftover_counts.items()))
         print(f"      after: {leftover_str}")
 
@@ -65,9 +59,7 @@ def main():
     sheet_no = 3
     while rem:
         srt = sorted(rem, key=cand.sort_key)
-        placed, leftover = _pack_one_sheet(
-            srt, stock.length, stock.width, kerf, allow_rot, cand
-        )
+        placed, leftover = _pack_one_sheet(srt, stock.length, stock.width, kerf, allow_rot, cand)
         if not placed:
             print(f"  sheet {sheet_no}: STUCK with {len(rem)} parts")
             break

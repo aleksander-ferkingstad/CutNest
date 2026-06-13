@@ -148,31 +148,24 @@ def run_benchmarks(
     return results
 
 
-def _compare(
-    baseline: dict[str, Any] | None, current: StrategyResult
-) -> tuple[str, str]:
+def _compare(baseline: dict[str, Any] | None, current: StrategyResult) -> tuple[str, str]:
     """Return ('pass'|'fail'|'new'|'gone', detail-string)."""
     if current.error is not None:
         if baseline is None or "error" in baseline:
             return "pass", f"error (unchanged): {current.error}"
         return "fail", f"now errors: {current.error}"
     if baseline is None:
-        return "new", (
-            f"{current.sheets_used} sheets, {current.total_yield * 100:.1f}% yield"
-        )
+        return "new", (f"{current.sheets_used} sheets, {current.total_yield * 100:.1f}% yield")
     if "error" in baseline:
         return "pass", (
-            f"now succeeds: {current.sheets_used} sheets, "
-            f"{current.total_yield * 100:.1f}% yield"
+            f"now succeeds: {current.sheets_used} sheets, {current.total_yield * 100:.1f}% yield"
         )
 
     issues: list[str] = []
     if current.sheets_used > baseline["sheets_used"]:
         issues.append(f"sheets {baseline['sheets_used']} -> {current.sheets_used}")
     if current.parts_unplaced > baseline["parts_unplaced"]:
-        issues.append(
-            f"unplaced {baseline['parts_unplaced']} -> {current.parts_unplaced}"
-        )
+        issues.append(f"unplaced {baseline['parts_unplaced']} -> {current.parts_unplaced}")
     yield_drop = baseline["total_yield"] - current.total_yield
     if yield_drop > YIELD_TOLERANCE:
         issues.append(f"yield -{yield_drop * 100:.1f}pp")

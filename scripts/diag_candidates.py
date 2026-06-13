@@ -18,9 +18,7 @@ for c in _CANDIDATES:
     sheets = []
     while remaining:
         srt = sorted(remaining, key=c.sort_key)
-        placed, leftover = _pack_one_sheet(
-            srt, stock.length, stock.width, kerf, allow_rot, c
-        )
+        placed, leftover = _pack_one_sheet(srt, stock.length, stock.width, kerf, allow_rot, c)
         if not placed:
             break
         sheets.append(placed)
@@ -28,9 +26,7 @@ for c in _CANDIDATES:
     if remaining:
         print(f"{c.name:30s}  FAILED ({len(remaining)} unplaced)")
         continue
-    utils = [
-        round(sum(p.length * p.width for p in s) / sheet_area * 100) for s in sheets
-    ]
+    utils = [round(sum(p.length * p.width for p in s) / sheet_area * 100) for s in sheets]
     total_area = sum(sum(p.length * p.width for p in s) for s in sheets)
     yield_pct = total_area / (len(sheets) * sheet_area) * 100
     print(f"{c.name:30s}  {len(sheets):2d}      {yield_pct:.1f}%   {utils}")
