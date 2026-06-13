@@ -1,0 +1,128 @@
+name: Release
+
+# Tag-triggered release pipeline.
+#
+# Pushing a tag like `v0.1.0a1` builds the package and publishes to
+# TestPyPI via PyPI Trusted Publishing (OIDC) — no API tokens stored
+# in GitHub Secrets.
+#
+# --- ONE-TIME SETUP BEFORE THE FIRST RUN -------------------------------
+#
+# 1. Reserve the package name on TestPyPI:
+#       https://test.pypi.org/manage/account/publishing/
+#    Register this workflow as a pending trusted publisher:
+#       PyPI Project Name:  cutnest
+#       Owner:              aleksander-ferkingstad
+#       Repository name:    CutNest
+#       Workflow filename:  release.yml
+#       Environment name:   testpypi
+#
+# 2. In this repo: Settings → Environments → New environment → `testpypi`.
+#    (No secrets needed; the environment is what scopes the OIDC token.)
+#
+# 3. Tag and push:
+#       git tag v0.1.0a1
+#       git push origin v0.1.0a1
+#
+# --- FLIPPING TO REAL PYPI (after TestPyPI is verified) ----------------
+#
+# Repeat step 1 on https://pypi.org with environment name `pypi`, then
+# create a matching `pypi` environment in this repo, then uncomment the
+# `publish-pypi` job below. The TestPyPI job will keep working for
+# pre-release tags (alpha/beta/rc) and the PyPI job will only fire on
+# clean `vX.Y.Z` tags.
+# -----------------------------------------------------------------------
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build sdist + wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      - name: Build
+        run: uv build
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/cutnest/
+    permissions:
+      id-token: write  # required for OIDC trusted publishing
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  # ---------------------------------------------------------------------
+  # Uncomment after TestPyPI is verified and a Trusted Publisher exists
+  # on pypi.org for the matching repo + workflow + environment (`pypi`).
+  # Restrict to non-prerelease tags (vX.Y.Z, no suffix).
+  # ---------------------------------------------------------------------
+  # publish-pypi:
+  #   name: Publish to PyPI
+  #   needs: build
+  #   if: github.ref_type == 'tag' && !contains(github.ref_name, '-') && !contains(github.ref_name, 'a') && !contains(github.ref_name, 'b') && !contains(github.ref_name, 'rc')
+  #   runs-on: ubuntu-latest
+  #   environment:
+  #     name: pypi
+  #     url: https://pypi.org/project/cutnest/
+  #   permissions:
+  #     id-token: write
+  #   steps:
+  #     - uses: actions/download-artifact@v4
+  #       with:
+  #         name: dist
+  #         path: dist/
+  #     - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    name: Create GitHub Release
+    needs: publish-testpypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, 'a') || contains(github.ref_name, 'b') || contains(github.ref_name, 'rc') }}
+          files: dist/*
