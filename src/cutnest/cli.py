@@ -11,10 +11,12 @@ import click
 from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.loader import ProjectError, load_project
-from cutnest.pack.registry import get_strategy
+from cutnest.pack.registry import get_strategy, implemented_strategies, planned_strategies
 from cutnest.render.pdf import render_pdf
 
-_OPTIMIZER_CHOICES = ("waste", "cuts", "per-assembly", "first-assembly")
+_IMPLEMENTED = implemented_strategies()
+_PLANNED = planned_strategies()
+_OPTIMIZER_CHOICES = (*_IMPLEMENTED, *_PLANNED)
 
 
 @click.command()
@@ -40,7 +42,11 @@ _OPTIMIZER_CHOICES = ("waste", "cuts", "per-assembly", "first-assembly")
     "--optimizer",
     type=click.Choice(_OPTIMIZER_CHOICES),
     default=None,
-    help="Override [options].optimizer for this run.",
+    help=(
+        "Override [options].optimizer for this run. "
+        f"Implemented: {', '.join(_IMPLEMENTED)}. "
+        f"Planned (will error): {', '.join(_PLANNED)}."
+    ),
 )
 @click.option(
     "-v",

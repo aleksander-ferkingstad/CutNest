@@ -21,9 +21,7 @@ class _State:
         return (len(self.sheets), -self.area)
 
 
-def beam_pack(
-    instances, sheet_length, sheet_width, kerf, allow_rotation, available, beam_width
-):
+def beam_pack(instances, sheet_length, sheet_width, kerf, allow_rotation, available, beam_width):
     initial = _State(remaining=tuple(instances), sheets=(), area=0.0)
     beam = [initial]
 
@@ -94,10 +92,7 @@ def main():
             stock.quantity,
             beam_width=bw,
         )
-        utils = [
-            round(sum(p.length * p.width for p in s) / sheet_area * 100)
-            for s in best.sheets
-        ]
+        utils = [round(sum(p.length * p.width for p in s) / sheet_area * 100) for s in best.sheets]
         yield_pct = sum(utils) / len(utils) if utils else 0
         print(
             f"beam={bw:3d}  iters={iters:2d}  sheets={len(best.sheets):2d}  "

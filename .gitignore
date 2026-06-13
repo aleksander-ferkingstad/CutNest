@@ -224,3 +224,6 @@ cutlist.pdf
 # Benchmark suite per-run artifacts (PDFs, scratch reports).
 # baseline.json is checked in; outputs are not.
 benchmarks/output/
+
+# Personal scratch roadmap (kept local, not part of the project record).
+TODO.md
