@@ -38,3 +38,8 @@ def get_strategy(name: str) -> Strategy:
 def implemented_strategies() -> tuple[str, ...]:
     """Names of currently-implemented strategies."""
     return tuple(sorted(_IMPLEMENTED))
+
+
+def planned_strategies() -> tuple[str, ...]:
+    """Names of strategies that are valid in the schema but not yet implemented."""
+    return tuple(sorted(_PLANNED))
