@@ -155,11 +155,16 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.
 
 
 def _draw_placement(ax, placement, *, offset: float = 0.0) -> None:
+    x0 = placement.x + offset
+    y0 = placement.y + offset
+    length = placement.length
+    width = placement.width
+
     ax.add_patch(
         Rectangle(
-            (placement.x + offset, placement.y + offset),
-            placement.length,
-            placement.width,
+            (x0, y0),
+            length,
+            width,
             facecolor="#cfe2f3",
             edgecolor="#1f3a5f",
             linewidth=0.6,
@@ -171,26 +176,57 @@ def _draw_placement(ax, placement, *, offset: float = 0.0) -> None:
     if inst.part_id is not None:
         label = f"#{inst.part_id} {label}"
 
-    cx = placement.x + offset + placement.length / 2
-    cy = placement.y + offset + placement.width / 2
+    cx = x0 + length / 2
+    cy = y0 + width / 2
     # Font size that fits in the smaller dimension of the placement. The
     # constants are tuned for sheets ~2.4 m wide rendered on A4.
-    short_side = min(placement.length, placement.width)
+    short_side = min(length, width)
     font_size = max(4.0, min(9.0, short_side * 0.04))
     ax.text(cx, cy, label, ha="center", va="center", fontsize=font_size)
 
-    dims = f"{placement.part_length:.0f} x {placement.part_width:.0f}"
-    if placement.rotated:
-        dims += "  (R)"
+    # Dimensions sit on the edges they describe so the cutter reads each
+    # number against the side it belongs to — no mental decoding of an
+    # "L x W" pair. Horizontal length goes along the top inside edge;
+    # vertical width goes along the left inside edge, rotated 90° to
+    # read bottom-to-top. The numbers are the placement's actual on-page
+    # extents (so what you see is what you cut); the "(R)" marker still
+    # communicates that the part is in its grain-rotated orientation.
+    dim_font = max(3.5, min(7.0, short_side * 0.03))
+    edge_inset = max(2.0, short_side * 0.04)  # grows with the part
+    dim_color = "#555"
+
     ax.text(
-        placement.x + offset + 5,
-        placement.y + offset + 5,
-        dims,
-        ha="left",
+        cx,
+        y0 + edge_inset,
+        f"{length:.0f}",
+        ha="center",
         va="top",
-        fontsize=max(3.5, font_size - 2),
-        color="#444",
+        fontsize=dim_font,
+        color=dim_color,
     )
+    ax.text(
+        x0 + edge_inset,
+        cy,
+        f"{width:.0f}",
+        ha="center",
+        va="bottom",
+        rotation=90,
+        rotation_mode="anchor",
+        fontsize=dim_font,
+        color=dim_color,
+    )
+
+    if placement.rotated:
+        ax.text(
+            x0 + length - edge_inset,
+            y0 + width - edge_inset,
+            "(R)",
+            ha="right",
+            va="bottom",
+            fontsize=max(3.5, dim_font - 0.5),
+            color="#888",
+            style="italic",
+        )
 
 
 # Cuts share the kerf color: a saw cut IS a kerf-wide strip of removed
