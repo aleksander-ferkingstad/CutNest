@@ -10,17 +10,13 @@ from matplotlib.patches import Rectangle
 
 from cutnest.model import Project
 from cutnest.pack.base import Sheet, Solution
+from cutnest.pack.cut_tree import CutBranch, CutNode, build_cut_tree
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
 
 # Page margins as a fraction of the figure: [left, bottom, width, height].
 _SHEET_AXES_RECT = (0.05, 0.10, 0.90, 0.80)
-
-# Don't try to draw a kerf band against a placement that's already at the
-# usable-area origin — covers floating-point fuzz from packers that hit
-# x=0 or y=0 exactly.
-_KERF_EPS = 1e-6
 
 
 def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Path:
@@ -116,34 +112,20 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.
     for placement in sheet.placements:
         _draw_placement(ax, placement, offset=trim)
 
-    # Kerf bands sit in the gaps between adjacent parts so the user can
-    # see where the saw lines actually fall. Bands attach to the leading
-    # edges (top/left) of a placement; the rightmost / bottom-most parts
-    # don't get a trailing band (no cut needed against the sheet edge).
-    if kerf > 0:
-        for placement in sheet.placements:
-            if placement.x > _KERF_EPS:
-                ax.add_patch(
-                    Rectangle(
-                        (placement.x + trim - kerf, placement.y + trim),
-                        kerf,
-                        placement.width,
-                        facecolor="#d9534f",
-                        edgecolor="none",
-                        alpha=0.55,
-                    )
-                )
-            if placement.y > _KERF_EPS:
-                ax.add_patch(
-                    Rectangle(
-                        (placement.x + trim, placement.y + trim - kerf),
-                        placement.length,
-                        kerf,
-                        facecolor="#d9534f",
-                        edgecolor="none",
-                        alpha=0.55,
-                    )
-                )
+    # Guillotine cuts: walk the cut tree and draw each cut as a
+    # kerf-wide strip in the saw-blade color. The strip's thickness
+    # equals the actual kerf (in mm, to scale), so cuts visually consume
+    # exactly the material they remove — no fixed display-units linewidth
+    # that would look fat at 1:9 scale. This also subsumes the old
+    # per-placement kerf bands: every saw pass shows up here, including
+    # the cuts around isolated parts that the per-placement bands missed.
+    # Numbering is intentionally omitted; cut order is intuitive enough
+    # and per-cut markers collide when adjacent cuts sit kerf-apart. The
+    # total count goes in the footer as a complexity indicator.
+    cut_count = 0
+    if sheet.placements:
+        tree = build_cut_tree(sheet)
+        cut_count = _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
 
     title = f"{project.project.name}  —  sheet {sheet.index + 1}  ({sheet.stock_id})"
     fig.suptitle(title, fontsize=14, y=0.965)
@@ -158,6 +140,7 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.
     footer = (
         f"{nominal_l:.0f} x {nominal_w:.0f} mm{extras_suffix}   |   "
         f"{len(sheet.placements)} parts placed   |   "
+        f"{cut_count} cuts   |   "
         f"yield {sheet.yield_fraction * 100:.1f}%   |   "
         f"scale ~1:{scale:.0f} on A4 landscape"
     )
@@ -201,6 +184,90 @@ def _draw_placement(ax, placement, *, offset: float = 0.0) -> None:
         fontsize=max(3.5, font_size - 2),
         color="#444",
     )
+
+
+# Cuts share the kerf color: a saw cut IS a kerf-wide strip of removed
+# material. Same red as the old per-placement kerf bands so the visual
+# vocabulary stays consistent.
+_CUT_COLOR = "#d9534f"
+_CUT_ALPHA = 0.55
+# Fallback hairline width (display points) for the kerf=0 case, where a
+# data-units strip would be invisible. Just enough to convey structure.
+_CUT_HAIRLINE_WIDTH = 0.4
+_CUT_HAIRLINE_ALPHA = 0.45
+
+
+def _draw_cut_strips(ax, root: CutNode, *, offset: float, kerf: float) -> int:
+    """Draw each guillotine cut as a kerf-wide strip. Returns the cut count.
+
+    The strip is centered on the cut position so it represents the saw
+    blade's actual footprint (material removed = kerf wide, centered on
+    the cut line). When kerf is zero, falls back to a hairline so the
+    cut structure remains visible.
+    """
+    counter = [0]
+    half = kerf / 2.0
+
+    def visit(node: CutNode) -> None:
+        if not isinstance(node, CutBranch):
+            return
+        counter[0] += 1
+        r = node.region
+        if node.axis == "x":
+            xc = r.x + node.position + offset
+            y0 = r.y + offset
+            length_along = r.width
+            if kerf > 0:
+                ax.add_patch(
+                    Rectangle(
+                        (xc - half, y0),
+                        kerf,
+                        length_along,
+                        facecolor=_CUT_COLOR,
+                        edgecolor="none",
+                        alpha=_CUT_ALPHA,
+                        zorder=3,
+                    )
+                )
+            else:
+                ax.plot(
+                    [xc, xc],
+                    [y0, y0 + length_along],
+                    color=_CUT_COLOR,
+                    alpha=_CUT_HAIRLINE_ALPHA,
+                    linewidth=_CUT_HAIRLINE_WIDTH,
+                    zorder=3,
+                )
+        else:  # axis == "y"
+            yc = r.y + node.position + offset
+            x0 = r.x + offset
+            length_along = r.length
+            if kerf > 0:
+                ax.add_patch(
+                    Rectangle(
+                        (x0, yc - half),
+                        length_along,
+                        kerf,
+                        facecolor=_CUT_COLOR,
+                        edgecolor="none",
+                        alpha=_CUT_ALPHA,
+                        zorder=3,
+                    )
+                )
+            else:
+                ax.plot(
+                    [x0, x0 + length_along],
+                    [yc, yc],
+                    color=_CUT_COLOR,
+                    alpha=_CUT_HAIRLINE_ALPHA,
+                    linewidth=_CUT_HAIRLINE_WIDTH,
+                    zorder=3,
+                )
+        visit(node.first)
+        visit(node.second)
+
+    visit(root)
+    return counter[0]
 
 
 def _figure_scale(fig: Figure, sheet: Sheet) -> float:

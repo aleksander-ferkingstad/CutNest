@@ -1,0 +1,276 @@
+"""Tests for the guillotine cut tree recovery algorithm."""
+
+from __future__ import annotations
+
+from itertools import combinations
+
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from cutnest.expand import PartInstance, Plan
+from cutnest.model import Options, Stock
+from cutnest.pack.base import Placement, Sheet
+from cutnest.pack.cut_tree import (
+    CutBranch,
+    EmptyLeaf,
+    PartLeaf,
+    Region,
+    build_cut_tree,
+    iter_leaves,
+)
+from cutnest.pack.cuts import CutsStrategy
+from cutnest.pack.waste import WasteStrategy
+
+_STOCK = Stock(
+    id="t",
+    material="plywood",
+    length=1000.0,
+    width=600.0,
+    thickness=10.0,
+    quantity=4,
+)
+
+
+def _inst(idx: int, length: float, width: float) -> PartInstance:
+    return PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=idx,
+        part_id=idx,
+        part_name=f"p{idx}",
+        stock_id=_STOCK.id,
+        length=length,
+        width=width,
+    )
+
+
+def _placement(idx: int, x: float, y: float, length: float, width: float) -> Placement:
+    return Placement(
+        instance=_inst(idx, length, width),
+        x=x,
+        y=y,
+        length=length,
+        width=width,
+        rotated=False,
+    )
+
+
+def _make_sheet(placements: list[Placement], length: float = 1000.0, width: float = 600.0) -> Sheet:
+    return Sheet(
+        stock_id=_STOCK.id,
+        index=0,
+        length=length,
+        width=width,
+        placements=tuple(placements),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Trivial structural cases
+# ---------------------------------------------------------------------------
+
+
+def test_empty_sheet_is_single_empty_leaf() -> None:
+    sheet = _make_sheet([])
+    tree = build_cut_tree(sheet)
+    assert isinstance(tree, EmptyLeaf)
+    assert tree.region == Region(0.0, 0.0, 1000.0, 600.0)
+
+
+def test_single_part_exactly_filling_sheet_is_a_leaf() -> None:
+    p = _placement(0, x=0.0, y=0.0, length=1000.0, width=600.0)
+    tree = build_cut_tree(_make_sheet([p]))
+    assert isinstance(tree, PartLeaf)
+    assert tree.placement is p
+
+
+def test_single_part_in_corner_peels_two_empty_margins() -> None:
+    # Part at (0,0) of size 400x300 on a 1000x600 sheet → two cuts:
+    # one vertical at x=400 (right empty), one horizontal at y=300
+    # inside the left strip (bottom empty), leaving the part as a leaf.
+    p = _placement(0, x=0.0, y=0.0, length=400.0, width=300.0)
+    tree = build_cut_tree(_make_sheet([p]))
+
+    # Outer cut: vertical at x=400.
+    assert isinstance(tree, CutBranch)
+    assert tree.axis == "x"
+    assert tree.position == 400.0
+    assert isinstance(tree.second, EmptyLeaf)
+    assert tree.second.region == Region(400.0, 0.0, 600.0, 600.0)
+
+    # Inner cut: horizontal at y=300 within the left strip.
+    inner = tree.first
+    assert isinstance(inner, CutBranch)
+    assert inner.axis == "y"
+    assert inner.position == 300.0
+    assert isinstance(inner.first, PartLeaf)
+    assert isinstance(inner.second, EmptyLeaf)
+    assert inner.second.region == Region(0.0, 300.0, 400.0, 300.0)
+
+
+# ---------------------------------------------------------------------------
+# Separating cuts between multiple parts
+# ---------------------------------------------------------------------------
+
+
+def test_two_parts_side_by_side_split_vertically() -> None:
+    # Two 300x600 parts touching, no kerf → cut at x=300.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=300.0, width=600.0),
+        _placement(1, x=300.0, y=0.0, length=700.0, width=600.0),
+    ]
+    tree = build_cut_tree(_make_sheet(parts))
+    assert isinstance(tree, CutBranch)
+    assert tree.axis == "x"
+    assert tree.position == 300.0
+    assert isinstance(tree.first, PartLeaf)
+    assert isinstance(tree.second, PartLeaf)
+
+
+def test_two_parts_with_kerf_gap_still_separable() -> None:
+    # Same two parts but a 10mm kerf gap → cut at x=300 leaves a 10mm
+    # empty sliver attached to the right region.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=300.0, width=600.0),
+        _placement(1, x=310.0, y=0.0, length=690.0, width=600.0),
+    ]
+    tree = build_cut_tree(_make_sheet(parts))
+    assert isinstance(tree, CutBranch)
+    assert tree.axis == "x"
+    assert tree.position == 300.0
+    assert isinstance(tree.first, PartLeaf)
+    # Right side: empty 10mm sliver then a leaf for the second part.
+    right = tree.second
+    assert isinstance(right, CutBranch)
+    assert right.axis == "x"
+    assert right.position == 10.0
+    assert isinstance(right.first, EmptyLeaf)
+    assert isinstance(right.second, PartLeaf)
+
+
+def test_two_parts_stacked_split_horizontally() -> None:
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=1000.0, width=200.0),
+        _placement(1, x=0.0, y=200.0, length=1000.0, width=400.0),
+    ]
+    tree = build_cut_tree(_make_sheet(parts))
+    assert isinstance(tree, CutBranch)
+    assert tree.axis == "y"
+    assert tree.position == 200.0
+
+
+def test_four_parts_in_2x2_grid_produce_three_cuts() -> None:
+    # Four 500x300 parts tile a 1000x600 sheet exactly. Recovery picks
+    # the first vertical cut at x=500, then a horizontal cut on each
+    # side. Three cut nodes, four part leaves.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=500.0, width=300.0),
+        _placement(1, x=500.0, y=0.0, length=500.0, width=300.0),
+        _placement(2, x=0.0, y=300.0, length=500.0, width=300.0),
+        _placement(3, x=500.0, y=300.0, length=500.0, width=300.0),
+    ]
+    tree = build_cut_tree(_make_sheet(parts))
+    leaves = list(iter_leaves(tree))
+    assert sum(1 for leaf in leaves if isinstance(leaf, PartLeaf)) == 4
+    assert sum(1 for leaf in leaves if isinstance(leaf, EmptyLeaf)) == 0
+
+
+# ---------------------------------------------------------------------------
+# Invariants on realistic packer output
+# ---------------------------------------------------------------------------
+
+
+def _stock_for(quantity: int = 10, kerf_friendly: bool = True) -> Stock:
+    return Stock(
+        id="t",
+        material="plywood",
+        length=2440.0 if kerf_friendly else 1000.0,
+        width=1220.0 if kerf_friendly else 600.0,
+        thickness=18.0,
+        quantity=quantity,
+    )
+
+
+def _all_placements_appear_once(sheet: Sheet, tree: object) -> None:
+    placements_in_tree = [
+        leaf.placement
+        for leaf in iter_leaves(tree)  # type: ignore[arg-type]
+        if isinstance(leaf, PartLeaf)
+    ]
+    # Compare by id so we don't lean on Placement equality.
+    assert {id(p) for p in placements_in_tree} == {id(p) for p in sheet.placements}
+    assert len(placements_in_tree) == len(sheet.placements)
+
+
+def _leaves_partition_the_sheet(sheet: Sheet, tree: object) -> None:
+    leaves = list(iter_leaves(tree))  # type: ignore[arg-type]
+    total = sum(leaf.region.area for leaf in leaves)  # type: ignore[union-attr]
+    assert abs(total - sheet.length * sheet.width) < 1e-3
+    # No two leaf regions overlap (allowing tiny floating-point fuzz).
+    regions = [leaf.region for leaf in leaves]  # type: ignore[union-attr]
+    for a, b in combinations(regions, 2):
+        if a.x + a.length <= b.x + 1e-6 or b.x + b.length <= a.x + 1e-6:
+            continue
+        if a.y + a.width <= b.y + 1e-6 or b.y + b.width <= a.y + 1e-6:
+            continue
+        raise AssertionError(f"overlapping leaf regions: {a} vs {b}")
+
+
+def _build_plan_with(instances: tuple[PartInstance, ...], stock: Stock) -> Plan:
+    return Plan(
+        instances=instances,
+        stocks={stock.id: stock},
+        by_stock={stock.id: instances},
+    )
+
+
+@given(
+    parts=st.lists(
+        st.tuples(
+            st.floats(min_value=50.0, max_value=400.0, allow_nan=False, allow_infinity=False),
+            st.floats(min_value=50.0, max_value=400.0, allow_nan=False, allow_infinity=False),
+        ),
+        min_size=1,
+        max_size=8,
+    ),
+    kerf=st.sampled_from([0.0, 3.0]),
+)
+@settings(max_examples=30, suppress_health_check=[HealthCheck.too_slow])
+def test_cut_tree_recovers_from_cuts_strategy(
+    parts: list[tuple[float, float]], kerf: float
+) -> None:
+    stock = _stock_for(quantity=4)
+    instances = tuple(_inst(i, length, width) for i, (length, width) in enumerate(parts))
+    plan = _build_plan_with(instances, stock)
+    options = Options(allow_rotation=True, kerf=kerf)
+    solution = CutsStrategy().solve(plan, options)
+    for sheet in solution.sheets:
+        tree = build_cut_tree(sheet)
+        _all_placements_appear_once(sheet, tree)
+        _leaves_partition_the_sheet(sheet, tree)
+
+
+@given(
+    parts=st.lists(
+        st.tuples(
+            st.floats(min_value=50.0, max_value=400.0, allow_nan=False, allow_infinity=False),
+            st.floats(min_value=50.0, max_value=400.0, allow_nan=False, allow_infinity=False),
+        ),
+        min_size=1,
+        max_size=8,
+    ),
+    kerf=st.sampled_from([0.0, 3.0]),
+)
+@settings(max_examples=30, suppress_health_check=[HealthCheck.too_slow])
+def test_cut_tree_recovers_from_waste_strategy(
+    parts: list[tuple[float, float]], kerf: float
+) -> None:
+    stock = _stock_for(quantity=4)
+    instances = tuple(_inst(i, length, width) for i, (length, width) in enumerate(parts))
+    plan = _build_plan_with(instances, stock)
+    options = Options(allow_rotation=True, kerf=kerf)
+    solution = WasteStrategy().solve(plan, options)
+    for sheet in solution.sheets:
+        tree = build_cut_tree(sheet)
+        _all_placements_appear_once(sheet, tree)
+        _leaves_partition_the_sheet(sheet, tree)
