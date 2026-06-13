@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "cutnest_version": "0.1.0",
-  "generated_at": "2026-06-13T06:42:24+00:00",
+  "generated_at": "2026-06-13T08:21:09+00:00",
   "projects": {
     "bookshelf-simple": {
       "parts_total": 27,
@@ -75,6 +75,42 @@
         }
       }
     },
+    "grain-locked": {
+      "parts_total": 30,
+      "strategies": {
+        "cuts": {
+          "sheets_used": 5,
+          "parts_placed": 30,
+          "parts_unplaced": 0,
+          "total_yield": 0.5929,
+          "yield_per_sheet": [
+            0.7256,
+            0.7256,
+            0.8436,
+            0.5568,
+            0.1129
+          ],
+          "sheets_per_stock": {
+            "oak-18mm": 5
+          }
+        },
+        "waste": {
+          "sheets_used": 4,
+          "parts_placed": 30,
+          "parts_unplaced": 0,
+          "total_yield": 0.7411,
+          "yield_per_sheet": [
+            0.8912,
+            0.8791,
+            0.7767,
+            0.4176
+          ],
+          "sheets_per_stock": {
+            "oak-18mm": 4
+          }
+        }
+      }
+    },
     "kitchen-cabinets": {
       "parts_total": 56,
       "strategies": {
@@ -86,10 +122,10 @@
           "yield_per_sheet": [
             0.9128,
             0.9092,
-            0.9595,
-            0.4851,
-            0.5983,
-            0.595
+            0.9541,
+            0.6727,
+            0.595,
+            0.4161
           ],
           "sheets_per_stock": {
             "plywood-18mm": 6

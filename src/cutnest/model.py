@@ -149,6 +149,14 @@ class Project(BaseModel):
             if t.assembly not in self.assembly:
                 raise ValueError(f"target references unknown assembly: {t.assembly!r}")
 
+        trim = self.options.trim_edge
+        for sid, stk in self.stock.items():
+            if 2 * trim >= stk.length or 2 * trim >= stk.width:
+                raise ValueError(
+                    f"trim_edge={trim} leaves no usable area on stock {sid!r} "
+                    f"({stk.length}x{stk.width})"
+                )
+
         for aid, asm in self.assembly.items():
             for p in asm.parts:
                 stock_id = p.stock or asm.stock
@@ -162,16 +170,19 @@ class Project(BaseModel):
                         f"part {p.name!r} in assembly {aid!r} references unknown stock {stock_id!r}"
                     )
                 stk = self.stock[stock_id]
+                usable_l = stk.length - 2 * trim
+                usable_w = stk.width - 2 * trim
                 final_l = p.length + (p.oversize.length * 2 if p.oversize else 0.0)
                 final_w = p.width + (p.oversize.width * 2 if p.oversize else 0.0)
-                fits = (final_l <= stk.length and final_w <= stk.width) or (
-                    self.options.allow_rotation and final_l <= stk.width and final_w <= stk.length
+                fits = (final_l <= usable_l and final_w <= usable_w) or (
+                    self.options.allow_rotation and final_l <= usable_w and final_w <= usable_l
                 )
                 if not fits:
                     raise ValueError(
                         f"part {p.name!r} in assembly {aid!r} "
                         f"({final_l}x{final_w}) does not fit on stock "
-                        f"{stock_id!r} ({stk.length}x{stk.width})"
+                        f"{stock_id!r} ({stk.length}x{stk.width}, "
+                        f"usable {usable_l}x{usable_w} after trim_edge={trim})"
                     )
         return self
 

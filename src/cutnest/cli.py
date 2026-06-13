@@ -91,13 +91,15 @@ def main(
     out_path = output if output is not None else project_file.with_suffix(".pdf")
     render_pdf(solution, project, out_path)
 
-    stats = solution.stats()
+    stats = solution.stats(stocks=project.stock)
     click.echo(f"wrote {out_path}")
     click.echo(f"  strategy:       {stats['strategy']}")
     click.echo(f"  sheets used:    {stats['sheets_used']}")
     click.echo(f"  parts placed:   {stats['parts_placed']}")
     click.echo(f"  parts unplaced: {stats['parts_unplaced']}")
     click.echo(f"  overall yield:  {stats['total_yield'] * 100:.1f}%")
+    if stats.get("total_cost") is not None:
+        click.echo(f"  total cost:     {stats['total_cost']:.2f}")
 
     if verbose:
         for sheet in solution.sheets:

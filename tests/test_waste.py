@@ -90,6 +90,28 @@ def test_stats_shape_and_yield_within_bounds() -> None:
     assert stats["parts_unplaced"] == 0
     assert stats["sheets_used"] == solution.sheets_used
     assert 0.0 < stats["total_yield"] <= 1.0
+    # No stocks passed -> total_cost key is absent.
+    assert "total_cost" not in stats
+
+
+def test_stats_surfaces_total_cost_when_stocks_priced() -> None:
+    project = _project()
+    plan = expand(project)
+    solution = WasteStrategy().solve(plan, project.options)
+
+    priced = {sid: stock.model_copy(update={"cost": 100.0}) for sid, stock in project.stock.items()}
+    stats = solution.stats(stocks=priced)
+    assert stats["total_cost"] == 100.0 * solution.sheets_used
+
+
+def test_stats_total_cost_is_none_when_any_used_stock_unpriced() -> None:
+    project = _project()
+    plan = expand(project)
+    solution = WasteStrategy().solve(plan, project.options)
+
+    # Leave all stocks unpriced -> None
+    stats = solution.stats(stocks=project.stock)
+    assert stats["total_cost"] is None
 
 
 def test_test_fit_uses_fewer_sheets() -> None:
@@ -99,6 +121,160 @@ def test_test_fit_uses_fewer_sheets() -> None:
 
     assert proto.parts_placed < full.parts_placed
     assert proto.sheets_used <= full.sheets_used
+
+
+def test_respect_grain_locks_orientation_in_waste() -> None:
+    """A grain-locked part must end up oriented along the stock grain."""
+    stock = Stock(
+        id="grain-stock",
+        material="oak",
+        length=2400.0,
+        width=1200.0,
+        thickness=18.0,
+        quantity=2,
+        grain="length",
+    )
+    # 300x600 part with grain="width": its width axis must align with
+    # stock length -> after enforcement it sits as 600x300 on the sheet.
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="locked",
+        stock_id=stock.id,
+        length=300.0,
+        width=600.0,
+        grain="width",
+    )
+    plan = Plan(
+        instances=(inst,),
+        stocks={stock.id: stock},
+        by_stock={stock.id: (inst,)},
+    )
+    options = Options(allow_rotation=True, respect_grain=True, kerf=0.0)
+    solution = WasteStrategy().solve(plan, options)
+
+    assert solution.parts_placed == 1
+    placement = solution.sheets[0].placements[0]
+    assert placement.rotated is True
+    assert placement.part_length == 600.0
+    assert placement.part_width == 300.0
+
+
+def test_respect_grain_off_does_not_force_rotation() -> None:
+    """With respect_grain=False, declared grain has no effect."""
+    stock = Stock(
+        id="grain-stock",
+        material="oak",
+        length=2400.0,
+        width=1200.0,
+        thickness=18.0,
+        quantity=2,
+        grain="length",
+    )
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="free",
+        stock_id=stock.id,
+        length=300.0,
+        width=600.0,
+        grain="width",
+    )
+    plan = Plan(
+        instances=(inst,),
+        stocks={stock.id: stock},
+        by_stock={stock.id: (inst,)},
+    )
+    options = Options(allow_rotation=True, respect_grain=False, kerf=0.0)
+    solution = WasteStrategy().solve(plan, options)
+    assert solution.parts_placed == 1
+
+
+def test_trim_edge_shrinks_usable_area_in_waste() -> None:
+    """Placements must stay inside the trimmed (usable) sheet area."""
+    stock = Stock(
+        id="t",
+        material="plywood",
+        length=1000.0,
+        width=600.0,
+        thickness=10.0,
+        quantity=4,
+    )
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="p",
+        stock_id=stock.id,
+        length=200.0,
+        width=200.0,
+    )
+    instances = tuple(inst for _ in range(6))
+    plan = Plan(
+        instances=instances,
+        stocks={stock.id: stock},
+        by_stock={stock.id: instances},
+    )
+    options = Options(allow_rotation=True, trim_edge=20.0, kerf=0.0)
+    solution = WasteStrategy().solve(plan, options)
+
+    assert solution.parts_placed == len(instances)
+    for sheet in solution.sheets:
+        assert sheet.trim_edge == 20.0
+        # Sheet.length/width are the usable dims; nominal restores stock.
+        assert sheet.length == 960.0
+        assert sheet.width == 560.0
+        assert sheet.nominal_length == 1000.0
+        assert sheet.nominal_width == 600.0
+        for p in sheet.placements:
+            assert p.x + p.length <= sheet.length + 1e-6
+            assert p.y + p.width <= sheet.width + 1e-6
+
+
+def test_waste_placement_dims_exclude_kerf() -> None:
+    """Placements report the part's real footprint, not the kerf-inflated cell.
+
+    rectpack inflates each rectangle by `kerf` on both axes so the
+    saw-blade gap is reserved between neighbours. The packer must strip
+    that inflation back off before emitting placements, otherwise the
+    PDF would draw oversized parts and the kerf gap would be invisible.
+    """
+    stock = Stock(
+        id="t",
+        material="plywood",
+        length=1000.0,
+        width=400.0,
+        thickness=10.0,
+        quantity=1,
+    )
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="p",
+        stock_id=stock.id,
+        length=300.0,
+        width=200.0,
+    )
+    instances = tuple(inst for _ in range(2))
+    plan = Plan(
+        instances=instances,
+        stocks={stock.id: stock},
+        by_stock={stock.id: instances},
+    )
+    options = Options(allow_rotation=False, kerf=10.0)
+    solution = WasteStrategy().solve(plan, options)
+    assert solution.parts_placed == 2
+    for p in solution.sheets[0].placements:
+        # Length/width match the part as packed (uninflated).
+        assert p.length == pytest.approx(300.0)
+        assert p.width == pytest.approx(200.0)
 
 
 def _overlap(a, b) -> bool:
