@@ -110,6 +110,31 @@ def iter_leaves(node: CutNode) -> Iterator[CutNode]:
         yield node
 
 
+def largest_offcut(tree: CutNode) -> Region | None:
+    """Return the largest empty region in the cut tree, or None if perfectly packed.
+
+    This is the biggest single piece of waste the cutter can save without
+    re-stacking offcuts — it falls out naturally from the guillotine cuts
+    the saw already has to make. As a "recoverable scrap" signal it
+    complements the yield number: a sheet with one big offcut yields more
+    reusable material than a sheet with the same total waste fragmented
+    across many small pieces, even though both have the same yield %.
+
+    Note that small kerf-thin slivers between adjacent parts also show up
+    as empty leaves; they're never the largest, so they don't affect the
+    result. A future filter on minimum useful offcut size (see
+    ``min_offcut_to_track`` in the roadmap) will unlock complementary
+    metrics like total recoverable area above threshold.
+    """
+    largest: Region | None = None
+    for leaf in iter_leaves(tree):
+        if not isinstance(leaf, EmptyLeaf):
+            continue
+        if largest is None or leaf.region.area > largest.area:
+            largest = leaf.region
+    return largest
+
+
 def _build(region: Region, placements: list[Placement]) -> CutNode:
     if not placements:
         return EmptyLeaf(region)
