@@ -26,7 +26,7 @@ from cutnest.pack.registry import get_strategy, implemented_strategies
 from cutnest.render.pdf import render_pdf
 
 # Schema version of baseline.json — bump on backwards-incompatible changes.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Yield drop, in fraction (0.005 == 0.5 pp), tolerated vs the baseline
 # before we flag a regression. Catches a kerf change or an off-by-one
@@ -50,6 +50,9 @@ class StrategyResult:
     # None when the layout is perfectly packed or the strategy errored.
     largest_offcut_length: float | None = None
     largest_offcut_width: float | None = None
+    # Aspect ratio (long/short) of the largest offcut. 1.0 = square,
+    # >> 1 = sliver-like. None when there's no recoverable offcut.
+    largest_offcut_ratio: float | None = None
     # Total number of guillotine cuts (saw passes) summed across all
     # sheets in this run. None only when the strategy errored.
     cuts_total: int | None = None
@@ -73,6 +76,8 @@ class StrategyResult:
                 round(self.largest_offcut_length, 1),
                 round(self.largest_offcut_width, 1),
             ]
+        if self.largest_offcut_ratio is not None:
+            out["largest_offcut_ratio"] = round(self.largest_offcut_ratio, 2)
         if self.cuts_total is not None:
             out["cuts_total"] = self.cuts_total
         return out
@@ -130,16 +135,21 @@ def _run_strategy(
     # Track the biggest reachable offcut across the run. Picks the
     # largest single empty leaf in any sheet's cut tree, dropping
     # perfectly-packed sheets (no empty leaves) along the way.
+    # `min_offcut_to_track` from the project's Options filters out
+    # slivers that aren't shop-reusable.
+    min_side = project.options.min_offcut_to_track
     largest_l: float | None = None
     largest_w: float | None = None
+    largest_ratio: float | None = None
     largest_area = 0.0
-    for _, region in largest_offcut_per_sheet(solution.sheets):
+    for _, region in largest_offcut_per_sheet(solution.sheets, min_side=min_side):
         if region is None:
             continue
         if region.area > largest_area:
             largest_area = region.area
             largest_l = region.length
             largest_w = region.width
+            largest_ratio = region.aspect_ratio
 
     # Total saw-pass count across all sheets — a workflow-cost signal
     # complementing the material-cost signals (yield, largest offcut).
@@ -155,6 +165,7 @@ def _run_strategy(
         total_cost=stats.get("total_cost"),
         largest_offcut_length=largest_l,
         largest_offcut_width=largest_w,
+        largest_offcut_ratio=largest_ratio,
         cuts_total=cuts_total,
     )
 
