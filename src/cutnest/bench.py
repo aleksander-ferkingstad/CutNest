@@ -21,12 +21,12 @@ from typing import Any
 from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.loader import ProjectError, load_project
-from cutnest.pack.cut_tree import largest_offcut_per_sheet
+from cutnest.pack.cut_tree import count_cuts_per_sheet, largest_offcut_per_sheet
 from cutnest.pack.registry import get_strategy, implemented_strategies
 from cutnest.render.pdf import render_pdf
 
 # Schema version of baseline.json — bump on backwards-incompatible changes.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Yield drop, in fraction (0.005 == 0.5 pp), tolerated vs the baseline
 # before we flag a regression. Catches a kerf change or an off-by-one
@@ -50,6 +50,9 @@ class StrategyResult:
     # None when the layout is perfectly packed or the strategy errored.
     largest_offcut_length: float | None = None
     largest_offcut_width: float | None = None
+    # Total number of guillotine cuts (saw passes) summed across all
+    # sheets in this run. None only when the strategy errored.
+    cuts_total: int | None = None
     error: str | None = None
 
     def to_json(self) -> dict[str, Any]:
@@ -70,6 +73,8 @@ class StrategyResult:
                 round(self.largest_offcut_length, 1),
                 round(self.largest_offcut_width, 1),
             ]
+        if self.cuts_total is not None:
+            out["cuts_total"] = self.cuts_total
         return out
 
 
@@ -136,6 +141,10 @@ def _run_strategy(
             largest_l = region.length
             largest_w = region.width
 
+    # Total saw-pass count across all sheets — a workflow-cost signal
+    # complementing the material-cost signals (yield, largest offcut).
+    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets))
+
     return StrategyResult(
         sheets_used=solution.sheets_used,
         parts_placed=solution.parts_placed,
@@ -146,6 +155,7 @@ def _run_strategy(
         total_cost=stats.get("total_cost"),
         largest_offcut_length=largest_l,
         largest_offcut_width=largest_w,
+        cuts_total=cuts_total,
     )
 
 

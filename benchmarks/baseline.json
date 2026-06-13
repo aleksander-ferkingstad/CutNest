@@ -1,7 +1,7 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "cutnest_version": "0.1.0",
-  "generated_at": "2026-06-13T09:14:55+00:00",
+  "generated_at": "2026-06-13T09:37:56+00:00",
   "projects": {
     "bookshelf-simple": {
       "parts_total": 27,
@@ -23,7 +23,8 @@
           "largest_offcut": [
             740.0,
             940.0
-          ]
+          ],
+          "cuts_total": 79
         },
         "waste": {
           "sheets_used": 4,
@@ -42,7 +43,8 @@
           "largest_offcut": [
             1594.0,
             1220.0
-          ]
+          ],
+          "cuts_total": 75
         }
       }
     },
@@ -67,7 +69,8 @@
           "largest_offcut": [
             362.0,
             1896.0
-          ]
+          ],
+          "cuts_total": 294
         },
         "waste": {
           "sheets_used": 5,
@@ -87,7 +90,8 @@
           "largest_offcut": [
             2170.0,
             1635.0
-          ]
+          ],
+          "cuts_total": 314
         }
       }
     },
@@ -112,7 +116,8 @@
           "largest_offcut": [
             1877.0,
             1220.0
-          ]
+          ],
+          "cuts_total": 92
         },
         "waste": {
           "sheets_used": 4,
@@ -131,7 +136,8 @@
           "largest_offcut": [
             1028.0,
             1220.0
-          ]
+          ],
+          "cuts_total": 81
         }
       }
     },
@@ -157,7 +163,8 @@
           "largest_offcut": [
             375.6,
             1200.0
-          ]
+          ],
+          "cuts_total": 164
         },
         "waste": {
           "sheets_used": 6,
@@ -178,7 +185,8 @@
           "largest_offcut": [
             600.0,
             480.0
-          ]
+          ],
+          "cuts_total": 180
         }
       }
     },
@@ -201,7 +209,8 @@
           "largest_offcut": [
             600.0,
             1011.0
-          ]
+          ],
+          "cuts_total": 597
         },
         "waste": {
           "sheets_used": 3,
@@ -219,7 +228,8 @@
           "largest_offcut": [
             1436.0,
             617.0
-          ]
+          ],
+          "cuts_total": 659
         }
       }
     },
@@ -246,7 +256,8 @@
           "largest_offcut": [
             800.0,
             820.0
-          ]
+          ],
+          "cuts_total": 84
         },
         "waste": {
           "sheets_used": 6,
@@ -268,7 +279,8 @@
           "largest_offcut": [
             1637.0,
             800.0
-          ]
+          ],
+          "cuts_total": 80
         }
       }
     }

@@ -11,7 +11,7 @@ import click
 from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.loader import ProjectError, load_project
-from cutnest.pack.cut_tree import largest_offcut_per_sheet
+from cutnest.pack.cut_tree import count_cuts_per_sheet, largest_offcut_per_sheet
 from cutnest.pack.registry import get_strategy, implemented_strategies
 from cutnest.render.pdf import render_pdf
 
@@ -92,6 +92,12 @@ def main(
     click.echo(f"  overall yield:  {stats['total_yield'] * 100:.1f}%")
     if stats.get("total_cost") is not None:
         click.echo(f"  total cost:     {stats['total_cost']:.2f}")
+
+    # Total saw passes across all sheets, computed from the guillotine
+    # cut tree. Complements the yield % with a workflow-cost signal:
+    # same yield + fewer cuts = faster, safer job at the saw.
+    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets))
+    click.echo(f"  total cuts:     {cuts_total}")
 
     # Largest recoverable offcut across the whole solution. Complements
     # the yield % with a usable-piece signal: same yield + bigger offcut

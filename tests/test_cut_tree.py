@@ -16,6 +16,7 @@ from cutnest.pack.cut_tree import (
     PartLeaf,
     Region,
     build_cut_tree,
+    count_cuts,
     iter_leaves,
     largest_offcut,
 )
@@ -328,3 +329,39 @@ def test_largest_offcut_ignores_part_leaves() -> None:
     # Right empty strip = 1000 - 603 = 397 mm wide, 600 tall.
     assert region.length == 397.0
     assert region.width == 600.0
+
+
+# ---------------------------------------------------------------------------
+# count_cuts
+# ---------------------------------------------------------------------------
+
+
+def test_count_cuts_zero_for_perfectly_packed_sheet() -> None:
+    # A single part exactly filling the sheet is a single PartLeaf; no
+    # CutBranch nodes, no saw passes.
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 1000.0, 600.0)])
+    assert count_cuts(build_cut_tree(sheet)) == 0
+
+
+def test_count_cuts_zero_for_empty_sheet() -> None:
+    # Empty sheet collapses to a single EmptyLeaf; nothing to cut.
+    sheet = _make_sheet([])
+    assert count_cuts(build_cut_tree(sheet)) == 0
+
+
+def test_count_cuts_counts_margin_peels_on_single_part() -> None:
+    # One small part in the top-left corner needs two margin peels
+    # (right strip, bottom strip) to isolate it from the offcut.
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 200.0, 100.0)])
+    assert count_cuts(build_cut_tree(sheet)) == 2
+
+
+def test_count_cuts_three_for_2x2_grid() -> None:
+    # 2x2 perfect tiling: one separating cut + one inside each half = 3.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=500.0, width=300.0),
+        _placement(1, x=500.0, y=0.0, length=500.0, width=300.0),
+        _placement(2, x=0.0, y=300.0, length=500.0, width=300.0),
+        _placement(3, x=500.0, y=300.0, length=500.0, width=300.0),
+    ]
+    assert count_cuts(build_cut_tree(_make_sheet(parts))) == 3
