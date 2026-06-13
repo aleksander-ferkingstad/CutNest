@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from cutnest.expand import PartInstance, Plan
-from cutnest.model import Options
+from cutnest.model import Options, Stock
 
 
 @dataclass(frozen=True)
@@ -70,17 +71,44 @@ class Solution:
     def parts_placed(self) -> int:
         return sum(len(s.placements) for s in self.sheets)
 
-    def stats(self) -> dict[str, Any]:
+    def stats(self, stocks: dict[str, Stock] | None = None) -> dict[str, Any]:
         total_area = sum(s.total_area for s in self.sheets)
         used_area = sum(s.used_area for s in self.sheets)
         overall_yield = (used_area / total_area) if total_area else 0.0
-        return {
+        out: dict[str, Any] = {
             "strategy": self.strategy,
             "sheets_used": self.sheets_used,
             "parts_placed": self.parts_placed,
             "parts_unplaced": len(self.unplaced),
             "total_yield": overall_yield,
         }
+        if stocks is not None:
+            out["total_cost"] = self.total_cost(stocks)
+        return out
+
+    def sheets_per_stock(self) -> dict[str, int]:
+        """How many sheets of each stock id this solution actually used."""
+        return dict(Counter(s.stock_id for s in self.sheets))
+
+    def total_cost(self, stocks: dict[str, Stock]) -> float | None:
+        """Sum of `stock.cost * sheets_used` across stocks.
+
+        Returns ``None`` when at least one stock that has sheets in this
+        solution does not declare a ``cost`` — we'd rather surface nothing
+        than make up a partial total.
+        """
+        used = self.sheets_per_stock()
+        if not used:
+            return None
+        total = 0.0
+        any_priced = False
+        for stock_id, n in used.items():
+            stock = stocks.get(stock_id)
+            if stock is None or stock.cost is None:
+                return None
+            any_priced = True
+            total += stock.cost * n
+        return total if any_priced else None
 
 
 @runtime_checkable

@@ -25,7 +25,7 @@ from cutnest.pack.registry import get_strategy, implemented_strategies
 from cutnest.render.pdf import render_pdf
 
 # Schema version of baseline.json — bump on backwards-incompatible changes.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Yield drop, in fraction (0.005 == 0.5 pp), tolerated vs the baseline
 # before we flag a regression. Catches a kerf change or an off-by-one
@@ -43,12 +43,13 @@ class StrategyResult:
     total_yield: float
     yield_per_sheet: tuple[float, ...]
     sheets_per_stock: dict[str, int]
+    total_cost: float | None = None
     error: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         if self.error is not None:
             return {"error": self.error}
-        return {
+        out: dict[str, Any] = {
             "sheets_used": self.sheets_used,
             "parts_placed": self.parts_placed,
             "parts_unplaced": self.parts_unplaced,
@@ -56,6 +57,9 @@ class StrategyResult:
             "yield_per_sheet": [round(y, 4) for y in self.yield_per_sheet],
             "sheets_per_stock": dict(sorted(self.sheets_per_stock.items())),
         }
+        if self.total_cost is not None:
+            out["total_cost"] = round(self.total_cost, 2)
+        return out
 
 
 @dataclass(frozen=True)
@@ -105,7 +109,7 @@ def _run_strategy(
     for sheet in solution.sheets:
         sheets_per_stock[sheet.stock_id] = sheets_per_stock.get(sheet.stock_id, 0) + 1
 
-    stats = solution.stats()
+    stats = solution.stats(stocks=project.stock)
     return StrategyResult(
         sheets_used=solution.sheets_used,
         parts_placed=solution.parts_placed,
@@ -113,6 +117,7 @@ def _run_strategy(
         total_yield=stats["total_yield"],
         yield_per_sheet=tuple(s.yield_fraction for s in solution.sheets),
         sheets_per_stock=sheets_per_stock,
+        total_cost=stats.get("total_cost"),
     )
 
 

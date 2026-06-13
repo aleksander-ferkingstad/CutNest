@@ -90,6 +90,28 @@ def test_stats_shape_and_yield_within_bounds() -> None:
     assert stats["parts_unplaced"] == 0
     assert stats["sheets_used"] == solution.sheets_used
     assert 0.0 < stats["total_yield"] <= 1.0
+    # No stocks passed -> total_cost key is absent.
+    assert "total_cost" not in stats
+
+
+def test_stats_surfaces_total_cost_when_stocks_priced() -> None:
+    project = _project()
+    plan = expand(project)
+    solution = WasteStrategy().solve(plan, project.options)
+
+    priced = {sid: stock.model_copy(update={"cost": 100.0}) for sid, stock in project.stock.items()}
+    stats = solution.stats(stocks=priced)
+    assert stats["total_cost"] == 100.0 * solution.sheets_used
+
+
+def test_stats_total_cost_is_none_when_any_used_stock_unpriced() -> None:
+    project = _project()
+    plan = expand(project)
+    solution = WasteStrategy().solve(plan, project.options)
+
+    # Leave all stocks unpriced -> None
+    stats = solution.stats(stocks=project.stock)
+    assert stats["total_cost"] is None
 
 
 def test_test_fit_uses_fewer_sheets() -> None:

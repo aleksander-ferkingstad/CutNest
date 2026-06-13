@@ -60,10 +60,6 @@ class WasteStrategy:
                 logger.warning(
                     "stock %r grain=%r is ignored by the v0 waste packer.", stock.id, stock.grain
                 )
-            if stock.cost is not None:
-                logger.warning(
-                    "stock %r cost=%s is ignored by the v0 waste packer.", stock.id, stock.cost
-                )
 
 
 def _pack_stock(

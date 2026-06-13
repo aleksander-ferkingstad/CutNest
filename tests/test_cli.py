@@ -80,3 +80,25 @@ def test_cli_version_flag() -> None:
 
     assert result.exit_code == 0
     assert "0.1.0" in result.output
+
+
+def test_cli_surfaces_total_cost_when_priced(tmp_path: Path) -> None:
+    project_src = (REPO_ROOT / "cutlist.toml").read_text()
+    # Inject cost into the first [stock.*] block.
+    patched = project_src.replace("quantity  = 10", "quantity  = 10\ncost      = 450", 1)
+    proj = tmp_path / "priced.toml"
+    proj.write_text(patched)
+
+    runner = CliRunner()
+    result = runner.invoke(main, [str(proj), "-o", str(tmp_path / "x.pdf")])
+
+    assert result.exit_code == 0, result.output
+    assert "total cost:" in result.output
+
+
+def test_cli_omits_total_cost_when_unpriced(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(main, [str(REPO_ROOT / "cutlist.toml"), "-o", str(tmp_path / "x.pdf")])
+
+    assert result.exit_code == 0, result.output
+    assert "total cost:" not in result.output
