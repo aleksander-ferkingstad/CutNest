@@ -90,7 +90,7 @@ cut_method     = "guillotine"       # "guillotine" or "free"
 allow_rotation = true               # may parts be rotated 90°?
 respect_grain  = false              # if true, parts with `grain` set cannot
                                     # be rotated against their grain.
-# trim_edge    = 0                  # optional: trim this much off every
+trim_edge    = 10                  # optional: trim this much off every
                                     # sheet edge before packing.
 # min_offcut_to_track = 0           # optional: offcuts narrower than this
                                     # (mm, shorter edge) are ignored when
