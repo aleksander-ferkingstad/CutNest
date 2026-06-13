@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 cutnest = "cutnest.cli:main"
+cutnest-bench = "cutnest.bench:main"
 
 [build-system]
 requires = ["hatchling"]

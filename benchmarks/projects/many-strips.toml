@@ -1,0 +1,33 @@
+[project]
+name = "many-strips"
+units = "mm"
+
+# 200 identical thin strips. Stress test for the inner shelf-packing
+# loop and for any O(n^2) accidents that won't show up on small jobs.
+
+[stock.plywood]
+material  = "plywood"
+length    = 2440
+width     = 1220
+thickness = 12
+quantity  = 10
+
+
+[assembly.strips]
+stock = "plywood"
+parts = [
+    { name = "strip", length = 600, width = 50, quantity = 200 },
+]
+
+
+[[targets]]
+assembly = "strips"
+quantity = 1
+
+
+[options]
+optimizer      = "cuts"
+kerf           = 3.0
+cut_method     = "guillotine"
+allow_rotation = true
+respect_grain  = false

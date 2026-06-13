@@ -220,3 +220,7 @@ __marimo__/
 # CutNest generated cutting plans
 cutlist.pdf
 *.cutplan.pdf
+
+# Benchmark suite per-run artifacts (PDFs, scratch reports).
+# baseline.json is checked in; outputs are not.
+benchmarks/output/

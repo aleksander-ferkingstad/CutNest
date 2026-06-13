@@ -1,0 +1,44 @@
+[project]
+name = "multi-stock"
+units = "mm"
+
+# Cabinets with plywood carcasses and hardboard backs.
+# Tests stock partitioning: the solver must run independent packs per
+# stock id and aggregate the per-stock sheet counts correctly.
+
+[stock.plywood-18mm]
+material  = "plywood"
+length    = 2440
+width     = 1220
+thickness = 18
+quantity  = 5
+
+[stock.hardboard-6mm]
+material  = "hardboard"
+length    = 2440
+width     = 1220
+thickness = 6
+quantity  = 3
+
+
+[assembly.cabinet]
+stock = "plywood-18mm"
+parts = [
+    { name = "side",   length = 720, width = 600, quantity = 2 },
+    { name = "top",    length = 800, width = 400, quantity = 1 },
+    { name = "bottom", length = 800, width = 400, quantity = 1 },
+    { name = "back",   length = 720, width = 800, quantity = 1, stock = "hardboard-6mm" },
+]
+
+
+[[targets]]
+assembly = "cabinet"
+quantity = 6
+
+
+[options]
+optimizer      = "cuts"
+kerf           = 3.0
+cut_method     = "guillotine"
+allow_rotation = true
+respect_grain  = false

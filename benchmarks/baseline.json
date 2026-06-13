@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "cutnest_version": "0.1.0",
+  "generated_at": "2026-06-13T06:42:24+00:00",
+  "projects": {
+    "bookshelf-simple": {
+      "parts_total": 27,
+      "strategies": {
+        "cuts": {
+          "sheets_used": 4,
+          "parts_placed": 27,
+          "parts_unplaced": 0,
+          "total_yield": 0.6541,
+          "yield_per_sheet": [
+            0.7256,
+            0.8465,
+            0.8353,
+            0.2088
+          ],
+          "sheets_per_stock": {
+            "plywood": 4
+          }
+        },
+        "waste": {
+          "sheets_used": 4,
+          "parts_placed": 27,
+          "parts_unplaced": 0,
+          "total_yield": 0.6541,
+          "yield_per_sheet": [
+            0.8869,
+            0.8245,
+            0.696,
+            0.2088
+          ],
+          "sheets_per_stock": {
+            "plywood": 4
+          }
+        }
+      }
+    },
+    "cutlistevo-comparison": {
+      "parts_total": 96,
+      "strategies": {
+        "cuts": {
+          "sheets_used": 5,
+          "parts_placed": 96,
+          "parts_unplaced": 0,
+          "total_yield": 0.7529,
+          "yield_per_sheet": [
+            0.9198,
+            0.9342,
+            0.9084,
+            0.9252,
+            0.0771
+          ],
+          "sheets_per_stock": {
+            "sheet": 5
+          }
+        },
+        "waste": {
+          "sheets_used": 5,
+          "parts_placed": 96,
+          "parts_unplaced": 0,
+          "total_yield": 0.7529,
+          "yield_per_sheet": [
+            0.931,
+            0.9297,
+            0.9263,
+            0.9122,
+            0.0654
+          ],
+          "sheets_per_stock": {
+            "sheet": 5
+          }
+        }
+      }
+    },
+    "kitchen-cabinets": {
+      "parts_total": 56,
+      "strategies": {
+        "cuts": {
+          "sheets_used": 6,
+          "parts_placed": 56,
+          "parts_unplaced": 0,
+          "total_yield": 0.7433,
+          "yield_per_sheet": [
+            0.9128,
+            0.9092,
+            0.9595,
+            0.4851,
+            0.5983,
+            0.595
+          ],
+          "sheets_per_stock": {
+            "plywood-18mm": 6
+          }
+        },
+        "waste": {
+          "sheets_used": 6,
+          "parts_placed": 56,
+          "parts_unplaced": 0,
+          "total_yield": 0.7433,
+          "yield_per_sheet": [
+            0.8583,
+            0.7855,
+            0.7065,
+            0.595,
+            0.595,
+            0.9196
+          ],
+          "sheets_per_stock": {
+            "plywood-18mm": 6
+          }
+        }
+      }
+    },
+    "many-strips": {
+      "parts_total": 200,
+      "strategies": {
+        "cuts": {
+          "sheets_used": 3,
+          "parts_placed": 200,
+          "parts_unplaced": 0,
+          "total_yield": 0.6719,
+          "yield_per_sheet": [
+            0.9272,
+            0.9272,
+            0.1612
+          ],
+          "sheets_per_stock": {
+            "plywood": 3
+          }
+        },
+        "waste": {
+          "sheets_used": 3,
+          "parts_placed": 200,
+          "parts_unplaced": 0,
+          "total_yield": 0.6719,
+          "yield_per_sheet": [
+            0.8163,
+            0.8163,
+            0.383
+          ],
+          "sheets_per_stock": {
+            "plywood": 3
+          }
+        }
+      }
+    },
+    "multi-stock": {
+      "parts_total": 30,
+      "strategies": {
+        "cuts": {
+          "sheets_used": 6,
+          "parts_placed": 30,
+          "parts_unplaced": 0,
+          "total_yield": 0.6987,
+          "yield_per_sheet": [
+            0.9675,
+            0.8707,
+            0.8707,
+            0.3225,
+            0.5805,
+            0.5805
+          ],
+          "sheets_per_stock": {
+            "hardboard-6mm": 2,
+            "plywood-18mm": 4
+          }
+        },
+        "waste": {
+          "sheets_used": 6,
+          "parts_placed": 30,
+          "parts_unplaced": 0,
+          "total_yield": 0.6987,
+          "yield_per_sheet": [
+            0.903,
+            0.903,
+            0.903,
+            0.3225,
+            0.5805,
+            0.5805
+          ],
+          "sheets_per_stock": {
+            "hardboard-6mm": 2,
+            "plywood-18mm": 4
+          }
+        }
+      }
+    }
+  }
+}

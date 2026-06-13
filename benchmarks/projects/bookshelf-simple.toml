@@ -1,0 +1,37 @@
+[project]
+name = "bookshelf-simple"
+units = "mm"
+
+# Three identical bookshelves cut from a single plywood stock.
+# Simple, repetitive shape: tests that the FFDH packer handles a few
+# distinct part sizes with high duplication cleanly.
+
+[stock.plywood]
+material  = "plywood"
+length    = 2440
+width     = 1220
+thickness = 18
+quantity  = 5
+
+
+[assembly.bookshelf]
+stock = "plywood"
+parts = [
+    { name = "side",    length = 1800, width = 300, quantity = 2 },
+    { name = "shelf",   length = 740,  width = 280, quantity = 5 },
+    { name = "top",     length = 800,  width = 300, quantity = 1 },
+    { name = "bottom",  length = 800,  width = 300, quantity = 1 },
+]
+
+
+[[targets]]
+assembly = "bookshelf"
+quantity = 3
+
+
+[options]
+optimizer      = "cuts"
+kerf           = 3.0
+cut_method     = "guillotine"
+allow_rotation = true
+respect_grain  = false
