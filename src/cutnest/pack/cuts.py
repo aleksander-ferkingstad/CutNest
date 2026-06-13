@@ -34,8 +34,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from cutnest.expand import PartInstance, Plan
-from cutnest.model import Options
-from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.model import Grain, Options
+from cutnest.pack.base import Placement, Sheet, Solution, lock_rotation
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +132,7 @@ class CutsStrategy:
     name = "cuts"
 
     def solve(self, plan: Plan, options: Options) -> Solution:
-        _warn_unsupported(plan, options)
+        _warn_unsupported(options)
 
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
@@ -146,6 +146,7 @@ class CutsStrategy:
                 available=stock.quantity,
                 instances=list(instances),
                 options=options,
+                stock_grain=stock.grain,
             )
             all_sheets.extend(sheets)
             all_unplaced.extend(unplaced)
@@ -165,10 +166,12 @@ def _shelf_pack_stock(
     available: int,
     instances: list[PartInstance],
     options: Options,
+    stock_grain: Grain | None,
 ) -> tuple[list[Sheet], list[PartInstance]]:
     """Beam-search across candidate-per-sheet choices."""
     kerf = options.kerf
     allow_rotation = options.allow_rotation
+    respect_grain = options.respect_grain
 
     initial = _State(remaining=tuple(instances), sheets=(), area=0.0)
     beam: list[_State] = [initial]
@@ -190,6 +193,8 @@ def _shelf_pack_stock(
                     kerf,
                     allow_rotation,
                     candidate,
+                    respect_grain=respect_grain,
+                    stock_grain=stock_grain,
                 )
                 if not placed:
                     continue
@@ -256,6 +261,9 @@ def _pack_one_sheet(
     kerf: float,
     allow_rotation: bool,
     candidate: _Candidate,
+    *,
+    respect_grain: bool,
+    stock_grain: Grain | None,
 ) -> tuple[list[Placement], list[PartInstance]]:
     shelves: list[_Shelf] = []
     placements: list[Placement] = []
@@ -263,7 +271,15 @@ def _pack_one_sheet(
     used_y = 0.0
 
     for inst in parts:
-        orientations = _orientations(inst, kerf, allow_rotation, sheet_length, candidate.orient)
+        orientations = _orientations(
+            inst,
+            kerf,
+            allow_rotation,
+            sheet_length,
+            candidate.orient,
+            respect_grain=respect_grain,
+            stock_grain=stock_grain,
+        )
         if _try_existing_shelves(
             inst, orientations, shelves, sheet_length, placements, candidate.placement
         ):
@@ -292,12 +308,20 @@ def _orientations(
     allow_rotation: bool,
     sheet_length: float,
     strategy: _OrientationStrategy,
+    *,
+    respect_grain: bool,
+    stock_grain: Grain | None,
 ) -> list[_Orientation]:
     """Return (length, height, rotated) tuples to try, preferred first."""
     base: _Orientation = (inst.length + kerf, inst.width + kerf, False)
+    rotated: _Orientation = (inst.width + kerf, inst.length + kerf, True)
+    if respect_grain and inst.grain is not None:
+        # Grain lock collapses to a single orientation; the other one is
+        # not allowed regardless of allow_rotation / strategy.
+        must_rotate = lock_rotation(inst, stock_grain)
+        return [rotated] if must_rotate else [base]
     if not allow_rotation or inst.length == inst.width:
         return [base]
-    rotated: _Orientation = (inst.width + kerf, inst.length + kerf, True)
     if strategy == "taller":
         return sorted([base, rotated], key=lambda o: -o[1])
     if strategy == "density":
@@ -414,13 +438,6 @@ def _try_new_shelf(
     return None
 
 
-def _warn_unsupported(plan: Plan, options: Options) -> None:
-    if options.respect_grain:
-        logger.warning("respect_grain=True is not yet enforced.")
+def _warn_unsupported(options: Options) -> None:
     if options.trim_edge > 0:
         logger.warning("trim_edge=%s is not yet applied.", options.trim_edge)
-    for stock in plan.stocks.values():
-        if stock.grain is not None:
-            logger.warning(
-                "stock %r grain=%r is ignored by the cuts packer.", stock.id, stock.grain
-            )

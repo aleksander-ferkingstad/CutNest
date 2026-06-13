@@ -77,6 +77,55 @@ def test_cuts_uses_fewer_or_equal_shelves_than_parts() -> None:
         assert len(rows) <= len(sheet.placements)
 
 
+def test_respect_grain_locks_orientation_in_cuts() -> None:
+    """A grain-locked part is forced into the orientation that matches stock grain."""
+    stock = Stock(
+        id="grain-stock",
+        material="oak",
+        length=2400.0,
+        width=1200.0,
+        thickness=18.0,
+        quantity=2,
+        grain="length",
+    )
+    # grain="width" -> part width must run along stock length -> rotated.
+    locked = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="locked",
+        stock_id=stock.id,
+        length=300.0,
+        width=600.0,
+        grain="width",
+    )
+    # grain="length" -> stays at 300x600 (matches stock length axis).
+    aligned = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=2,
+        part_name="aligned",
+        stock_id=stock.id,
+        length=300.0,
+        width=600.0,
+        grain="length",
+    )
+    instances = (locked, aligned)
+    plan = Plan(
+        instances=instances,
+        stocks={stock.id: stock},
+        by_stock={stock.id: instances},
+    )
+    options = Options(allow_rotation=True, respect_grain=True, kerf=0.0)
+    solution = CutsStrategy().solve(plan, options)
+
+    by_id = {p.instance.part_id: p for s in solution.sheets for p in s.placements}
+    assert by_id[1].rotated is True
+    assert by_id[2].rotated is False
+
+
 def _assert_shelf_shape(sheet: Sheet) -> None:
     by_row: dict[float, list] = defaultdict(list)
     for p in sheet.placements:

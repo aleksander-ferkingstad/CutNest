@@ -7,7 +7,25 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from cutnest.expand import PartInstance, Plan
-from cutnest.model import Options, Stock
+from cutnest.model import Grain, Options, Stock
+
+
+def lock_rotation(inst: PartInstance, stock_grain: Grain | None) -> bool | None:
+    """Return rotation lock for a grain-constrained part, or None if free.
+
+    * ``None`` — no constraint (part has no declared grain).
+    * ``False`` — part must NOT be rotated (its declared grain already
+      matches the stock grain along the length axis).
+    * ``True`` — part MUST be rotated 90° to align grain with stock.
+
+    Stocks with no declared grain are treated as ``"length"`` (the
+    common convention for sheet goods — face grain runs along the long
+    side).
+    """
+    if inst.grain is None:
+        return None
+    effective_stock_grain: Grain = stock_grain or "length"
+    return inst.grain != effective_stock_grain
 
 
 @dataclass(frozen=True)

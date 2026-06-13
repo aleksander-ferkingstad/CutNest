@@ -9,8 +9,8 @@ from typing import Any
 from rectpack import GuillotineBssfSas, newPacker  # type: ignore[import-untyped]
 
 from cutnest.expand import Plan
-from cutnest.model import Options
-from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.model import Grain, Options
+from cutnest.pack.base import Placement, Sheet, Solution, lock_rotation
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,13 @@ class WasteStrategy:
         for stock_id, instances in plan.by_stock.items():
             stock = plan.stocks[stock_id]
             sheets, unplaced = _pack_stock(
-                stock_id, stock.length, stock.width, stock.quantity, list(instances), options
+                stock_id,
+                stock.length,
+                stock.width,
+                stock.quantity,
+                list(instances),
+                options,
+                stock_grain=stock.grain,
             )
             all_sheets.extend(sheets)
             all_unplaced.extend(unplaced)
@@ -51,15 +57,8 @@ class WasteStrategy:
                 "cut_method=%r is not yet supported; using guillotine.",
                 options.cut_method,
             )
-        if options.respect_grain:
-            logger.warning("respect_grain=True is not yet enforced.")
         if options.trim_edge > 0:
             logger.warning("trim_edge=%s is not yet applied.", options.trim_edge)
-        for stock in plan.stocks.values():
-            if stock.grain is not None:
-                logger.warning(
-                    "stock %r grain=%r is ignored by the v0 waste packer.", stock.id, stock.grain
-                )
 
 
 def _pack_stock(
@@ -69,20 +68,47 @@ def _pack_stock(
     available_sheets: int,
     instances: list,
     options: Options,
+    *,
+    stock_grain: Grain | None = None,
 ) -> tuple[list[Sheet], list]:
     if not instances:
         return [], []
 
     kerf = options.kerf
+
+    # Decide per-instance whether grain forces a rotation. rectpack only
+    # exposes rotation as a global flag, so if *any* instance is grain-locked
+    # we have to disable rotation entirely and pre-orient the locked parts
+    # ourselves. Non-locked parts in the same bucket then also can't rotate
+    # — a conservative loss the user accepts by setting respect_grain.
+    locks: list[bool | None] = [
+        lock_rotation(inst, stock_grain) if options.respect_grain and inst.grain else None
+        for inst in instances
+    ]
+    has_lock = any(lock is not None for lock in locks)
+    if has_lock and options.allow_rotation:
+        logger.warning(
+            "respect_grain disabled rotation in the waste packer for stock %r; "
+            "non-grain-locked parts in this bucket are also pinned.",
+            stock_id,
+        )
+    rotation_enabled = options.allow_rotation and not has_lock
+
     packer: Any = newPacker(
         pack_algo=GuillotineBssfSas,  # pyright: ignore[reportArgumentType]
-        rotation=options.allow_rotation,
+        rotation=rotation_enabled,
     )
 
     # Add rectangles. Inflate by kerf in both axes so adjacent parts have
-    # clearance. rid is the index into `instances`.
+    # clearance. rid is the index into `instances`. When a part is
+    # grain-locked we swap (length, width) up front so rectpack sees it in
+    # the correct orientation.
     for i, inst in enumerate(instances):
-        packer.add_rect(inst.length + kerf, inst.width + kerf, rid=i)
+        if locks[i]:  # True == must rotate
+            part_l, part_w = inst.width, inst.length
+        else:
+            part_l, part_w = inst.length, inst.width
+        packer.add_rect(part_l + kerf, part_w + kerf, rid=i)
 
     # Add as many sheets of this stock as are available.
     for _ in range(available_sheets):
@@ -98,11 +124,14 @@ def _pack_stock(
             inst = instances[rect.rid]
             placed_rids.add(rect.rid)
             # rectpack reports (x, y, width, height) of the placed cell.
-            # `rotated` is True when the placed orientation differs from the
-            # part's declared (length, width).
             placed_l = rect.width
             placed_w = rect.height
-            rotated = not _close(placed_l, inst.length + kerf)
+            if locks[rect.rid] is not None:
+                # Grain-locked: rotation reflects the pre-orientation we
+                # forced, not anything rectpack did.
+                rotated = bool(locks[rect.rid])
+            else:
+                rotated = not _close(placed_l, inst.length + kerf)
             bin_to_placements[bin_idx].append(
                 Placement(
                     instance=inst,

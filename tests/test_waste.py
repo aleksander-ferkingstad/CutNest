@@ -123,6 +123,77 @@ def test_test_fit_uses_fewer_sheets() -> None:
     assert proto.sheets_used <= full.sheets_used
 
 
+def test_respect_grain_locks_orientation_in_waste() -> None:
+    """A grain-locked part must end up oriented along the stock grain."""
+    stock = Stock(
+        id="grain-stock",
+        material="oak",
+        length=2400.0,
+        width=1200.0,
+        thickness=18.0,
+        quantity=2,
+        grain="length",
+    )
+    # 300x600 part with grain="width": its width axis must align with
+    # stock length -> after enforcement it sits as 600x300 on the sheet.
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="locked",
+        stock_id=stock.id,
+        length=300.0,
+        width=600.0,
+        grain="width",
+    )
+    plan = Plan(
+        instances=(inst,),
+        stocks={stock.id: stock},
+        by_stock={stock.id: (inst,)},
+    )
+    options = Options(allow_rotation=True, respect_grain=True, kerf=0.0)
+    solution = WasteStrategy().solve(plan, options)
+
+    assert solution.parts_placed == 1
+    placement = solution.sheets[0].placements[0]
+    assert placement.rotated is True
+    assert placement.part_length == 600.0
+    assert placement.part_width == 300.0
+
+
+def test_respect_grain_off_does_not_force_rotation() -> None:
+    """With respect_grain=False, declared grain has no effect."""
+    stock = Stock(
+        id="grain-stock",
+        material="oak",
+        length=2400.0,
+        width=1200.0,
+        thickness=18.0,
+        quantity=2,
+        grain="length",
+    )
+    inst = PartInstance(
+        assembly_id="t",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="free",
+        stock_id=stock.id,
+        length=300.0,
+        width=600.0,
+        grain="width",
+    )
+    plan = Plan(
+        instances=(inst,),
+        stocks={stock.id: stock},
+        by_stock={stock.id: (inst,)},
+    )
+    options = Options(allow_rotation=True, respect_grain=False, kerf=0.0)
+    solution = WasteStrategy().solve(plan, options)
+    assert solution.parts_placed == 1
+
+
 def _overlap(a, b) -> bool:
     if a.x + a.length <= b.x + 1e-9 or b.x + b.length <= a.x + 1e-9:
         return False
