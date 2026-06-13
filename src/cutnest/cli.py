@@ -11,6 +11,7 @@ import click
 from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.export.csv import write_csv
+from cutnest.export.dxf import write_dxf
 from cutnest.loader import ProjectError, load_project
 from cutnest.pack.cut_tree import count_cuts_per_sheet, largest_offcut_per_sheet
 from cutnest.pack.registry import get_strategy, implemented_strategies
@@ -49,6 +50,17 @@ _OPTIMIZER_CHOICES = implemented_strategies()
     ),
 )
 @click.option(
+    "--dxf",
+    "dxf_path",
+    type=click.Path(file_okay=True, dir_okay=True, path_type=Path),
+    default=None,
+    help=(
+        "Also write one DXF per sheet under this path "
+        "(directory by default; a *.dxf path is used as a filename prefix). "
+        "Layers: SHEET, TRIM, PARTS, LABELS. Units: mm."
+    ),
+)
+@click.option(
     "--optimizer",
     type=click.Choice(_OPTIMIZER_CHOICES),
     default=None,
@@ -67,6 +79,7 @@ def main(
     output: Path | None,
     test_fit: bool,
     csv_path: Path | None,
+    dxf_path: Path | None,
     optimizer: str | None,
     verbose: bool,
 ) -> None:
@@ -98,6 +111,11 @@ def main(
     if csv_path is not None:
         write_csv(solution, project, csv_path)
         click.echo(f"wrote {csv_path}")
+
+    if dxf_path is not None:
+        dxf_files = write_dxf(solution, project, dxf_path)
+        for p in dxf_files:
+            click.echo(f"wrote {p}")
 
     stats = solution.stats(stocks=project.stock)
     click.echo(f"wrote {out_path}")

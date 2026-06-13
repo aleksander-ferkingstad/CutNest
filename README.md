@@ -163,6 +163,7 @@ uv sync                       # install runtime + dev deps
 uv run cutnest                # reads ./cutlist.toml, writes ./cutlist.pdf
 uv run cutnest --test-fit     # lay out one of each assembly only
 uv run cutnest --csv cuts.csv # also dump a per-part CSV cut list
+uv run cutnest --dxf dxf/     # also dump one DXF per sheet for CAM/CNC
 uv run cutnest --help         # full CLI surface
 ```
 
@@ -181,6 +182,29 @@ Coordinates include the trim-edge offset so x/y are absolute on the
 nominal sheet (matching what the PDF prints). Rows are ordered
 `(stock, sheet, y, x)` for natural reading. Unplaced parts (if any)
 get tail rows with `sheet=unplaced` and empty position columns.
+
+### Per-sheet DXF
+
+`--dxf PATH` writes one DXF file per sheet, ready to load into a CAM
+package (Carbide Create, Fusion 360, LightBurn, VCarve, etc.) and
+turn straight into toolpaths. PATH is treated as a directory by
+default and populated with `sheet-<N>-<stock>.dxf`; passing a
+`*.dxf` path instead uses its stem as a per-job filename prefix
+(e.g. `out/job.dxf` writes `out/job-sheet-1-plywood-18mm.dxf` and
+friends).
+
+Layer convention (stable; one operation per layer for CAM mapping):
+
+| Layer    | Geometry                                                  |
+| -------- | --------------------------------------------------------- |
+| `SHEET`  | Nominal stock outline (raw sheet edge).                   |
+| `TRIM`   | Usable area after the squaring trim cuts.                 |
+| `PARTS`  | One closed polyline per placed part — cut these.          |
+| `LABELS` | Part name + copy number, centred inside each part.        |
+
+Units are mm (`$INSUNITS = 4`). Unplaced parts are omitted — they
+have no position to write, and the CSV / PDF outputs already record
+them.
 
 ### Comparing two runs
 

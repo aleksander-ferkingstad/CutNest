@@ -1,1 +1,1 @@
-"""Export formats for solved cut plans (CSV today, DXF later)."""
+"""Export formats for solved cut plans (CSV cut list, DXF per sheet)."""
