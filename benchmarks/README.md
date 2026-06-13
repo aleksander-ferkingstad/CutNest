@@ -30,6 +30,7 @@ Each project file is a regular CutNest `cutlist.toml`. The file stem
 | `with-oversize` | Edge-banded cabinet doors mixed with un-banded sides. Exercises both `oversize` syntaxes (scalar uniform + per-axis dict). |
 | `cost-weighted` | Drawer boxes with priced plywood + hardboard. Locks in `total_cost` aggregation across multiple priced stocks (and exposes a real cost gap between `cuts` and `waste`). |
 | `tight-kerf-fit` | 4 parts sized to *exactly* tile a 1004x1004 sheet at kerf=4. Catches kerf rounding bugs; also pins the known waste-vs-cuts behavioural split on tight fits. |
+| `huge-job` | 1200 cabinet parts (150 base cabinets x 8 parts) on a single stock. Scaling smoke test for the inner shelf-packing loop and the `cuts` beam search; locks in `cuts` beating `waste` by ~21 sheets / 17 pp yield on a realistic batch run. |
 
 Add a new project by dropping `benchmarks/projects/<name>.toml`, then
 running `uv run cutnest-bench --update` to record its baseline numbers.

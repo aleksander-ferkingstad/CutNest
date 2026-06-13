@@ -1,0 +1,51 @@
+[project]
+name = "huge-job"
+units = "mm"
+
+# Scaling smoke test: 1200+ parts of a small handful of unique
+# sizes, modelling a full week of cabinet production runs (or a
+# multi-room kitchen install). Catches accidental O(n^2) loops in
+# the packer and renderer, and gates time-budget regressions on
+# the `cuts` beam search.
+#
+# Deliberately uses few unique sizes (5) so the candidate search
+# isn't combinatorial; the work is in the inner shelf-packing loop
+# being called thousands of times rather than the per-candidate
+# beam being huge.
+
+[stock.plywood-18mm]
+material  = "plywood"
+length    = 2440
+width     = 1220
+thickness = 18
+quantity  = 150    # roomy headroom -- this project should place
+                   # everything; the test gates on sheets_used and
+                   # yield, not on whether the packer ran out of
+                   # stock.
+
+
+[assembly.base-cabinet]
+stock = "plywood-18mm"
+parts = [
+    { id = 1, name = "side panel",  length = 720, width = 580, quantity = 2 },
+    { id = 2, name = "top panel",   length = 600, width = 580, quantity = 1 },
+    { id = 3, name = "bottom panel", length = 600, width = 580, quantity = 1 },
+    { id = 4, name = "back brace",  length = 100, width = 564, quantity = 2 },
+    { id = 5, name = "top brace",   length = 100, width = 574, quantity = 2 },
+]
+# 8 parts per assembly x 150 assemblies = 1200 parts -- meets the
+# >=1000 scaling target with margin to spare.
+
+
+[[targets]]
+assembly = "base-cabinet"
+quantity = 150
+
+
+[options]
+optimizer      = "cuts"
+kerf           = 2.2
+cut_method     = "guillotine"
+allow_rotation = true
+respect_grain  = false
+trim_edge      = 10
