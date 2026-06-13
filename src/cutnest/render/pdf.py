@@ -13,10 +13,8 @@ from cutnest.pack.base import Sheet, Solution
 from cutnest.pack.cut_tree import (
     CutBranch,
     CutNode,
-    Region,
     build_cut_tree,
     count_cuts,
-    largest_offcut,
     largest_offcut_per_sheet,
 )
 
@@ -135,14 +133,6 @@ def _draw_sheet(fig: Figure, project: Project, sheet: Sheet, *, kerf: float = 0.
         tree = build_cut_tree(sheet)
         _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
         cut_count = count_cuts(tree, kerf=kerf)
-        # Highlight the largest reachable offcut on this sheet so the
-        # cutter can see at a glance which piece is worth labelling and
-        # adding to the scrap rack. Filter slivers below the user's
-        # min_offcut_to_track threshold so the highlight never lands on
-        # something too thin to actually reuse.
-        offcut = largest_offcut(tree, min_side=project.options.min_offcut_to_track)
-        if offcut is not None:
-            _draw_offcut_highlight(ax, offcut, offset=trim)
 
     title = f"{project.project.name}  —  sheet {sheet.index + 1}  ({sheet.stock_id})"
     fig.suptitle(title, fontsize=14, y=0.965)
@@ -284,68 +274,7 @@ def _draw_cut_strips(ax, root: CutNode, *, offset: float, kerf: float) -> None:
     visit(root)
 
 
-# Largest-offcut highlight: a dashed green frame on the sheet page so the
-# cutter can spot the most useful scrap without reading the summary page.
-# Green is chosen to contrast with both the blue parts and the red cuts
-# without looking like another saw kerf.
-_OFFCUT_COLOR = "#2e8b57"  # forest green
-_OFFCUT_ALPHA = 0.9
-_OFFCUT_LINEWIDTH = 1.2
-
-
-def _draw_offcut_highlight(ax, region: Region, *, offset: float) -> None:
-    """Outline ``region`` and label its dimensions inside the frame.
-
-    Inset slightly from the offcut edge so the kerf strips drawn earlier
-    stay visible at the boundary. Skipped silently for regions too small
-    to fit the inset (which would only happen for sub-kerf offcuts the
-    caller has already chosen not to filter).
-    """
-    inset = 1.5  # mm; keeps the dashed frame off the kerf strip
-    x = region.x + offset + inset
-    y = region.y + offset + inset
-    length = region.length - 2 * inset
-    width = region.width - 2 * inset
-    if length <= 0 or width <= 0:
-        return
-
-    ax.add_patch(
-        Rectangle(
-            (x, y),
-            length,
-            width,
-            fill=False,
-            edgecolor=_OFFCUT_COLOR,
-            linewidth=_OFFCUT_LINEWIDTH,
-            linestyle="--",
-            alpha=_OFFCUT_ALPHA,
-            zorder=2,
-        )
-    )
-
-    cx = region.x + offset + region.length / 2
-    cy = region.y + offset + region.width / 2
-    short_side = min(region.length, region.width)
-    font_size = max(5.0, min(10.0, short_side * 0.035))
-    label = f"offcut  {region.length:.0f} x {region.width:.0f} mm"
-    ax.text(
-        cx,
-        cy,
-        label,
-        ha="center",
-        va="center",
-        fontsize=font_size,
-        color=_OFFCUT_COLOR,
-        weight="bold",
-    )
-
-
 def _figure_scale(fig: Figure, sheet: Sheet) -> float:
-    """Approximate denominator of the print scale (1:N)."""
-    fig_w_in, fig_h_in = fig.get_size_inches()
-    draw_w_mm = fig_w_in * _SHEET_AXES_RECT[2] * 25.4
-    draw_h_mm = fig_h_in * _SHEET_AXES_RECT[3] * 25.4
-    return max(sheet.nominal_length / draw_w_mm, sheet.nominal_width / draw_h_mm)
     """Approximate denominator of the print scale (1:N)."""
     fig_w_in, fig_h_in = fig.get_size_inches()
     draw_w_mm = fig_w_in * _SHEET_AXES_RECT[2] * 25.4
