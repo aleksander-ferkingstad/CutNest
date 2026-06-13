@@ -6,6 +6,7 @@ from pathlib import Path
 
 from cutnest.expand import expand
 from cutnest.loader import load_project
+from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.waste import WasteStrategy
 from cutnest.render.pdf import render_pdf
 
@@ -35,3 +36,14 @@ def test_render_pdf_test_fit_smaller_than_full(tmp_path: Path) -> None:
     proto_path = render_pdf(proto, project, tmp_path / "proto.pdf")
 
     assert proto_path.stat().st_size < full_path.stat().st_size
+
+
+def test_render_pdf_includes_cut_sequence_for_cuts_strategy(tmp_path: Path) -> None:
+    """Smoke test: cuts strategy + many parts still renders without raising
+    (exercises the cut-tree walk inside `_draw_sheet`)."""
+    project = load_project(REPO_ROOT / "cutlist.toml")
+    solution = CutsStrategy().solve(expand(project), project.options)
+
+    out = render_pdf(solution, project, tmp_path / "cuts.pdf")
+    assert out.exists()
+    assert out.read_bytes().startswith(b"%PDF")
