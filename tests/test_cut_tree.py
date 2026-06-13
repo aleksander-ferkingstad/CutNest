@@ -365,3 +365,51 @@ def test_count_cuts_three_for_2x2_grid() -> None:
         _placement(3, x=500.0, y=300.0, length=500.0, width=300.0),
     ]
     assert count_cuts(build_cut_tree(_make_sheet(parts))) == 3
+
+
+# ---------------------------------------------------------------------------
+# Region.aspect_ratio and largest_offcut min_side filter
+# ---------------------------------------------------------------------------
+
+
+def test_aspect_ratio_is_one_for_a_square() -> None:
+    assert Region(0.0, 0.0, 500.0, 500.0).aspect_ratio == 1.0
+
+
+def test_aspect_ratio_is_long_over_short_regardless_of_orientation() -> None:
+    # Both a wide and a tall rectangle of the same shape should report
+    # the same aspect ratio.
+    assert Region(0.0, 0.0, 1000.0, 100.0).aspect_ratio == 10.0
+    assert Region(0.0, 0.0, 100.0, 1000.0).aspect_ratio == 10.0
+
+
+def test_largest_offcut_min_side_filters_out_thin_slivers() -> None:
+    # Two parts side-by-side leave a 397x600 right strip and (if any) a
+    # kerf-sized empty leaf between them. With min_side=5 the kerf
+    # sliver vanishes; the 397x600 strip survives. With min_side=400
+    # the 397-wide strip also vanishes and the result is None.
+    sheet = _make_sheet(
+        [
+            _placement(0, 0.0, 0.0, 300.0, 600.0),
+            _placement(1, 303.0, 0.0, 300.0, 600.0),
+        ],
+        length=1000.0,
+        width=600.0,
+    )
+    tree = build_cut_tree(sheet)
+    assert largest_offcut(tree, min_side=5.0) == Region(603.0, 0.0, 397.0, 600.0)
+    assert largest_offcut(tree, min_side=400.0) is None
+
+
+def test_largest_offcut_min_side_default_keeps_old_behaviour() -> None:
+    # Same sheet as the kerf-gap test, no min_side argument: still
+    # picks the 397x600 right strip (slivers are never the largest).
+    sheet = _make_sheet(
+        [
+            _placement(0, 0.0, 0.0, 300.0, 600.0),
+            _placement(1, 303.0, 0.0, 300.0, 600.0),
+        ],
+        length=1000.0,
+        width=600.0,
+    )
+    assert largest_offcut(build_cut_tree(sheet)) == Region(603.0, 0.0, 397.0, 600.0)
