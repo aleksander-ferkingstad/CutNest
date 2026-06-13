@@ -12,12 +12,10 @@ from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.loader import ProjectError, load_project
 from cutnest.pack.cut_tree import largest_offcut_per_sheet
-from cutnest.pack.registry import get_strategy, implemented_strategies, planned_strategies
+from cutnest.pack.registry import get_strategy, implemented_strategies
 from cutnest.render.pdf import render_pdf
 
-_IMPLEMENTED = implemented_strategies()
-_PLANNED = planned_strategies()
-_OPTIMIZER_CHOICES = (*_IMPLEMENTED, *_PLANNED)
+_OPTIMIZER_CHOICES = implemented_strategies()
 
 
 @click.command()
@@ -43,11 +41,7 @@ _OPTIMIZER_CHOICES = (*_IMPLEMENTED, *_PLANNED)
     "--optimizer",
     type=click.Choice(_OPTIMIZER_CHOICES),
     default=None,
-    help=(
-        "Override [options].optimizer for this run. "
-        f"Implemented: {', '.join(_IMPLEMENTED)}. "
-        f"Planned (will error): {', '.join(_PLANNED)}."
-    ),
+    help=(f"Override [options].optimizer for this run. One of: {', '.join(_OPTIMIZER_CHOICES)}."),
 )
 @click.option(
     "-v",
@@ -79,9 +73,6 @@ def main(
     chosen = optimizer or project.options.optimizer
     try:
         strategy = get_strategy(chosen)
-    except NotImplementedError as e:
-        click.echo(f"error: {e}", err=True)
-        sys.exit(3)
     except ValueError as e:
         click.echo(f"error: {e}", err=True)
         sys.exit(2)

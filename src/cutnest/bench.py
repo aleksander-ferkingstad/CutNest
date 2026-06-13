@@ -101,7 +101,7 @@ def _run_strategy(
         strategy = get_strategy(strategy_name)
         plan = expand(project)
         solution = strategy.solve(plan, project.options)
-    except (ProjectError, NotImplementedError, ValueError) as e:
+    except (ProjectError, ValueError) as e:
         return StrategyResult(
             sheets_used=0,
             parts_placed=0,
