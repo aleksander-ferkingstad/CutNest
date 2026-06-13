@@ -1,0 +1,59 @@
+[project]
+name = "cost-weighted"
+units = "mm"
+
+# Drawer boxes built from a structural plywood carcass with a thin
+# hardboard bottom panel. Both stocks carry a per-sheet `cost` so the
+# benchmark locks in the `total_cost` aggregation across multiple
+# priced stocks.
+#
+# The cuts/waste packers don't yet pick between stocks on price
+# (Phase 1 OptimizationProfile, when it lands). What this project
+# does protect is that `Solution.total_cost(stocks)` correctly
+# multiplies each stock's used-sheet count by its declared cost and
+# sums the result -- and that the number is plumbed all the way to
+# baseline.json so a silent regression in the aggregation would
+# trip the bench gate. Pairs with `multi-stock` (same per-stock
+# partition shape, but unpriced).
+
+[stock.plywood-18mm]
+material  = "plywood"
+length    = 2440
+width     = 1220
+thickness = 18
+quantity  = 4
+cost      = 450    # NOK per sheet -- "industrial" price tier
+
+[stock.hardboard-3mm]
+material  = "hardboard"
+length    = 2440
+width     = 1220
+thickness = 3
+quantity  = 3
+cost      = 120    # NOK per sheet -- 27% of the plywood price, roughly
+
+
+[assembly.drawer-box]
+stock = "plywood-18mm"
+parts = [
+    { id = 1, name = "side",   length = 500, width = 150, quantity = 2 },
+    { id = 2, name = "front",  length = 400, width = 150, quantity = 1 },
+    { id = 3, name = "back",   length = 400, width = 150, quantity = 1 },
+    # Hardboard bottom -- per-part stock override; the only thing on
+    # the hardboard sheet so cost aggregation is provably non-trivial.
+    { id = 4, name = "bottom", length = 500, width = 400, quantity = 1, stock = "hardboard-3mm" },
+]
+
+
+[[targets]]
+assembly = "drawer-box"
+quantity = 12
+
+
+[options]
+optimizer      = "cuts"
+kerf           = 2.2
+cut_method     = "guillotine"
+allow_rotation = true
+respect_grain  = false
+trim_edge      = 10

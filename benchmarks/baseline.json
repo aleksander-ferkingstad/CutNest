@@ -1,7 +1,7 @@
 {
   "schema_version": 5,
   "cutnest_version": "0.1.0",
-  "generated_at": "2026-06-13T20:42:04+00:00",
+  "generated_at": "2026-06-13T21:10:33+00:00",
   "projects": {
     "bookshelf-simple": {
       "parts_total": 27,
@@ -47,6 +47,56 @@
           ],
           "largest_offcut_ratio": 1.31,
           "cuts_total": 38
+        }
+      }
+    },
+    "cost-weighted": {
+      "parts_total": 60,
+      "strategies": {
+        "cuts": {
+          "sheets_used": 3,
+          "parts_placed": 60,
+          "parts_unplaced": 0,
+          "total_yield": 0.6474,
+          "yield_per_sheet": [
+            0.8678,
+            0.2479,
+            0.8264
+          ],
+          "sheets_per_stock": {
+            "hardboard-3mm": 1,
+            "plywood-18mm": 2
+          },
+          "total_cost": 1020.0,
+          "largest_offcut": [
+            2420.0,
+            897.8
+          ],
+          "largest_offcut_ratio": 2.7,
+          "cuts_total": 63
+        },
+        "waste": {
+          "sheets_used": 4,
+          "parts_placed": 60,
+          "parts_unplaced": 0,
+          "total_yield": 0.4855,
+          "yield_per_sheet": [
+            0.8471,
+            0.2686,
+            0.7576,
+            0.0689
+          ],
+          "sheets_per_stock": {
+            "hardboard-3mm": 2,
+            "plywood-18mm": 2
+          },
+          "total_cost": 1140.0,
+          "largest_offcut": [
+            2020.0,
+            1200.0
+          ],
+          "largest_offcut_ratio": 1.68,
+          "cuts_total": 82
         }
       }
     },
