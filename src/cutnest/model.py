@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -109,11 +110,49 @@ class Options(BaseModel):
     allow_rotation: bool = True
     respect_grain: bool = False
     trim_edge: NonNegativeFloat = 0.0
-    # Offcuts whose shorter edge is below this threshold (mm) don't
-    # count as recoverable scrap when scoring the largest offcut.
-    # Default 0 = no filter; raise it to the smallest part width your
-    # shop will reuse (e.g. 50-100 mm for cabinet offcuts).
-    min_offcut_to_track: NonNegativeFloat = 0.0
+    # An offcut counts as recoverable scrap only when its shorter edge
+    # falls inside [min_reusable_side, max_reusable_side] (mm).
+    # - min: raise it to the smallest part width your shop will actually
+    #   reuse (e.g. 50-100 mm for cabinet offcuts); the default 0
+    #   disables the lower bound and lets kerf slivers count.
+    # - max: pieces whose short edge exceeds this are big enough to be
+    #   re-stocked as sheet material, not tracked as scrap. Default None
+    #   = no upper bound.
+    min_reusable_side: NonNegativeFloat = 0.0
+    max_reusable_side: PositiveFloat | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_keys(cls, data: Any) -> Any:
+        """Accept the deprecated ``min_offcut_to_track`` alias for one release.
+
+        Translates the old key to ``min_reusable_side`` before pydantic's
+        ``extra="forbid"`` rejects it. Errors out if both are set so
+        config drift can't sneak through silently.
+        """
+        if isinstance(data, dict) and "min_offcut_to_track" in data:
+            if "min_reusable_side" in data:
+                raise ValueError(
+                    "set either 'min_reusable_side' or the deprecated "
+                    "'min_offcut_to_track', not both"
+                )
+            warnings.warn(
+                "[options].min_offcut_to_track is deprecated; rename it to 'min_reusable_side'",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            data = {**data, "min_reusable_side": data["min_offcut_to_track"]}
+            data.pop("min_offcut_to_track")
+        return data
+
+    @model_validator(mode="after")
+    def _validate_reusable_bounds(self) -> Options:
+        if self.max_reusable_side is not None and self.max_reusable_side < self.min_reusable_side:
+            raise ValueError(
+                f"max_reusable_side ({self.max_reusable_side}) must be >= "
+                f"min_reusable_side ({self.min_reusable_side})"
+            )
+        return self
 
 
 class Project(BaseModel):

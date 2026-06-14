@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from cutnest.loader import ProjectError, load_project
-from cutnest.model import Oversize, Part
+from cutnest.model import Options, Oversize, Part
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -126,3 +127,34 @@ def test_trim_edge_makes_part_overflow_fails(tmp_path: Path) -> None:
     proj.write_text(src)
     with pytest.raises(ProjectError, match="does not fit"):
         load_project(proj)
+
+
+def test_options_legacy_min_offcut_to_track_alias_warns() -> None:
+    # The old key still works for one release; pydantic's extra="forbid"
+    # would normally reject it, so the before-validator must rename it
+    # silently while emitting a DeprecationWarning.
+    with pytest.warns(DeprecationWarning, match="min_offcut_to_track"):
+        opts = Options.model_validate({"min_offcut_to_track": 50.0})
+    assert opts.min_reusable_side == 50.0
+    assert opts.max_reusable_side is None
+
+
+def test_options_legacy_and_new_min_keys_together_raises() -> None:
+    # Setting both is a config-drift smell: refuse rather than silently
+    # picking one.
+    with pytest.raises(ValidationError) as excinfo:
+        Options.model_validate({"min_offcut_to_track": 50.0, "min_reusable_side": 100.0})
+    assert "both" in str(excinfo.value).lower()
+
+
+def test_options_max_reusable_side_below_min_raises() -> None:
+    # The bounds are a closed interval; an empty interval makes no sense.
+    with pytest.raises(ValidationError, match="max_reusable_side"):
+        Options(min_reusable_side=200.0, max_reusable_side=100.0)
+
+
+def test_options_max_reusable_side_equal_to_min_is_ok() -> None:
+    # Equal bounds collapse to a single short-side value, which is a
+    # degenerate but valid filter.
+    opts = Options(min_reusable_side=100.0, max_reusable_side=100.0)
+    assert opts.min_reusable_side == opts.max_reusable_side == 100.0

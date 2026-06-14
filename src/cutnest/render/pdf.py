@@ -424,12 +424,15 @@ def _draw_summary(
 
     # Largest recoverable offcut per sheet — the biggest single piece of
     # waste the cutter can save without re-stacking offcuts. Sheets that
-    # are perfectly packed (or whose only offcuts are below
-    # `min_offcut_to_track`) don't get a line.
-    min_side = project.options.min_offcut_to_track
+    # are perfectly packed (or whose only offcuts fall outside the
+    # `min_reusable_side` / `max_reusable_side` bounds) don't get a line.
+    min_side = project.options.min_reusable_side
+    max_side = project.options.max_reusable_side
     offcuts = [
         (sheet, region)
-        for sheet, region in largest_offcut_per_sheet(solution.sheets, min_side=min_side)
+        for sheet, region in largest_offcut_per_sheet(
+            solution.sheets, min_side=min_side, max_side=max_side
+        )
         if region
     ]
     if offcuts:
