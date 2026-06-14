@@ -10,6 +10,75 @@ belong to — CutNest figures out how to lay everything out on as few sheets
 as possible, with options that favour either material savings, easier
 cutting, or assembly-by-assembly workflows.
 
+## Install
+
+```sh
+uv tool install git+https://github.com/aleksander-ferkingstad/CutNest.git
+```
+
+That installs the `cutnest` CLI on your `PATH`. CutNest isn't on PyPI yet —
+use a Git URL for now. For a hackable checkout instead, see
+[Development](#development).
+
+## Minimal example
+
+A project is a single TOML file. The smallest one that actually solves:
+
+```toml
+[project]
+name  = "demo"
+units = "mm"
+
+[stock.ply]
+material  = "plywood"
+length    = 2440
+width     = 1220
+thickness = 18
+quantity  = 5
+
+[assembly.box]
+stock = "ply"
+parts = [
+    { name = "side", length = 600, width = 400, quantity = 2 },
+    { name = "back", length = 600, width = 400, quantity = 1 },
+]
+
+[[targets]]
+assembly = "box"
+quantity = 3
+```
+
+Solve it:
+
+```sh
+cutnest demo.toml -o demo.pdf
+```
+
+CutNest writes a multi-page PDF cut list and prints a one-screen summary:
+
+```text
+wrote demo.pdf
+  strategy:       cuts
+  sheets used:    1
+  parts placed:   9
+  parts unplaced: 0
+  overall yield:  72.6%
+  total cuts:     11
+  largest offcut: 1800 x 400 mm (ratio 4.50, sheet 1, ply)
+  strategy ranking (sheets / fit / largest_reusable):
+   * cuts: 1 / 1 / 720000 mm^2
+     waste: 1 / 1 / 480000 mm^2
+```
+
+By default the runner solves with every strategy that supports your
+`cut_method`, then picks the winner by
+`(sheets, part_fit_count, largest_reusable_offcut_area)`. The ranking
+block shows you why.
+
+For the full file format see [Project file](#project-file-cutlisttoml);
+for extra exports (CSV, DXF) and the test-fit workflow see
+[CLI](#cli) and [Quickstart](#quickstart).
+
 ## Why assemblies?
 
 Most cut-list optimizers treat every part as independent and pack them all
@@ -66,7 +135,6 @@ assembly = "60cm-cabinet"
 quantity = 5
 
 [options]
-optimizer      = "waste"
 kerf           = 2.2
 cut_method     = "guillotine"
 allow_rotation = true
@@ -83,7 +151,7 @@ for a full annotated example.
 | `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
 | `[assembly.<id>]`  | A named group of parts that belong together. `stock` is the default stock for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
 | `[[targets]]`      | What to actually produce: an `assembly` name and a `quantity`. |
-| `[options]`        | Solver settings: `optimizer`, `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge`. |
+| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side`. The runner picks a strategy automatically; the legacy `optimizer` key still works for one release but is deprecated. |
 
 ### Validation rules
 
@@ -114,8 +182,10 @@ wins:
 
 ## CLI
 
-CutNest ships a single `cutnest` command (built on [click]). The exact
-surface is still being designed; the planned shape is:
+CutNest ships a single `cutnest` command (built on [click]). For each
+run, every strategy implemented for the project's `cut_method` is
+solved and the winner is picked by
+`(sheets, part_fit_count, largest_reusable_offcut_area)`.
 
 ```text
 cutnest [OPTIONS] PROJECT_FILE
@@ -124,14 +194,13 @@ cutnest [OPTIONS] PROJECT_FILE
   ./cutlist.toml).
 
 Options:
-  --test-fit              Lay out one of each target assembly only.
-                          Useful for prototyping a single build before
-                          committing the full run.
-  --optimizer STRATEGY    Override [options].optimizer for this run.
-                          One of: waste, cuts.
-  -o, --output PATH       Write the solved layout to PATH (svg/pdf/json).
-  --format FORMAT         Output format when --output is a directory or -.
-  -v, --verbose           Show solver progress and per-sheet statistics.
+  -o, --output PATH       Write the cutting plan PDF to PATH
+                          (default: <project>.pdf next to PROJECT_FILE).
+  --test-fit              Lay out exactly one of each target assembly
+                          (prototype run).
+  --csv PATH              Also write a per-part CSV cut list.
+  --dxf PATH              Also write one DXF per sheet (file or dir).
+  -v, --verbose           Show solver warnings and per-sheet statistics.
   --version               Show version and exit.
   --help                  Show this message and exit.
 ```
@@ -141,20 +210,20 @@ Options:
 ## Status
 
 A working v0 end-to-end pipeline is in place: parse → expand → pack →
-render to a multi-page A4-landscape PDF. Two optimizer strategies are
-implemented:
+render to a multi-page A4-landscape PDF. Two packing strategies are
+implemented for the `guillotine` cut method:
 
-- **`cuts`** (recommended default) — a first-fit decreasing-height shelf
-  packer that produces clean horizontal strips, ideal for cutting with a
-  track saw.
-- **`waste`** — a guillotine packer built on `rectpack` that minimises the
-  number of sheets used, at the cost of more complex cut sequences.
+- **`cuts`** — a first-fit decreasing-height shelf packer that produces
+  clean horizontal strips, ideal for cutting with a track saw.
+- **`waste`** — a guillotine packer built on `rectpack` that minimises
+  the number of sheets used, at the cost of more complex cut sequences.
 
-Future multi-metric optimization (weighted cut-count / recoverable-scrap /
-cost objectives) will land as `feat/optimization-profile`; the
-assembly-first workflows that earlier versions sketched as separate
-optimizers will be reintroduced through that profile system once the
-metric layer lands.
+For each run, every strategy implemented for the project's `cut_method`
+is solved and the winner is picked by lex-ranking on
+`(sheets, part_fit_count, largest_reusable_offcut_area)` — fewer sheets
+first, then more of the project's part shapes that still fit in the
+leftovers, then the biggest single reusable offcut. The ranking is
+printed in the CLI summary so it's clear *why* a strategy won.
 
 ### Quickstart
 

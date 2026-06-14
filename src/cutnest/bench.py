@@ -33,6 +33,14 @@ SCHEMA_VERSION = 5
 # without screaming about float-precision drift.
 YIELD_TOLERANCE = 0.005
 
+# Largest-reusable-offcut area drop, as a fraction of the baseline
+# value (0.05 == 5%), tolerated vs the baseline before we flag a
+# regression. Relative because area scales are wildly project-
+# dependent (a sliver vs. a half-sheet); absolute mm^2 wouldn't
+# generalise. Same threshold applied symmetrically when reporting
+# wins.
+LARGEST_OFFCUT_AREA_TOLERANCE = 0.05
+
 
 @dataclass(frozen=True)
 class StrategyResult:
@@ -220,6 +228,18 @@ def _compare(baseline: dict[str, Any] | None, current: StrategyResult) -> tuple[
             f"now succeeds: {current.sheets_used} sheets, {current.total_yield * 100:.1f}% yield"
         )
 
+    # Largest reusable offcut: a soft signal that complements yield.
+    # Compared as a relative change because area scales differ wildly
+    # across projects (a 50x50 sliver vs. a 2 m^2 fresh-sheet leftover).
+    # The same fraction is used to gate regressions and to surface
+    # wins symmetrically; ``None`` when either side lacks the field
+    # (perfectly packed sheets, errored runs, pre-area baselines).
+    b_area = _offcut_area_from_baseline(baseline)
+    c_area = _offcut_area_from_result(current)
+    area_drop_frac: float | None = None
+    if b_area is not None and c_area is not None and b_area > 0:
+        area_drop_frac = (b_area - c_area) / b_area
+
     issues: list[str] = []
     if current.sheets_used > baseline["sheets_used"]:
         issues.append(f"sheets {baseline['sheets_used']} -> {current.sheets_used}")
@@ -228,6 +248,8 @@ def _compare(baseline: dict[str, Any] | None, current: StrategyResult) -> tuple[
     yield_drop = baseline["total_yield"] - current.total_yield
     if yield_drop > YIELD_TOLERANCE:
         issues.append(f"yield -{yield_drop * 100:.1f}pp")
+    if area_drop_frac is not None and area_drop_frac > LARGEST_OFFCUT_AREA_TOLERANCE:
+        issues.append(f"largest offcut -{area_drop_frac * 100:.1f}%")
     if issues:
         return "fail", "; ".join(issues)
 
@@ -237,7 +259,36 @@ def _compare(baseline: dict[str, Any] | None, current: StrategyResult) -> tuple[
     yield_gain = current.total_yield - baseline["total_yield"]
     if yield_gain > YIELD_TOLERANCE:
         wins.append(f"yield +{yield_gain * 100:.1f}pp")
+    if area_drop_frac is not None and -area_drop_frac > LARGEST_OFFCUT_AREA_TOLERANCE:
+        wins.append(f"largest offcut +{-area_drop_frac * 100:.1f}%")
     return "pass", "; ".join(wins)
+
+
+def _offcut_area_from_result(current: StrategyResult) -> float | None:
+    """Area (mm^2) of the largest offcut in a fresh result, or None.
+
+    None when the strategy errored or perfectly packed every sheet.
+    """
+    if current.largest_offcut_length is None or current.largest_offcut_width is None:
+        return None
+    return current.largest_offcut_length * current.largest_offcut_width
+
+
+def _offcut_area_from_baseline(baseline: dict[str, Any]) -> float | None:
+    """Area (mm^2) from a baseline strategy entry's ``largest_offcut``.
+
+    Returns None if the entry lacks the field entirely (older baselines
+    or perfectly-packed runs) or if it's not the expected [l, w] pair.
+    Mirrors ``cutnest.diff._offcut_area`` -- kept private to avoid
+    coupling the two CLIs.
+    """
+    pair = baseline.get("largest_offcut")
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        return None
+    try:
+        return float(pair[0]) * float(pair[1])
+    except (TypeError, ValueError):
+        return None
 
 
 _STATUS_GLYPH = {"pass": "ok", "fail": "FAIL", "new": "new", "gone": "gone"}
