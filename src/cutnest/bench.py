@@ -413,7 +413,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: no project TOMLs found under {projects_dir}", file=sys.stderr)
         return 2
 
-    strategies = list(args.strategy) if args.strategy else list(implemented_strategies())
+    strategies = (
+        list(args.strategy)
+        if args.strategy
+        # ``orsat`` is opt-in via ``--strategy orsat`` only: it costs
+        # seconds-to-minutes per stock and needs a positive
+        # ``orsat_budget`` (TOML or future bench flag) to do anything
+        # interesting. The default bench stays on the fast heuristics.
+        else [s for s in implemented_strategies() if s != "orsat"]
+    )
 
     pdf_dir = None if args.no_pdf else output_dir
     print(

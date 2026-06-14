@@ -381,9 +381,7 @@ def _build(region: Region, placements: list[Placement]) -> CutNode:
     if len(placements) == 1:
         return PartLeaf(region, placements[0])
 
-    branch = _try_separating_cut(region, placements, "x") or _try_separating_cut(
-        region, placements, "y"
-    )
+    branch = _best_separating_cut(region, placements)
     if branch is not None:
         return branch
     raise NonGuillotinableError(
@@ -391,9 +389,66 @@ def _build(region: Region, placements: list[Placement]) -> CutNode:
     )
 
 
-def _try_separating_cut(
+def _best_separating_cut(region: Region, placements: list[Placement]) -> CutBranch | None:
+    """Pick the separating cut whose sub-regions allow the biggest next peel.
+
+    Enumerates every valid guillotine cut on both axes, scores each by
+    the largest empty margin that could be peeled from either side
+    after the split, and returns the highest-scoring branch. Ties
+    break first toward axis ``"x"`` (so 2x2-grid-style tests stay
+    deterministic) and then toward the smaller cut offset.
+
+    The "first valid cut" approach this replaced was buggy for the
+    canonical L-shaped layout (a row of identical parts at the top of
+    a region with a taller part beside them): the earliest valid cut
+    peeled the leftmost column off by itself, forcing each subsequent
+    column to grow its own per-column bottom margin instead of sharing
+    one full-width strip. Scoring the next-level peel area surfaces
+    the better split point automatically.
+
+    Only the winning candidate's sub-trees are built — we score from
+    the partition alone — so the cost stays linear-per-candidate
+    rather than recursing into every option.
+    """
+    candidates: list[tuple[float, str, float, _SplitPlan]] = []
+    for axis in ("x", "y"):
+        for plan in _enumerate_separating_cuts(region, placements, axis):
+            candidates.append((-plan.score, axis, plan.local, plan))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda c: (c[0], c[1], c[2]))
+    plan = candidates[0][3]
+    return CutBranch(
+        region,
+        plan.axis,
+        plan.local,
+        _build(plan.first_region, plan.first_side),
+        _build(plan.second_region, plan.second_side),
+    )
+
+
+@dataclass(frozen=True)
+class _SplitPlan:
+    """A scored-but-not-yet-built separating cut.
+
+    Holds everything :func:`_best_separating_cut` needs to materialise
+    the winning :class:`CutBranch` after the scoring pass, without
+    forcing every loser to also recurse into its sub-trees.
+    """
+
+    axis: Literal["x", "y"]
+    local: float
+    first_region: Region
+    first_side: list[Placement]
+    second_region: Region
+    second_side: list[Placement]
+    score: float
+
+
+def _enumerate_separating_cuts(
     region: Region, placements: list[Placement], axis: Literal["x", "y"]
-) -> CutBranch | None:
+) -> Iterator[_SplitPlan]:
+    """Yield a scored :class:`_SplitPlan` for every viable cut on ``axis``."""
     if axis == "x":
         candidates = sorted({p.x for p in placements} | {p.x + p.length for p in placements})
         origin, extent = region.x, region.length
@@ -407,6 +462,7 @@ def _try_separating_cut(
             continue
         first_side: list[Placement] = []
         second_side: list[Placement] = []
+        straddled = False
         for p in placements:
             if axis == "x":
                 p_lo, p_hi = p.x, p.x + p.length
@@ -417,9 +473,9 @@ def _try_separating_cut(
             elif p_lo >= absolute - _EPS:
                 second_side.append(p)
             else:
-                first_side.clear()  # part straddles the cut → not separating
+                straddled = True
                 break
-        if not first_side or not second_side:
+        if straddled or not first_side or not second_side:
             continue
         if axis == "x":
             first_region = Region(region.x, region.y, local, region.width)
@@ -427,11 +483,39 @@ def _try_separating_cut(
         else:
             first_region = Region(region.x, region.y, region.length, local)
             second_region = Region(region.x, region.y + local, region.length, region.width - local)
-        return CutBranch(
-            region,
-            axis,
-            local,
-            _build(first_region, first_side),
-            _build(second_region, second_side),
+        score = max(
+            _largest_peelable_margin(first_region, first_side),
+            _largest_peelable_margin(second_region, second_side),
         )
-    return None
+        yield _SplitPlan(
+            axis=axis,
+            local=local,
+            first_region=first_region,
+            first_side=first_side,
+            second_region=second_region,
+            second_side=second_side,
+            score=score,
+        )
+
+
+def _largest_peelable_margin(region: Region, placements: list[Placement]) -> float:
+    """Return the area of the biggest full-region empty strip in ``region``.
+
+    Mirrors the margin-peeling step at the top of :func:`_build`: it
+    finds the bounding box of ``placements`` inside ``region`` and
+    returns the largest of the four ``side x perpendicular extent``
+    rectangles that would be peeled next. Used to score separating
+    cuts by how much "clean" empty material the resulting sub-regions
+    would yield.
+    """
+    if not placements:
+        return region.area
+    min_x = min(p.x for p in placements)
+    min_y = min(p.y for p in placements)
+    max_x = max(p.x + p.length for p in placements)
+    max_y = max(p.y + p.width for p in placements)
+    left = max(0.0, min_x - region.x) * region.width
+    right = max(0.0, region.x + region.length - max_x) * region.width
+    top = max(0.0, min_y - region.y) * region.length
+    bottom = max(0.0, region.y + region.width - max_y) * region.length
+    return max(left, right, top, bottom)

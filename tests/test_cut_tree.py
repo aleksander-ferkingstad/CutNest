@@ -179,6 +179,29 @@ def test_four_parts_in_2x2_grid_produce_three_cuts() -> None:
     assert sum(1 for leaf in leaves if isinstance(leaf, EmptyLeaf)) == 0
 
 
+def test_shelf_under_three_columns_stays_one_offcut_when_fourth_column_extends_lower() -> None:
+    # Canonical "L-shaped row" layout: three short parts in cols 1-3
+    # sharing a flush bottom edge, and a taller part in col 4. The
+    # full-region bottom margin is small (only the strip under col 4's
+    # part) so the margin-peeling pass can't surface the shared band
+    # by itself. The "first valid separating cut" recovery used to
+    # split at x=300 (peel col 1 alone), producing per-column bottom
+    # offcuts of 300 x 400 each; the smarter recovery cuts at x=900
+    # first, isolating the L's tail and leaving cols 1-3 with one
+    # whole 900 x 400 mm shared bottom strip.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=300.0, width=200.0),
+        _placement(1, x=300.0, y=0.0, length=300.0, width=200.0),
+        _placement(2, x=600.0, y=0.0, length=300.0, width=200.0),
+        _placement(3, x=900.0, y=0.0, length=100.0, width=600.0),
+    ]
+    sheet = _make_sheet(parts, length=1000.0, width=600.0)
+    tree = build_cut_tree(sheet)
+    biggest = largest_offcut(tree)
+    assert biggest is not None
+    assert (biggest.length, biggest.width) == (900.0, 400.0)
+
+
 # ---------------------------------------------------------------------------
 # Invariants on realistic packer output
 # ---------------------------------------------------------------------------

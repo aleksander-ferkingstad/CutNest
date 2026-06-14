@@ -207,3 +207,87 @@ def test_cli_omits_total_cost_when_unpriced(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "total cost:" not in result.output
+
+
+# ---------------------------------------------------------------------------
+# orsat opt-in
+# ---------------------------------------------------------------------------
+
+TINY_ORSAT = FIXTURES / "tiny_orsat.toml"
+
+
+def test_cli_default_does_not_run_orsat(tmp_path: Path) -> None:
+    """orsat is opt-in via --orsat-budget; the default rank only runs cuts + waste."""
+    runner = CliRunner()
+    result = runner.invoke(main, [str(TINY_ORSAT), "-o", str(tmp_path / "x.pdf")])
+
+    assert result.exit_code == 0, result.output
+    assert "strategy ranking" in result.output
+    assert "orsat:" not in result.output
+
+
+def test_cli_orsat_budget_adds_orsat_to_ranking(tmp_path: Path) -> None:
+    """--orsat-budget N adds orsat to the candidate list with budget N."""
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [str(TINY_ORSAT), "-o", str(tmp_path / "x.pdf"), "--orsat-budget", "3"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "strategy ranking" in result.output
+    assert "orsat:" in result.output
+
+
+def test_cli_force_strategy_orsat_with_zero_budget_returns_warm_start(
+    tmp_path: Path,
+) -> None:
+    """Pinning orsat with budget=0 is a fast no-op: returns the warm-start as
+    the orsat solution. Useful for debugging the warm-start path."""
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [str(TINY_ORSAT), "-o", str(tmp_path / "x.pdf"), "--force-strategy", "orsat"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "strategy:       orsat" in result.output
+    # No ranking when pinned.
+    assert "strategy ranking" not in result.output
+
+
+def test_cli_orsat_budget_in_toml_is_respected(tmp_path: Path) -> None:
+    """[options].orsat_budget activates orsat without a CLI flag."""
+    src = TINY_ORSAT.read_text()
+    patched = src.replace(
+        "allow_rotation = true",
+        "allow_rotation = true\norsat_budget   = 3",
+    )
+    proj = tmp_path / "with-budget.toml"
+    proj.write_text(patched)
+
+    runner = CliRunner()
+    result = runner.invoke(main, [str(proj), "-o", str(tmp_path / "x.pdf")])
+
+    assert result.exit_code == 0, result.output
+    assert "orsat:" in result.output
+
+
+def test_cli_orsat_budget_cli_overrides_toml(tmp_path: Path) -> None:
+    """--orsat-budget 0 disables orsat even if the TOML sets a positive budget."""
+    src = TINY_ORSAT.read_text()
+    patched = src.replace(
+        "allow_rotation = true",
+        "allow_rotation = true\norsat_budget   = 3",
+    )
+    proj = tmp_path / "with-budget.toml"
+    proj.write_text(patched)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [str(proj), "-o", str(tmp_path / "x.pdf"), "--orsat-budget", "0"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "orsat:" not in result.output

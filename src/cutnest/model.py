@@ -127,6 +127,14 @@ class Options(BaseModel):
     #   = no upper bound.
     min_reusable_side: NonNegativeFloat = 0.0
     max_reusable_side: PositiveFloat | None = None
+    # CP-SAT (orsat) time budget in seconds, per stock. Default 0 means
+    # orsat doesn't run at all; the lex-rank then ranks only the
+    # heuristic strategies (cuts, waste). Set a positive value to add
+    # orsat to the candidate list with that solver budget; orsat is
+    # warm-started from cuts by default and can only tie or improve on
+    # the warm-start. Requires the ``cutnest[orsat]`` extra to be
+    # installed (i.e. the ``ortools`` package).
+    orsat_budget: NonNegativeFloat = 0.0
 
     @model_validator(mode="before")
     @classmethod

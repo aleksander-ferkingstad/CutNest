@@ -13,6 +13,7 @@ from cutnest.expand import expand
 from cutnest.export.csv import write_csv
 from cutnest.export.dxf import write_dxf
 from cutnest.loader import ProjectError, load_project
+from cutnest.pack.base import Strategy
 from cutnest.pack.cut_tree import (
     count_cuts_per_sheet,
     largest_offcut_per_sheet,
@@ -84,6 +85,29 @@ _STRATEGY_CHOICES = implemented_strategies()
     ),
 )
 @click.option(
+    "--orsat-budget",
+    "orsat_budget_cli",
+    type=click.FloatRange(min=0),
+    default=None,
+    help=(
+        "Add the CP-SAT (orsat) strategy with this per-stock time budget "
+        "in seconds. Default 0 (orsat disabled). Requires the cutnest[orsat] "
+        "extra. Overrides [options].orsat_budget when set."
+    ),
+)
+@click.option(
+    "--orsat-no-warm-start",
+    "orsat_no_warm_start",
+    is_flag=True,
+    default=False,
+    hidden=True,
+    help=(
+        "Debug only: skip the cuts warm-start when running orsat. Useful for "
+        "verifying CP-SAT's answer is independent of the heuristic; strictly "
+        "worse than warm-started orsat at any finite time budget."
+    ),
+)
+@click.option(
     "--debug-pdfs",
     "debug_pdfs",
     is_flag=True,
@@ -110,6 +134,8 @@ def main(
     csv_path: Path | None,
     dxf_path: Path | None,
     force_strategy: str | None,
+    orsat_budget_cli: float | None,
+    orsat_no_warm_start: bool,
     debug_pdfs: bool,
     verbose: bool,
 ) -> None:
@@ -127,33 +153,57 @@ def main(
 
     plan = expand(project, test_fit=test_fit)
 
+    # Effective orsat budget: CLI flag wins over [options].orsat_budget.
+    # Then inject back into options so OrsatStrategy.solve() sees the
+    # right value.
+    effective_budget = (
+        orsat_budget_cli if orsat_budget_cli is not None else project.options.orsat_budget
+    )
+    options = project.options.model_copy(update={"orsat_budget": effective_budget})
+
     # Decide which strategies to run. A ``--force-strategy`` flag or the
     # deprecated ``[options].optimizer`` pin both skip the lex rank and
     # use a single named strategy; otherwise we run every strategy
     # implemented for the project's ``cut_method`` and rank the
-    # resulting solutions.
-    pinned = force_strategy or project.options.optimizer
+    # resulting solutions. Orsat is added on top of the heuristic
+    # candidates only when its budget is positive.
+    pinned = force_strategy or options.optimizer
     if pinned is not None:
         try:
-            candidates = (get_strategy(pinned),)
+            candidates: list[Strategy] = [get_strategy(pinned)]
         except ValueError as e:
             click.echo(f"error: {e}", err=True)
             sys.exit(2)
+        if pinned == "orsat" and orsat_no_warm_start:
+            candidates[0].warm_start = False  # pyright: ignore[reportAttributeAccessIssue]
     else:
-        candidates = strategies_for(project.options.cut_method)
+        candidates = list(strategies_for(options.cut_method))
         if not candidates:
             click.echo(
-                f"error: no strategies implemented for cut_method {project.options.cut_method!r}",
+                f"error: no strategies implemented for cut_method {options.cut_method!r}",
                 err=True,
             )
             sys.exit(2)
+        if effective_budget > 0:
+            try:
+                orsat = get_strategy("orsat")
+            except ValueError:
+                click.echo(
+                    "error: --orsat-budget requires the ortools extra "
+                    "(install with `uv tool install cutnest[orsat]`).",
+                    err=True,
+                )
+                sys.exit(2)
+            if orsat_no_warm_start:
+                orsat.warm_start = False  # pyright: ignore[reportAttributeAccessIssue]
+            candidates.append(orsat)
 
     # Run every candidate, then rank by (sheets, -fit_count, -largest_area):
     # fewer sheets first, then more part-template fits in recoverable
     # scrap, then bigger single reusable offcut. Python's stable sort
     # preserves the registry's preferred-first order on ties.
-    ranked = [(strat, strat.solve(plan, project.options)) for strat in candidates]
-    ranked.sort(key=lambda pair: lex_rank_key(pair[1], project, project.options))
+    ranked = [(strat, strat.solve(plan, options)) for strat in candidates]
+    ranked.sort(key=lambda pair: lex_rank_key(pair[1], project, options))
     _, solution = ranked[0]
 
     out_path = output if output is not None else project_file.with_suffix(".pdf")

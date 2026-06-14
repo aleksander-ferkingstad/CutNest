@@ -14,10 +14,24 @@ _IMPLEMENTED: dict[str, Callable[[], Strategy]] = {
     "cuts": CutsStrategy,
 }
 
+# Optional: the CP-SAT strategy registers only when ``ortools`` is
+# importable (i.e. the ``cutnest[orsat]`` extra was installed). The
+# default install stays lean; orsat is invisible unless the dep is
+# present.
+try:
+    from cutnest.pack.orsat import OrsatStrategy
+except ImportError:  # pragma: no cover - exercised by the optional-extra path
+    pass
+else:
+    _IMPLEMENTED["orsat"] = OrsatStrategy
+
 # Which strategies produce a valid layout for each cut method. Order
 # is preserved when the orchestrator iterates candidates (insertion
 # order survives the stable lex-rank sort on ties), so list the
-# preferred-first option first for each method.
+# preferred-first option first for each method. ``orsat`` is
+# deliberately NOT in this list — it's opt-in via ``--orsat-budget``
+# (or ``--force-strategy orsat``) because it can take seconds-to-
+# minutes per stock, vs microseconds for the heuristics.
 _BY_CUT_METHOD: dict[CutMethod, tuple[str, ...]] = {
     "guillotine": ("cuts", "waste"),
     "free": (),
