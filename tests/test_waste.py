@@ -29,7 +29,7 @@ def test_registry_returns_waste_strategy() -> None:
 
 
 def test_unknown_strategy_raises_value_error() -> None:
-    with pytest.raises(ValueError, match="unknown optimizer"):
+    with pytest.raises(ValueError, match="unknown strategy"):
         get_strategy("nonsense")
 
 

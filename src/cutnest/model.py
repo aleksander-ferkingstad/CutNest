@@ -104,7 +104,14 @@ class Options(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    optimizer: Optimizer = "waste"
+    # Deprecated. The runner now ranks all strategies implemented for
+    # the chosen ``cut_method`` by
+    # ``(sheets, part_fit_count, largest_reusable_offcut_area)``.
+    # Setting this pins the run to a single strategy and skips the
+    # rank, matching the pre-rank behaviour; it will be removed next
+    # release. Pass ``--force-strategy`` on the CLI for the same
+    # benchmarking-only pin without touching the TOML.
+    optimizer: Optimizer | None = None
     kerf: NonNegativeFloat = 0.0
     cut_method: CutMethod = "guillotine"
     allow_rotation: bool = True
@@ -128,7 +135,9 @@ class Options(BaseModel):
 
         Translates the old key to ``min_reusable_side`` before pydantic's
         ``extra="forbid"`` rejects it. Errors out if both are set so
-        config drift can't sneak through silently.
+        config drift can't sneak through silently. Also warns on the
+        deprecated ``optimizer`` field, which is still parsed but no
+        longer the recommended way to choose a strategy.
         """
         if isinstance(data, dict) and "min_offcut_to_track" in data:
             if "min_reusable_side" in data:
@@ -143,6 +152,16 @@ class Options(BaseModel):
             )
             data = {**data, "min_reusable_side": data["min_offcut_to_track"]}
             data.pop("min_offcut_to_track")
+        if isinstance(data, dict) and data.get("optimizer") is not None:
+            warnings.warn(
+                "[options].optimizer is deprecated; the runner now ranks all "
+                "strategies implemented for the chosen cut_method by "
+                "(sheets, part_fit_count, largest_reusable_offcut_area). "
+                "Remove the key to opt into auto-ranking, or pass "
+                "--force-strategy on the CLI to pin one for benchmarking.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         return data
 
     @model_validator(mode="after")

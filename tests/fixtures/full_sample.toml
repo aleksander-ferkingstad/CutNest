@@ -46,7 +46,6 @@ assembly = "80cm-cabinet"
 quantity = 3
 
 [options]
-optimizer      = "waste"
 kerf           = 2.2
 cut_method     = "guillotine"
 allow_rotation = true

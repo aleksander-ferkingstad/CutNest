@@ -18,10 +18,18 @@ from cutnest.pack.cut_tree import (
     largest_offcut_per_sheet,
     recoverable_offcuts_per_sheet,
 )
-from cutnest.pack.registry import get_strategy, implemented_strategies
+from cutnest.pack.metrics import (
+    lex_rank_key,
+    part_fit_count,
+)
+from cutnest.pack.registry import (
+    get_strategy,
+    implemented_strategies,
+    strategies_for,
+)
 from cutnest.render.pdf import render_pdf
 
-_OPTIMIZER_CHOICES = implemented_strategies()
+_STRATEGY_CHOICES = implemented_strategies()
 
 
 @click.command()
@@ -65,10 +73,27 @@ _OPTIMIZER_CHOICES = implemented_strategies()
     ),
 )
 @click.option(
-    "--optimizer",
-    type=click.Choice(_OPTIMIZER_CHOICES),
+    "--force-strategy",
+    "force_strategy",
+    type=click.Choice(_STRATEGY_CHOICES),
     default=None,
-    help=(f"Override [options].optimizer for this run. One of: {', '.join(_OPTIMIZER_CHOICES)}."),
+    hidden=True,
+    help=(
+        "Benchmarking only: skip the lex-rank picker and pin a single strategy. "
+        f"One of: {', '.join(_STRATEGY_CHOICES)}."
+    ),
+)
+@click.option(
+    "--debug-pdfs",
+    "debug_pdfs",
+    is_flag=True,
+    default=False,
+    hidden=True,
+    help=(
+        "Debug only: also render one PDF per losing strategy next to the "
+        "winner's output, named <stem>.<strategy>.pdf. No-op when a single "
+        "strategy was pinned via --force-strategy or [options].optimizer."
+    ),
 )
 @click.option(
     "-v",
@@ -84,7 +109,8 @@ def main(
     test_fit: bool,
     csv_path: Path | None,
     dxf_path: Path | None,
-    optimizer: str | None,
+    force_strategy: str | None,
+    debug_pdfs: bool,
     verbose: bool,
 ) -> None:
     """Solve the cut list described in PROJECT_FILE (default ./cutlist.toml)."""
@@ -99,15 +125,36 @@ def main(
         click.echo(str(e), err=True)
         sys.exit(2)
 
-    chosen = optimizer or project.options.optimizer
-    try:
-        strategy = get_strategy(chosen)
-    except ValueError as e:
-        click.echo(f"error: {e}", err=True)
-        sys.exit(2)
-
     plan = expand(project, test_fit=test_fit)
-    solution = strategy.solve(plan, project.options)
+
+    # Decide which strategies to run. A ``--force-strategy`` flag or the
+    # deprecated ``[options].optimizer`` pin both skip the lex rank and
+    # use a single named strategy; otherwise we run every strategy
+    # implemented for the project's ``cut_method`` and rank the
+    # resulting solutions.
+    pinned = force_strategy or project.options.optimizer
+    if pinned is not None:
+        try:
+            candidates = (get_strategy(pinned),)
+        except ValueError as e:
+            click.echo(f"error: {e}", err=True)
+            sys.exit(2)
+    else:
+        candidates = strategies_for(project.options.cut_method)
+        if not candidates:
+            click.echo(
+                f"error: no strategies implemented for cut_method {project.options.cut_method!r}",
+                err=True,
+            )
+            sys.exit(2)
+
+    # Run every candidate, then rank by (sheets, -fit_count, -largest_area):
+    # fewer sheets first, then more part-template fits in recoverable
+    # scrap, then bigger single reusable offcut. Python's stable sort
+    # preserves the registry's preferred-first order on ties.
+    ranked = [(strat, strat.solve(plan, project.options)) for strat in candidates]
+    ranked.sort(key=lambda pair: lex_rank_key(pair[1], project, project.options))
+    _, solution = ranked[0]
 
     out_path = output if output is not None else project_file.with_suffix(".pdf")
     render_pdf(solution, project, out_path)
@@ -120,6 +167,17 @@ def main(
         dxf_files = write_dxf(solution, project, dxf_path)
         for p in dxf_files:
             click.echo(f"wrote {p}")
+
+    # Debug fan-out: render the losing candidates next to the winner so
+    # they can be diffed visually. Naturally a no-op when only one
+    # candidate ran (pinned), since ``ranked[1:]`` is empty. Suffix
+    # keeps the winner at the user-requested path so non-debug callers
+    # see no surprises.
+    if debug_pdfs:
+        for loser_strat, loser_solution in ranked[1:]:
+            loser_path = out_path.with_stem(f"{out_path.stem}.{loser_strat.name}")
+            render_pdf(loser_solution, project, loser_path)
+            click.echo(f"wrote {loser_path}")
 
     stats = solution.stats(stocks=project.stock)
     click.echo(f"wrote {out_path}")
@@ -181,6 +239,25 @@ def main(
             f"{total_area_m2:.2f} m^2 total "
             f"(short side {bounds} mm)"
         )
+
+        # Companion shape-fit signal: how many of the project's part
+        # shapes could be cut from those leftovers. Same gating as the
+        # area roll-up above -- at the 0 default the count would be
+        # dominated by kerf-sliver noise and tell the user nothing.
+        fit = part_fit_count(solution, project, project.options)
+        click.echo(f"  part fit count: {fit}  (templates x recoverable offcuts)")
+
+    # If more than one strategy ran, expose the full ranking so the
+    # user can see how close the runner-up came. Helpful for debugging
+    # "why did it pick this one?" and for spotting when one strategy
+    # is silently dominating the suite. The tuple is the same one the
+    # sort used: sheets / fit_count / largest_reusable_area_mm^2.
+    if len(ranked) > 1:
+        click.echo("  strategy ranking (sheets / fit / largest_reusable):")
+        for i, (strat, sol) in enumerate(ranked):
+            sheets_n, neg_fit, neg_area = lex_rank_key(sol, project, project.options)
+            marker = "*" if i == 0 else " "
+            click.echo(f"   {marker} {strat.name}: {sheets_n} / {-neg_fit} / {-neg_area:.0f} mm^2")
 
     if verbose:
         for sheet in solution.sheets:

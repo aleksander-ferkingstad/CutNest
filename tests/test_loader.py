@@ -36,7 +36,9 @@ def test_loads_full_sample_fixture() -> None:
     assert set(project.stock) == {"plywood-18mm", "hardboard-6mm"}
     assert set(project.assembly) == {"60cm-cabinet", "80cm-cabinet"}
     assert project.stock["plywood-18mm"].quantity == 10
-    assert project.options.optimizer == "waste"
+    # The fixture no longer pins `optimizer`, so the runner will
+    # auto-rank all strategies for the chosen cut_method.
+    assert project.options.optimizer is None
     assert project.options.kerf == pytest.approx(2.2)
     assert [t.assembly for t in project.targets] == ["60cm-cabinet", "80cm-cabinet"]
 
@@ -158,3 +160,18 @@ def test_options_max_reusable_side_equal_to_min_is_ok() -> None:
     # degenerate but valid filter.
     opts = Options(min_reusable_side=100.0, max_reusable_side=100.0)
     assert opts.min_reusable_side == opts.max_reusable_side == 100.0
+
+
+def test_options_optimizer_default_is_none_for_auto_rank() -> None:
+    # The runner reads `optimizer is None` as "auto-rank every
+    # implemented strategy" -- so the default must stay None.
+    assert Options().optimizer is None
+
+
+def test_options_legacy_optimizer_value_emits_deprecation_warning() -> None:
+    # The old key still parses for one release and pins the run to that
+    # strategy, but the validator emits a DeprecationWarning pointing
+    # users at the new --force-strategy flag + auto-ranking default.
+    with pytest.warns(DeprecationWarning, match="optimizer"):
+        opts = Options.model_validate({"optimizer": "cuts"})
+    assert opts.optimizer == "cuts"

@@ -34,7 +34,7 @@ def test_cli_test_fit_flag(tmp_path: Path) -> None:
     assert "parts placed:   17" in result.output
 
 
-def test_cli_unknown_optimizer_rejected_by_click(tmp_path: Path) -> None:
+def test_cli_unknown_force_strategy_rejected_by_click(tmp_path: Path) -> None:
     runner = CliRunner()
     result = runner.invoke(
         main,
@@ -42,7 +42,7 @@ def test_cli_unknown_optimizer_rejected_by_click(tmp_path: Path) -> None:
             str(REPO_ROOT / "cutlist.toml"),
             "-o",
             str(tmp_path / "x.pdf"),
-            "--optimizer",
+            "--force-strategy",
             "per-assembly",
         ],
     )
@@ -50,7 +50,110 @@ def test_cli_unknown_optimizer_rejected_by_click(tmp_path: Path) -> None:
     # click rejects values that aren't in the Choice list at parse time
     # with usage-error exit code 2.
     assert result.exit_code == 2
-    assert "Invalid value for '--optimizer'" in result.output
+    assert "Invalid value for '--force-strategy'" in result.output
+
+
+def test_cli_default_runs_all_strategies_and_prints_ranking(tmp_path: Path) -> None:
+    # The example TOML no longer pins `optimizer`, so the runner must
+    # run every strategy implemented for the cut_method and emit a
+    # ranking block.
+    runner = CliRunner()
+    result = runner.invoke(main, [str(REPO_ROOT / "cutlist.toml"), "-o", str(tmp_path / "x.pdf")])
+
+    assert result.exit_code == 0, result.output
+    assert "strategy ranking (sheets / fit / largest_reusable):" in result.output
+    # Both shipped guillotine strategies appear, with the winning row
+    # marked '*'.
+    assert "cuts:" in result.output
+    assert "waste:" in result.output
+    assert "*" in result.output
+
+
+def test_cli_force_strategy_pins_choice_and_skips_ranking(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [
+            str(REPO_ROOT / "cutlist.toml"),
+            "-o",
+            str(tmp_path / "x.pdf"),
+            "--force-strategy",
+            "waste",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "strategy:       waste" in result.output
+    # Pinning short-circuits the orchestrator -- only one solve runs.
+    assert "strategy ranking" not in result.output
+
+
+def test_cli_legacy_optimizer_key_pins_strategy(tmp_path: Path) -> None:
+    # A project that sets the deprecated `optimizer` key still works
+    # (alias is honoured) and pins the run to that strategy, so the
+    # ranking block is suppressed even without --force-strategy.
+    src = (REPO_ROOT / "cutlist.toml").read_text()
+    src = src.replace('# optimizer    = "cuts"', 'optimizer    = "waste"')
+    proj = tmp_path / "legacy.toml"
+    proj.write_text(src)
+
+    runner = CliRunner()
+    result = runner.invoke(main, [str(proj), "-o", str(tmp_path / "x.pdf")])
+
+    assert result.exit_code == 0, result.output
+    assert "strategy:       waste" in result.output
+    assert "strategy ranking" not in result.output
+
+
+def test_cli_debug_pdfs_writes_one_pdf_per_losing_strategy(tmp_path: Path) -> None:
+    # With --debug-pdfs and no pin, the runner renders the winner at
+    # the requested path AND every losing candidate at
+    # <stem>.<strategy>.pdf next to it. The example TOML is guillotine
+    # so two strategies (`cuts`, `waste`) run -> one winner + one
+    # loser file.
+    out = tmp_path / "plan.pdf"
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [str(REPO_ROOT / "cutlist.toml"), "-o", str(out), "--debug-pdfs"],
+    )
+
+    assert result.exit_code == 0, result.output
+    pdfs = sorted(tmp_path.glob("plan*.pdf"))
+    # Two strategies -> two PDFs on disk.
+    assert len(pdfs) == 2, [p.name for p in pdfs]
+    # Both files are real PDFs.
+    for p in pdfs:
+        assert p.read_bytes().startswith(b"%PDF"), p
+    # Exactly one of (plan.cuts.pdf, plan.waste.pdf) exists -- whichever
+    # strategy lost the lex-rank.
+    loser_files = [p for p in pdfs if p.name != "plan.pdf"]
+    assert len(loser_files) == 1
+    assert loser_files[0].name in {"plan.cuts.pdf", "plan.waste.pdf"}
+    # CLI announces the extra write.
+    assert f"wrote {loser_files[0]}" in result.output
+
+
+def test_cli_debug_pdfs_no_op_when_strategy_pinned(tmp_path: Path) -> None:
+    # --debug-pdfs only emits losers; pinning collapses the candidate
+    # set to one, so no extra files are written.
+    out = tmp_path / "plan.pdf"
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [
+            str(REPO_ROOT / "cutlist.toml"),
+            "-o",
+            str(out),
+            "--debug-pdfs",
+            "--force-strategy",
+            "cuts",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    pdfs = sorted(tmp_path.glob("plan*.pdf"))
+    assert [p.name for p in pdfs] == ["plan.pdf"]
 
 
 def test_cli_invalid_project_exits_2(tmp_path: Path) -> None:
