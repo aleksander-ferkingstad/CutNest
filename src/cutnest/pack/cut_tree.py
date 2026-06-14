@@ -134,7 +134,9 @@ def iter_leaves(node: CutNode) -> Iterator[CutNode]:
         yield node
 
 
-def largest_offcut(tree: CutNode, *, min_side: float = 0.0) -> Region | None:
+def largest_offcut(
+    tree: CutNode, *, min_side: float = 0.0, max_side: float | None = None
+) -> Region | None:
     """Return the largest empty region in the cut tree, or None if perfectly packed.
 
     This is the biggest single piece of waste the cutter can save without
@@ -150,6 +152,10 @@ def largest_offcut(tree: CutNode, *, min_side: float = 0.0) -> Region | None:
     short-side test (rather than area) matches the real constraint: any
     woodworking part has a minimum width.
 
+    ``max_side`` (mm, optional) caps the same shorter edge from above:
+    pieces big enough to be re-stocked as sheet material rather than
+    tracked as scrap. Default ``None`` = no upper bound.
+
     Note that small kerf-thin slivers between adjacent parts also show up
     as empty leaves; with ``min_side > 0`` they're filtered out, otherwise
     they're simply never the largest so they don't affect the result.
@@ -158,7 +164,10 @@ def largest_offcut(tree: CutNode, *, min_side: float = 0.0) -> Region | None:
     for leaf in iter_leaves(tree):
         if not isinstance(leaf, EmptyLeaf):
             continue
-        if min_side > 0 and min(leaf.region.length, leaf.region.width) < min_side:
+        short = min(leaf.region.length, leaf.region.width)
+        if min_side > 0 and short < min_side:
+            continue
+        if max_side is not None and short > max_side:
             continue
         if largest is None or leaf.region.area > largest.area:
             largest = leaf.region
@@ -166,7 +175,10 @@ def largest_offcut(tree: CutNode, *, min_side: float = 0.0) -> Region | None:
 
 
 def largest_offcut_per_sheet(
-    sheets: Iterable[Sheet], *, min_side: float = 0.0
+    sheets: Iterable[Sheet],
+    *,
+    min_side: float = 0.0,
+    max_side: float | None = None,
 ) -> list[tuple[Sheet, Region | None]]:
     """Apply :func:`largest_offcut` to every sheet, preserving input order.
 
@@ -174,7 +186,68 @@ def largest_offcut_per_sheet(
     pairs so callers can format per-sheet output without having to thread
     the sheet handle through themselves.
     """
-    return [(sheet, largest_offcut(build_cut_tree(sheet), min_side=min_side)) for sheet in sheets]
+    return [
+        (sheet, largest_offcut(build_cut_tree(sheet), min_side=min_side, max_side=max_side))
+        for sheet in sheets
+    ]
+
+
+def recoverable_offcuts(
+    tree: CutNode, *, min_side: float = 0.0, max_side: float | None = None
+) -> list[Region]:
+    """Every empty leaf in ``tree`` whose short side is within the bounds.
+
+    Complementary to :func:`largest_offcut`: that one returns the single
+    biggest reusable rectangle, this one returns *all* of them. Both
+    use the same ``min_side`` / ``max_side`` filters so the largest leaf
+    is always contained in this list whenever it exists.
+
+    Use cases:
+
+    - Total recoverable scrap area (sum of ``r.area`` across the list)
+      as a complement to overall yield -- two layouts with identical
+      yield can have very different reusable-scrap totals once kerf
+      slivers are filtered out.
+    - Recoverable scrap count: fewer, bigger pieces beat many small
+      pieces at the offcut rack even when total area is equal.
+
+    Returned in tree-traversal order, which has no shop-floor meaning;
+    callers that care about ordering should sort by ``area`` or
+    position themselves.
+    """
+    out: list[Region] = []
+    for leaf in iter_leaves(tree):
+        if not isinstance(leaf, EmptyLeaf):
+            continue
+        short = min(leaf.region.length, leaf.region.width)
+        if min_side > 0 and short < min_side:
+            continue
+        if max_side is not None and short > max_side:
+            continue
+        out.append(leaf.region)
+    return out
+
+
+def recoverable_offcuts_per_sheet(
+    sheets: Iterable[Sheet],
+    *,
+    min_side: float = 0.0,
+    max_side: float | None = None,
+) -> list[tuple[Sheet, list[Region]]]:
+    """Apply :func:`recoverable_offcuts` to every sheet, preserving input order.
+
+    Builds the cut tree once per sheet. Returns ``(sheet, regions)``
+    pairs; the inner list is empty for sheets with no offcuts above
+    the threshold (perfectly packed sheets, or sheets whose leftovers
+    are all kerf slivers).
+    """
+    return [
+        (
+            sheet,
+            recoverable_offcuts(build_cut_tree(sheet), min_side=min_side, max_side=max_side),
+        )
+        for sheet in sheets
+    ]
 
 
 def count_cuts(tree: CutNode, *, kerf: float = 0.0) -> int:

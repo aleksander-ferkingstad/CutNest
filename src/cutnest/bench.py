@@ -134,15 +134,18 @@ def _run_strategy(
 
     # Track the biggest reachable offcut across the run. Picks the
     # largest single empty leaf in any sheet's cut tree, dropping
-    # perfectly-packed sheets (no empty leaves) along the way.
-    # `min_offcut_to_track` from the project's Options filters out
-    # slivers that aren't shop-reusable.
-    min_side = project.options.min_offcut_to_track
+    # perfectly-packed sheets (no empty leaves) along the way. The
+    # `min_reusable_side` / `max_reusable_side` bounds from the project's
+    # Options filter out slivers and oversize pieces.
+    min_side = project.options.min_reusable_side
+    max_side = project.options.max_reusable_side
     largest_l: float | None = None
     largest_w: float | None = None
     largest_ratio: float | None = None
     largest_area = 0.0
-    for _, region in largest_offcut_per_sheet(solution.sheets, min_side=min_side):
+    for _, region in largest_offcut_per_sheet(
+        solution.sheets, min_side=min_side, max_side=max_side
+    ):
         if region is None:
             continue
         if region.area > largest_area:

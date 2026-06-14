@@ -13,7 +13,11 @@ from cutnest.expand import expand
 from cutnest.export.csv import write_csv
 from cutnest.export.dxf import write_dxf
 from cutnest.loader import ProjectError, load_project
-from cutnest.pack.cut_tree import count_cuts_per_sheet, largest_offcut_per_sheet
+from cutnest.pack.cut_tree import (
+    count_cuts_per_sheet,
+    largest_offcut_per_sheet,
+    recoverable_offcuts_per_sheet,
+)
 from cutnest.pack.registry import get_strategy, implemented_strategies
 from cutnest.render.pdf import render_pdf
 
@@ -137,11 +141,12 @@ def main(
 
     # Largest recoverable offcut across the whole solution. Complements
     # the yield % with a usable-piece signal: same yield + bigger offcut
-    # = more material the cutter can save. Filtered by
-    # `min_offcut_to_track` so kerf slivers and unusably-thin strips
-    # don't count.
-    min_side = project.options.min_offcut_to_track
-    per_sheet = largest_offcut_per_sheet(solution.sheets, min_side=min_side)
+    # = more material the cutter can save. Filtered by the
+    # `min_reusable_side` / `max_reusable_side` bounds so kerf slivers
+    # and pieces too big to count as scrap don't appear here.
+    min_side = project.options.min_reusable_side
+    max_side = project.options.max_reusable_side
+    per_sheet = largest_offcut_per_sheet(solution.sheets, min_side=min_side, max_side=max_side)
     best = max(
         ((sheet, region) for sheet, region in per_sheet if region is not None),
         key=lambda pair: pair[1].area,
@@ -153,6 +158,28 @@ def main(
             f"  largest offcut: {region.length:.0f} x {region.width:.0f} mm "
             f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, "
             f"{sheet.stock_id})"
+        )
+
+    # Reusable scrap roll-up across the whole solution. Two layouts with
+    # the same overall yield can differ wildly in *recoverable* scrap:
+    # one big square-ish piece per sheet beats many small fragments at
+    # the offcut rack. Only printed when `min_reusable_side` is set,
+    # because at the 0 default every kerf sliver counts as "recoverable"
+    # and the number is meaningless.
+    if min_side > 0:
+        reusable = [
+            r
+            for _, regions in recoverable_offcuts_per_sheet(
+                solution.sheets, min_side=min_side, max_side=max_side
+            )
+            for r in regions
+        ]
+        total_area_m2 = sum(r.area for r in reusable) / 1e6
+        bounds = f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
+        click.echo(
+            f"  reusable scrap: {len(reusable)} piece(s), "
+            f"{total_area_m2:.2f} m^2 total "
+            f"(short side {bounds} mm)"
         )
 
     if verbose:

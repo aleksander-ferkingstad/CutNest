@@ -19,6 +19,8 @@ from cutnest.pack.cut_tree import (
     count_cuts,
     iter_leaves,
     largest_offcut,
+    recoverable_offcuts,
+    recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.waste import WasteStrategy
@@ -502,3 +504,123 @@ def test_largest_offcut_min_side_default_keeps_old_behaviour() -> None:
         width=600.0,
     )
     assert largest_offcut(build_cut_tree(sheet)) == Region(603.0, 0.0, 397.0, 600.0)
+
+
+# ---------------------------------------------------------------------------
+# recoverable_offcuts / recoverable_offcuts_per_sheet
+# ---------------------------------------------------------------------------
+
+
+def test_recoverable_offcuts_returns_every_empty_leaf_at_zero_threshold() -> None:
+    # Two parts with a 3 mm kerf gap leave a 3x600 sliver and a
+    # 397x600 right strip. At min_side=0 both come back.
+    sheet = _make_sheet(
+        [
+            _placement(0, 0.0, 0.0, 300.0, 600.0),
+            _placement(1, 303.0, 0.0, 300.0, 600.0),
+        ],
+        length=1000.0,
+        width=600.0,
+    )
+    regions = recoverable_offcuts(build_cut_tree(sheet))
+    assert len(regions) == 2
+    areas = sorted(r.area for r in regions)
+    assert areas == [3.0 * 600.0, 397.0 * 600.0]
+
+
+def test_recoverable_offcuts_threshold_drops_slivers_but_keeps_real_pieces() -> None:
+    # Same sheet: a min_side high enough to filter the 3 mm sliver but
+    # below the right-strip's short side keeps exactly one piece.
+    sheet = _make_sheet(
+        [
+            _placement(0, 0.0, 0.0, 300.0, 600.0),
+            _placement(1, 303.0, 0.0, 300.0, 600.0),
+        ],
+        length=1000.0,
+        width=600.0,
+    )
+    regions = recoverable_offcuts(build_cut_tree(sheet), min_side=50.0)
+    assert len(regions) == 1
+    assert regions[0] == Region(603.0, 0.0, 397.0, 600.0)
+
+    # Above the right-strip's short side: nothing recoverable.
+    assert recoverable_offcuts(build_cut_tree(sheet), min_side=500.0) == []
+
+
+def test_recoverable_offcuts_is_empty_for_perfectly_packed_sheet() -> None:
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 1000.0, 600.0)])
+    assert recoverable_offcuts(build_cut_tree(sheet)) == []
+
+
+def test_recoverable_offcuts_per_sheet_preserves_order_and_sheet_handles() -> None:
+    # Two sheets with different layouts; the helper must return one
+    # (sheet, regions) pair per input sheet in the same order, so
+    # callers can format per-sheet reports without zipping by index.
+    sheet_a = _make_sheet([_placement(0, 0.0, 0.0, 300.0, 600.0)])
+    sheet_b = _make_sheet([_placement(0, 0.0, 0.0, 1000.0, 600.0)])  # full
+
+    out = recoverable_offcuts_per_sheet([sheet_a, sheet_b], min_side=50.0)
+    assert [s for s, _ in out] == [sheet_a, sheet_b]
+    # sheet_a has one big right strip; sheet_b is full.
+    assert len(out[0][1]) == 1
+    assert out[1][1] == []
+
+
+def test_largest_offcut_max_side_drops_oversize_pieces() -> None:
+    # 1000x600 sheet, two 300x600 parts with a 3 mm kerf gap. Leftovers:
+    # a 3x600 sliver (short=3) and a 397x600 right strip (short=397).
+    # max_side=200 caps out the right strip as "too big to count as
+    # scrap", leaving the sliver as the only qualifying piece -- so it
+    # becomes the trivial "largest" by virtue of being the only one.
+    sheet = _make_sheet(
+        [
+            _placement(0, 0.0, 0.0, 300.0, 600.0),
+            _placement(1, 303.0, 0.0, 300.0, 600.0),
+        ],
+        length=1000.0,
+        width=600.0,
+    )
+    out = largest_offcut(build_cut_tree(sheet), max_side=200.0)
+    assert out is not None
+    assert min(out.length, out.width) == 3.0
+
+    # max_side below the smallest short side: nothing qualifies at all.
+    assert largest_offcut(build_cut_tree(sheet), max_side=1.0) is None
+
+
+def test_recoverable_offcuts_range_filter_keeps_only_middle_band() -> None:
+    # Same sheet; with min_side=50 the 3 mm sliver is filtered out and
+    # with max_side=500 the 397-wide right strip survives. The range
+    # [50, 500] therefore keeps exactly the right strip -- demonstrating
+    # that both bounds are honoured simultaneously.
+    sheet = _make_sheet(
+        [
+            _placement(0, 0.0, 0.0, 300.0, 600.0),
+            _placement(1, 303.0, 0.0, 300.0, 600.0),
+        ],
+        length=1000.0,
+        width=600.0,
+    )
+    regions = recoverable_offcuts(build_cut_tree(sheet), min_side=50.0, max_side=500.0)
+    assert len(regions) == 1
+    assert min(regions[0].length, regions[0].width) == 397.0
+
+    # max_side below the right-strip's short side drops everything
+    # above the sliver-filtering min_side.
+    assert recoverable_offcuts(build_cut_tree(sheet), min_side=50.0, max_side=200.0) == []
+
+
+def test_recoverable_offcuts_per_sheet_threads_max_side() -> None:
+    # Sanity: the per-sheet wrapper must forward max_side, not silently
+    # drop it. Use the same sheet; max_side=200 should leave the right
+    # strip out of the per-sheet result.
+    sheet = _make_sheet(
+        [
+            _placement(0, 0.0, 0.0, 300.0, 600.0),
+            _placement(1, 303.0, 0.0, 300.0, 600.0),
+        ],
+        length=1000.0,
+        width=600.0,
+    )
+    out = recoverable_offcuts_per_sheet([sheet], min_side=50.0, max_side=200.0)
+    assert out[0][1] == []

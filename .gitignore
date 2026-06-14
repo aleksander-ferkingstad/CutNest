@@ -227,3 +227,6 @@ benchmarks/output/
 
 # Personal scratch roadmap (kept local, not part of the project record).
 TODO.md
+
+
+.DS_Store
