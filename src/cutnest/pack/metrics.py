@@ -1,12 +1,13 @@
 """Solution-level metrics used by the strategy picker.
 
 The CLI runs every strategy implemented for the project's ``cut_method``
-and ranks the resulting solutions. Sheet count is always the primary
-key; ties are broken either by *ease* of cutting (the default) or by
-*reuse* of the leftover scrap, selected with ``--tiebreak``:
+and ranks the resulting solutions. Sheet count (or cost) is always the
+primary key; ties are broken by the secondary *objective* -- *ease* of
+cutting (the default) or material *yield* -- selected with
+``--objective`` / ``options.objective`` via :func:`rank_key_for`:
 
 * :func:`ease_rank_key` -- ``(sheets, operations, cuts, cut_length, ...)``
-* :func:`reuse_rank_key` -- ``(sheets, -part_fit_count, -largest_reusable)``
+* :func:`yield_rank_key` -- ``(sheets, -part_fit_count, -largest_reusable)``
 
 Each metric here scores a single solution against the project so the
 orchestrator can sort cheaply. Keeping them in one module makes the
@@ -23,9 +24,10 @@ but the guard keeps an experimental strategy from taking down the CLI.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from cutnest.model import Grain, Options, Project
+from cutnest.model import Grain, Objective, Options, Project
 from cutnest.pack.base import Solution
 from cutnest.pack.cut_tree import (
     NonGuillotinableError,
@@ -35,6 +37,11 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
     total_cut_length_per_sheet,
 )
+
+# A rank key turns a solution into a sortable tuple (smaller is better).
+# All keys keep sheets/cost primary; they differ only in the secondary
+# (objective-specific) tiebreak terms, so the tuple lengths can vary.
+RankKey = Callable[[Solution, Project, Options], tuple[float, ...]]
 
 
 @dataclass(frozen=True)
@@ -164,20 +171,23 @@ def largest_reusable_offcut_area(solution: Solution, options: Options) -> float:
     return best
 
 
-def reuse_rank_key(
+def yield_rank_key(
     solution: Solution, project: Project, options: Options
 ) -> tuple[int, float, float]:
-    """Reuse-tiebreak rank key for ``sorted()``: smaller is better.
+    """Yield-objective rank key for ``sorted()``: smaller is better.
 
     Tuple is ``(sheets_used, -part_fit_count, -largest_reusable_area)``
     -- negating the latter two so a single ascending sort puts the
-    best candidate first. Sheet count stays primary; ties prefer the
-    layout whose leftovers cover more of the project's part variety,
-    then the one with the biggest single reusable offcut. Equal tuples
-    preserve the caller's insertion order under Python's stable sort.
+    best candidate first. Sheet count stays primary (at equal sheets the
+    placed area is identical, so material "yield" can only differ in the
+    *shape* of the leftover); ties therefore prefer the layout whose
+    leftovers cover more of the project's part variety, then the one with
+    the biggest single reusable offcut. Equal tuples preserve the
+    caller's insertion order under Python's stable sort.
 
-    Pair with ``--tiebreak reuse``. Crash-safe: a non-reconstructable
-    layout sorts last among same-sheet candidates (see module docstring).
+    Selected by ``objective="yield"`` / ``--objective yield``. Crash-safe:
+    a non-reconstructable layout sorts last among same-sheet candidates
+    (see module docstring).
     """
     sheets = solution.sheets_used
     try:
@@ -255,8 +265,8 @@ def ease_rank_key(
 
     Use case: when several strategies pack onto the same number of
     sheets, the operator usually prefers the layout that's faster and
-    less error-prone at the saw. This is the default; pass
-    ``--tiebreak reuse`` for the scrap-reuse key instead. Crash-safe:
+    less error-prone at the saw. This is the default objective; pass
+    ``--objective yield`` for the reusable-scrap key instead. Crash-safe:
     a non-reconstructable layout sorts last among same-sheet candidates.
     """
     sheets = solution.sheets_used
@@ -269,3 +279,19 @@ def ease_rank_key(
     except NonGuillotinableError:
         return (sheets, math.inf, math.inf, math.inf, math.inf, math.inf)
     return (sheets, ops, cuts, length, -fit, -area)
+
+
+# Maps the secondary optimization objective to its rank key. Sheet count
+# (or cost) is always the primary key inside each; the objective only
+# decides how sheet-count ties are broken. This is the single place the
+# orchestrator consults to turn ``options.objective`` into a sort key --
+# add a new objective here and in :data:`cutnest.model.Objective`.
+_RANK_KEYS: dict[Objective, RankKey] = {
+    "ease": ease_rank_key,
+    "yield": yield_rank_key,
+}
+
+
+def rank_key_for(objective: Objective) -> RankKey:
+    """Return the rank key function for the given secondary objective."""
+    return _RANK_KEYS[objective]

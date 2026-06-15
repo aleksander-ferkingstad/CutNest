@@ -72,9 +72,9 @@ def test_cli_default_runs_all_strategies_and_prints_ranking(tmp_path: Path) -> N
     assert "*" in result.output
 
 
-def test_cli_default_tiebreak_is_ease(tmp_path: Path) -> None:
-    # Ease is the default tiebreak: sheet count stays primary, then
-    # (operations, cuts, cut_length), so the header leads with ease.
+def test_cli_default_objective_is_ease(tmp_path: Path) -> None:
+    # Ease is the default secondary objective: sheet count stays primary,
+    # then (operations, cuts, cut_length), so the header leads with ease.
     runner = CliRunner()
     result = runner.invoke(
         main,
@@ -88,18 +88,18 @@ def test_cli_default_tiebreak_is_ease(tmp_path: Path) -> None:
     assert "*" in result.output
 
 
-def test_cli_tiebreak_reuse_swaps_ranking_header(tmp_path: Path) -> None:
-    # `--tiebreak reuse` keeps sheet count primary but swaps in
-    # (fit, largest_reusable) as the next tiebreakers, so the header
-    # reorders to reflect the active key.
+def test_cli_objective_yield_swaps_ranking_header(tmp_path: Path) -> None:
+    # `--objective yield` keeps sheet count primary but swaps in
+    # (fit, largest_reusable) as the next keys, so the header reorders
+    # to reflect the active objective.
     runner = CliRunner()
     result = runner.invoke(
         main,
-        [str(SAMPLE_CUTLIST), "-o", str(tmp_path / "x.pdf"), "--tiebreak", "reuse"],
+        [str(SAMPLE_CUTLIST), "-o", str(tmp_path / "x.pdf"), "--objective", "yield"],
     )
 
     assert result.exit_code == 0, result.output
-    assert "strategy ranking by reuse (sheets / fit / largest_reusable /" in result.output
+    assert "strategy ranking by yield (sheets / fit / largest_reusable /" in result.output
     assert "cuts:" in result.output
     assert "*" in result.output
 

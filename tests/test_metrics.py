@@ -4,7 +4,7 @@ These cover the three things the ranking keys care about:
 
 1. ``part_fit_count`` -- including rotation + grain interactions.
 2. ``largest_reusable_offcut_area`` -- biggest single recoverable piece.
-3. ``reuse_rank_key`` / ``ease_rank_key`` -- the tuple forms the
+3. ``yield_rank_key`` / ``ease_rank_key`` -- the tuple forms the
    orchestrator's sort uses.
 """
 
@@ -19,10 +19,10 @@ from cutnest.pack.metrics import (
     ease_rank_key,
     largest_reusable_offcut_area,
     part_fit_count,
-    reuse_rank_key,
     total_cut_length_mm,
     total_cuts_count,
     total_operations_count,
+    yield_rank_key,
 )
 
 
@@ -273,7 +273,7 @@ def test_rank_keys_sort_non_guillotinable_layout_last_without_raising() -> None:
     clean = _solution(_sheet([_placement(0.0, 0.0, 300.0, 600.0)]))
     broken = _solution(_pinwheel_sheet())  # same 1-sheet count as `clean`
 
-    for key in (ease_rank_key, reuse_rank_key):
+    for key in (ease_rank_key, yield_rank_key):
         # No exception, and the broken candidate sorts AFTER the clean
         # one despite tying on sheet count.
         k_clean = key(clean, project, project.options)
@@ -287,11 +287,11 @@ def test_rank_keys_sort_non_guillotinable_layout_last_without_raising() -> None:
 
 
 # ---------------------------------------------------------------------------
-# reuse_rank_key
+# yield_rank_key
 # ---------------------------------------------------------------------------
 
 
-def test_reuse_rank_key_orders_by_sheets_then_fit_then_area() -> None:
+def test_yield_rank_key_orders_by_sheets_then_fit_then_area() -> None:
     # Build three candidates whose tuples are known by construction.
     # The sort must put fewer sheets first; on tie, higher fit count;
     # on tie, bigger reusable area.
@@ -310,7 +310,7 @@ def test_reuse_rank_key_orders_by_sheets_then_fit_then_area() -> None:
     )
     ranked = sorted(
         [("a", a), ("b", b), ("c", c)],
-        key=lambda pair: reuse_rank_key(pair[1], project, project.options),
+        key=lambda pair: yield_rank_key(pair[1], project, project.options),
     )
     assert [name for name, _ in ranked] == ["a", "b", "c"]
 

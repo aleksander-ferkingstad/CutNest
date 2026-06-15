@@ -30,7 +30,7 @@ from rectpack import (  # type: ignore[import-untyped]
     GuillotineBssfLas,
 )
 
-from cutnest.model import CutMethod
+from cutnest.model import CutMethod, Objective
 from cutnest.pack.base import Strategy
 from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.waste import INPUT_ORDERS, RectpackStrategy, WasteStrategy
@@ -71,20 +71,27 @@ except ImportError:  # pragma: no cover - exercised by the optional-extra path
 else:
     _IMPLEMENTED["orsat"] = OrsatStrategy
 
-# Which strategies produce a valid layout for each cut method. Order
-# is preserved when the orchestrator iterates candidates (insertion
-# order survives the stable lex-rank sort on ties), so list the
-# preferred-first option first for each method. ``orsat`` is
-# deliberately NOT in this list -- it's opt-in via ``--orsat-budget``
-# (or ``--force-strategy orsat``) because it can take seconds-to-
-# minutes per stock, vs microseconds for the heuristics.
+# The optimizer is organized around two axes (see
+# docs/optimizer-architecture.md): the CUT CONSTRAINT (cut_method:
+# guillotine = track/table saw, free = CNC/water/laser) decides which
+# solvers may run; the secondary OBJECTIVE (ease | yield) decides only
+# how sheet-count ties are broken (the rank key, in metrics.py), not the
+# pool. So the candidate pool is keyed by constraint here; the objective
+# is threaded through for forward-compatibility (when a yield-only engine
+# or a free nester arrives it can filter on it).
+#
+# Order is preserved when the orchestrator iterates candidates (insertion
+# order survives the stable rank sort on ties), so list the preferred
+# option first. ``orsat`` is deliberately NOT in this list -- it's opt-in
+# via ``--orsat-budget`` (or ``--force-strategy orsat``) because it can
+# take seconds-to-minutes per stock vs microseconds for the heuristics.
 _GUILLOTINE_NAMES: tuple[str, ...] = tuple(
     name for name in _IMPLEMENTED if name == "cuts" or name == "waste" or name.startswith("rect-")
 )
 
 _BY_CUT_METHOD: dict[CutMethod, tuple[str, ...]] = {
     "guillotine": _GUILLOTINE_NAMES,
-    "free": (),
+    "free": (),  # Phase 3: a free/nesting solver lands here (CNC/water/laser).
 }
 
 
@@ -104,15 +111,25 @@ def implemented_strategies() -> tuple[str, ...]:
     return tuple(sorted(_IMPLEMENTED))
 
 
-def strategies_for(cut_method: CutMethod) -> tuple[Strategy, ...]:
-    """All strategies implemented for the given cut method.
+def pool_for(cut_method: CutMethod, objective: Objective = "ease") -> tuple[Strategy, ...]:
+    """Candidate solvers for one cell of the (constraint x objective) matrix.
 
-    Returns fresh instances. Empty tuple when no strategy is implemented
-    for ``cut_method`` (today: ``"free"``); the caller is expected to
-    surface that as a user-facing error rather than silently picking
-    something else.
+    The pool is selected by ``cut_method`` (the cut constraint); the
+    ``objective`` is accepted for forward-compatibility and currently
+    does not filter the pool, because every guillotine solver produces a
+    valid layout for both objectives and the objective only selects the
+    rank key (see :func:`cutnest.pack.metrics.rank_key_for`). Returns
+    fresh instances; an empty tuple when no solver serves the cell yet
+    (today: ``cut_method="free"``), which the caller surfaces as a
+    user-facing error rather than silently substituting.
     """
+    del objective  # reserved for cell-level filtering (Phase 2/3)
     return tuple(get_strategy(n) for n in _BY_CUT_METHOD.get(cut_method, ()))
+
+
+def strategies_for(cut_method: CutMethod) -> tuple[Strategy, ...]:
+    """Back-compat alias for :func:`pool_for` keyed on cut method only."""
+    return pool_for(cut_method)
 
 
 def benchmark_strategies() -> tuple[str, ...]:

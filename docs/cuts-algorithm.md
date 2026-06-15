@@ -297,9 +297,9 @@ solve(plan: Plan, options: Options) -> Solution
 
 The CLI runs every strategy in the guillotine pool (`cuts`, `waste`,
 and a few curated `rect-*` variants, plus opt-in `orsat`) and ranks
-the resulting `Solution`s by sheet count first, breaking ties by
-cutting ease (`ease_rank_key`, the default) or scrap reuse
-(`reuse_rank_key`, `--tiebreak reuse`). See
+the resulting `Solution`s by sheet count first, breaking ties by the
+secondary objective: cutting ease (`ease_rank_key`, the default) or
+material yield (`yield_rank_key`, `--objective yield`). See
 [src/cutnest/pack/metrics.py](../src/cutnest/pack/metrics.py) for the
 ranking keys and [src/cutnest/cli.py](../src/cutnest/cli.py) for the
 orchestrator. The beam search described here lives entirely inside the

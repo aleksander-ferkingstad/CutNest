@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
+from typing import cast
 
 import click
 from tqdm import tqdm
@@ -14,6 +15,7 @@ from cutnest.expand import expand
 from cutnest.export.csv import write_csv
 from cutnest.export.dxf import write_dxf
 from cutnest.loader import ProjectError, load_project
+from cutnest.model import Objective
 from cutnest.pack.base import Solution, Strategy
 from cutnest.pack.cut_tree import (
     count_cuts_per_sheet,
@@ -21,17 +23,16 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.metrics import (
-    ease_rank_key,
     largest_reusable_offcut_area,
     part_fit_count,
-    reuse_rank_key,
+    rank_key_for,
     total_cut_length_mm,
     total_cuts_count,
     total_operations_count,
 )
 from cutnest.pack.registry import (
     get_strategy,
-    strategies_for,
+    pool_for,
 )
 from cutnest.render.pdf import render_pdf
 
@@ -107,17 +108,18 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "orsat"})
     ),
 )
 @click.option(
-    "--tiebreak",
-    "tiebreak",
-    type=click.Choice(["ease", "reuse"]),
-    default="ease",
+    "--objective",
+    "objective_cli",
+    type=click.Choice(["ease", "yield"]),
+    default=None,
     help=(
-        "How to break ties when strategies tie on sheets used. "
-        "'ease' (default) = (sheets / operations / cuts / cut_length) -- "
+        "Secondary optimization objective, applied after the primary key "
+        "(sheets used). 'ease' = (sheets / operations / cuts / cut_length) -- "
         "prefer layouts that are quicker and less error-prone at the saw. "
-        "'reuse' = (sheets / fit / largest_reusable) -- prefer layouts that "
-        "leave the most reusable scrap. Sheet count is always the primary "
-        "key; this flag never trades material for the tiebreak."
+        "'yield' = (sheets / fit / largest_reusable) -- prefer layouts that "
+        "leave the most reusable material. Sheet count is always primary; "
+        "this never trades a sheet for the secondary objective. Overrides "
+        "[options].objective; default 'ease'."
     ),
 )
 @click.option(
@@ -148,7 +150,7 @@ def main(
     dxf_path: Path | None,
     force_strategy: str | None,
     orsat_budget_cli: float | None,
-    tiebreak: str,
+    objective_cli: str | None,
     debug_pdfs: bool,
     verbose: bool,
 ) -> None:
@@ -166,13 +168,17 @@ def main(
 
     plan = expand(project, test_fit=test_fit)
 
-    # Effective orsat budget: CLI flag wins over [options].orsat_budget.
-    # Then inject back into options so OrsatStrategy.solve() sees the
-    # right value.
+    # Resolve the run options: CLI flags win over [options], then inject
+    # back so the strategies and rank key see the effective values.
     effective_budget = (
         orsat_budget_cli if orsat_budget_cli is not None else project.options.orsat_budget
     )
-    options = project.options.model_copy(update={"orsat_budget": effective_budget})
+    effective_objective: Objective = (
+        cast("Objective", objective_cli) if objective_cli is not None else project.options.objective
+    )
+    options = project.options.model_copy(
+        update={"orsat_budget": effective_budget, "objective": effective_objective}
+    )
 
     # Decide which strategies to run. A ``--force-strategy`` flag skips
     # the ranking and pins a single named strategy (benchmarking only);
@@ -186,7 +192,7 @@ def main(
             click.echo(f"error: {e}", err=True)
             sys.exit(2)
     else:
-        candidates = list(strategies_for(options.cut_method))
+        candidates = list(pool_for(options.cut_method, effective_objective))
         if not candidates:
             click.echo(
                 f"error: no strategies implemented for cut_method {options.cut_method!r}",
@@ -204,13 +210,12 @@ def main(
                 )
                 sys.exit(2)
 
-    # Run every candidate, then rank by the active key. Sheet count is
-    # always primary, so this never trades material for the tiebreak.
-    # The default ``ease`` key prefers faster, less error-prone layouts
-    # at the saw; ``--tiebreak reuse`` swaps in the scrap-reuse signals
-    # instead. Python's stable sort preserves the registry's
-    # preferred-first order on exact ties.
-    key_fn = reuse_rank_key if tiebreak == "reuse" else ease_rank_key
+    # Run every candidate, then rank by the objective's key. Sheet count
+    # is always primary, so this never trades a sheet for the secondary
+    # objective. ``ease`` prefers faster, less error-prone layouts at the
+    # saw; ``yield`` swaps in the reusable-scrap signals. Python's stable
+    # sort preserves the registry's preferred-first order on exact ties.
+    key_fn = rank_key_for(effective_objective)
     # Progress over the candidate pool. The bar is shown only on a real
     # terminal (auto-disabled when piped or under tests), so stdout stays
     # clean; orsat additionally shows its own per-stock time bar inside
@@ -329,12 +334,12 @@ def main(
     # If more than one strategy ran, expose the full ranking so the
     # user can see how close the runner-up came and why this one won.
     # The pool is small (a handful of candidates), so every row is
-    # shown; the column order tracks the active ``--tiebreak`` so the
+    # shown; the column order tracks the active ``--objective`` so the
     # signals actually in use sit just after sheet count.
     if len(ranked) > 1:
-        if tiebreak == "reuse":
+        if effective_objective == "yield":
             click.echo(
-                "  strategy ranking by reuse "
+                "  strategy ranking by yield "
                 "(sheets / fit / largest_reusable / operations / cuts / cut_len):"
             )
         else:
@@ -351,7 +356,7 @@ def main(
             cuts = total_cuts_count(sol, project.options)
             length = total_cut_length_mm(sol, project.options)
             marker = "*" if strat is winner_strategy else " "
-            if tiebreak == "reuse":
+            if effective_objective == "yield":
                 click.echo(
                     f"   {marker} {strat.name}: "
                     f"{sheets_n} / {fit} / {area:.0f} mm^2 / "

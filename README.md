@@ -73,10 +73,10 @@ wrote demo.pdf
 
 By default the runner solves a small pool of guillotine packers (`cuts`
 plus `waste` and a few `rect-*` variants) and picks the winner by
-**fewest sheets first**, breaking ties by **cutting ease** — fewest
-fence setups, then cuts, then saw travel. Pass `--tiebreak reuse` to
-break ties by reusable-scrap shape instead. The ranking block shows
-you why each candidate placed where it did.
+**fewest sheets first**, breaking ties by the secondary **objective** —
+the default `ease` (fewest fence setups, then cuts, then saw travel).
+Pass `--objective yield` to break ties by reusable material instead. The
+ranking block shows you why each candidate placed where it did.
 
 For the full file format see [Project file](#project-file-cutlisttoml);
 for extra exports (CSV, DXF) and the test-fit workflow see
@@ -187,8 +187,8 @@ wins:
 
 CutNest ships a single `cutnest` command (built on [click]). For each
 run, a small pool of guillotine strategies is solved and the winner is
-picked by fewest sheets, breaking ties by cutting ease (or by scrap
-reuse with `--tiebreak reuse`).
+picked by fewest sheets, breaking ties by the secondary objective —
+cutting ease (default) or material yield (`--objective yield`).
 
 ```text
 cutnest [OPTIONS] PROJECT_FILE
@@ -203,8 +203,9 @@ Options:
                           (prototype run).
   --csv PATH              Also write a per-part CSV cut list.
   --dxf PATH              Also write one DXF per sheet (file or dir).
-  --tiebreak [ease|reuse] How to break ties when strategies tie on
-                          sheets used (default: ease).
+  --objective [ease|yield]
+                          Secondary objective after sheet count: cutting
+                          ease (default) or material yield.
   --orsat-budget SECONDS  Run the CP-SAT exact solver for up to N
                           seconds (deep-optimize pass; needs the
                           cutnest[orsat] extra). Default 0 (off).
@@ -234,11 +235,12 @@ ships a small pool of packing strategies:
   found so far, so a long deep-optimize run is easy to watch.
 
 For each run every strategy is solved and the winner is picked by
-**fewest sheets first**, then the active tiebreak: `ease` (default —
-fewest fence setups, then cuts, then saw travel) or `reuse`
-(`--tiebreak reuse` — most reusable scrap, then biggest single
+**fewest sheets first**, then the secondary objective: `ease` (default —
+fewest fence setups, then cuts, then saw travel) or `yield`
+(`--objective yield` — most reusable scrap, then biggest single
 offcut). The ranking is printed in the CLI summary so it's clear *why*
-a strategy won.
+a strategy won. The long-term design (machine + objective matrix) is in
+[docs/optimizer-architecture.md](docs/optimizer-architecture.md).
 
 ### Quickstart
 
