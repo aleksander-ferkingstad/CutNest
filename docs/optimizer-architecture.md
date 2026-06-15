@@ -192,16 +192,43 @@ can remain — seen on `with-oversize`/`grain-locked`, where the `rect-*`/`waste
 n-stage layouts in the pool still win); per-sheet **cost** as the master
 objective (currently minimizes sheet count); the cut-ease secondary master pass.
 
-### Phase 3 — the `free` constraint (CNC / water / laser)
-- `nest.py`: a free (non-guillotine) nester for `(free, yield)` — start with
-  maxrects/skyline; consider wrapping `PackingSolver`. Constraint-aware ease
-  metric if `(free, ease)` ever matters.
-- Machine presets map a machine name → `cut_method` (+ future per-machine cost
-  params: laser kerf ≈ 0, saw kerf, etc.).
+### Phase 3 — the `free` constraint (CNC / water / laser) ✅ MVP shipped
+- `cut_method="free"` now routes to a MaxRects (non-guillotine) nest pool:
+  `nest-{bssf,baf}-{native,area}`, registered in
+  [`registry.py`](../src/cutnest/pack/registry.py) via the generic
+  `RectpackStrategy` (algorithm-agnostic), so no separate module was needed.
+- Constraint-aware ranking: [`metrics.free_rank_key`](../src/cutnest/pack/metrics.py)
+  ranks free layouts on **sheets only** (the guillotine cut-tree ease/yield
+  metrics don't apply); the CLI selects it when `cut_method="free"`.
+- Free-safe output: the CLI summary omits the cut-tree lines (cuts, offcut,
+  reusable scrap, part-fit) for free layouts, and `render_pdf`
+  ([render/pdf.py](../src/cutnest/render/pdf.py)) skips cut-strip drawing /
+  offcut analysis when a layout isn't guillotine-decomposable. PDF/CSV/DXF all
+  render a free nest cleanly.
+- **MVP caveat**: the free packer is greedy MaxRects, so on some jobs it uses
+  *more* sheets than the guillotine beam `cuts` (e.g. the kitchen sample: 23
+  free vs 22 guillotine). A stronger free nester (better MaxRects ordering /
+  LNS / wrapping `PackingSolver`) is the natural follow-up.
 
-### Phase 4 — deep-optimize + certified integer optimality (optional)
-- `polish.py`: slicing-tree LNS/SA "spend N minutes" pass, multi-objective, used
-  across cells; anytime, degrades to the heuristic at 1200 parts.
+Still open: a free-specific secondary objective (largest maximal empty
+rectangle for `(free, yield)`; toolpath/pierce count for `(free, ease)`);
+machine presets that map a machine name → `cut_method` (+ per-machine cost
+params: laser kerf ≈ 0, saw kerf, etc.).
+
+### Phase 4 — high-yield engine + deep-optimize (optional, deferred)
+The current packers are not yet commercial-grade on the tightest jobs: `nest`
+(free) is greedy, and `colgen` is two-stage so it can't reach the 3+-stage
+guillotine layouts a panel-saw optimizer (e.g. CutListEvo) uses. Closing both:
+- **Wrap [`fontanf/PackingSolver`](https://github.com/fontanf/packingsolver)** —
+  SOTA anytime tree search. Crucially it serves **both** cells: its
+  `rectangleguillotine` solver (configurable stages) lifts the *guillotine*
+  yield, and its `rectangle` solver lifts the *free* nest. Cost: a heavy C++
+  dependency to build/vendor.
+- **Extend the colgen pricer to n-stage** (guillotine) — pure-Python, no new
+  dep; the targeted fix for the two-stage ceiling.
+- **LNS / compaction nester** (free) — pure-Python; the targeted fix for the
+  greedy free gap.
+- `polish.py`: slicing-tree LNS/SA "spend N minutes" pass, multi-objective.
 - Full branch-and-price (Ryan–Foster) only if a yield user needs *certified*
   integer optimality rather than LP-bound + good incumbent.
 - Demand-profile reuse: rank `yield`/reuse against a directory of past

@@ -74,8 +74,6 @@ class RectpackStrategy:
         self.name = name
 
     def solve(self, plan: Plan, options: Options) -> Solution:
-        _warn_unsupported(plan, options)
-
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
 
@@ -114,15 +112,6 @@ class WasteStrategy(RectpackStrategy):
 
     def __init__(self) -> None:
         super().__init__(GuillotineBssfSas, _order_native, "waste")
-
-
-def _warn_unsupported(plan: Plan, options: Options) -> None:
-    del plan
-    if options.cut_method != "guillotine":
-        logger.warning(
-            "cut_method=%r is not yet supported; using guillotine.",
-            options.cut_method,
-        )
 
 
 def _pack_stock(

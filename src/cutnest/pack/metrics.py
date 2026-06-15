@@ -295,3 +295,16 @@ _RANK_KEYS: dict[Objective, RankKey] = {
 def rank_key_for(objective: Objective) -> RankKey:
     """Return the rank key function for the given secondary objective."""
     return _RANK_KEYS[objective]
+
+
+def free_rank_key(solution: Solution, project: Project, options: Options) -> tuple[float, ...]:
+    """Rank key for ``free`` (non-guillotine / CNC) layouts: sheets only.
+
+    The ease and yield secondary metrics are built on the guillotine cut tree,
+    which a free nest has no equivalent of, so for ``cut_method="free"`` the
+    only meaningful key is the primary one -- fewest sheets. (A free-specific
+    secondary, e.g. largest maximal empty rectangle, is a future refinement;
+    see docs/optimizer-architecture.md.)
+    """
+    del project, options
+    return (float(solution.sheets_used),)

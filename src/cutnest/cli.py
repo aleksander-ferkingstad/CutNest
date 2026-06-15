@@ -23,6 +23,7 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.metrics import (
+    free_rank_key,
     largest_reusable_offcut_area,
     part_fit_count,
     rank_key_for,
@@ -216,7 +217,10 @@ def main(
     # objective. ``ease`` prefers faster, less error-prone layouts at the
     # saw; ``yield`` swaps in the reusable-scrap signals. Python's stable
     # sort preserves the registry's preferred-first order on exact ties.
-    key_fn = rank_key_for(effective_objective)
+    # Free (non-guillotine / CNC) layouts have no cut tree, so the
+    # cut-ease/scrap metrics don't apply -- rank them on sheets alone.
+    is_guillotine = options.cut_method == "guillotine"
+    key_fn = rank_key_for(effective_objective) if is_guillotine else free_rank_key
     # Progress over the candidate pool. The bar is shown only on a real
     # terminal (auto-disabled when piped or under tests), so stdout stays
     # clean; orsat additionally shows its own per-stock time bar inside
@@ -287,63 +291,71 @@ def main(
     if stats.get("total_cost") is not None:
         click.echo(f"  total cost:     {stats['total_cost']:.2f}")
 
-    # Total saw passes across all sheets, computed from the guillotine
-    # cut tree. Complements the yield % with a workflow-cost signal:
-    # same yield + fewer cuts = faster, safer job at the saw. Pass
-    # the project's kerf so the count discounts kerf-thin sliver
-    # peels that don't represent extra physical passes.
-    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf))
-    click.echo(f"  total cuts:     {cuts_total}")
-
-    # Largest recoverable offcut across the whole solution. Complements
-    # the yield % with a usable-piece signal: same yield + bigger offcut
-    # = more material the cutter can save. Filtered by the
-    # `min_reusable_side` / `max_reusable_side` bounds so kerf slivers
-    # and pieces too big to count as scrap don't appear here.
-    min_side = project.options.min_reusable_side
-    max_side = project.options.max_reusable_side
-    per_sheet = largest_offcut_per_sheet(solution.sheets, min_side=min_side, max_side=max_side)
-    best = max(
-        ((sheet, region) for sheet, region in per_sheet if region is not None),
-        key=lambda pair: pair[1].area,
-        default=None,
-    )
-    if best is not None:
-        sheet, region = best
-        click.echo(
-            f"  largest offcut: {region.length:.0f} x {region.width:.0f} mm "
-            f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, "
-            f"{sheet.stock_id})"
+    # The remaining metrics are read off the guillotine cut tree, which a
+    # free (non-guillotine / CNC) layout has no equivalent of -- so they're
+    # printed only for the guillotine cut method.
+    if is_guillotine:
+        # Total saw passes across all sheets, computed from the guillotine
+        # cut tree. Complements the yield % with a workflow-cost signal:
+        # same yield + fewer cuts = faster, safer job at the saw. Pass
+        # the project's kerf so the count discounts kerf-thin sliver
+        # peels that don't represent extra physical passes.
+        cuts_total = sum(
+            c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf)
         )
+        click.echo(f"  total cuts:     {cuts_total}")
 
-    # Reusable scrap roll-up across the whole solution. Two layouts with
-    # the same overall yield can differ wildly in *recoverable* scrap:
-    # one big square-ish piece per sheet beats many small fragments at
-    # the offcut rack. Only printed when `min_reusable_side` is set,
-    # because at the 0 default every kerf sliver counts as "recoverable"
-    # and the number is meaningless.
-    if min_side > 0:
-        reusable = [
-            r
-            for _, regions in recoverable_offcuts_per_sheet(
-                solution.sheets, min_side=min_side, max_side=max_side
+        # Largest recoverable offcut across the whole solution. Complements
+        # the yield % with a usable-piece signal: same yield + bigger offcut
+        # = more material the cutter can save. Filtered by the
+        # `min_reusable_side` / `max_reusable_side` bounds so kerf slivers
+        # and pieces too big to count as scrap don't appear here.
+        min_side = project.options.min_reusable_side
+        max_side = project.options.max_reusable_side
+        per_sheet = largest_offcut_per_sheet(solution.sheets, min_side=min_side, max_side=max_side)
+        best = max(
+            ((sheet, region) for sheet, region in per_sheet if region is not None),
+            key=lambda pair: pair[1].area,
+            default=None,
+        )
+        if best is not None:
+            sheet, region = best
+            click.echo(
+                f"  largest offcut: {region.length:.0f} x {region.width:.0f} mm "
+                f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, "
+                f"{sheet.stock_id})"
             )
-            for r in regions
-        ]
-        total_area_m2 = sum(r.area for r in reusable) / 1e6
-        bounds = f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
-        click.echo(
-            f"  reusable scrap: {len(reusable)} piece(s), "
-            f"{total_area_m2:.2f} m^2 total "
-            f"(short side {bounds} mm)"
-        )
 
-        # Companion shape-fit signal: how many of the project's part
-        # shapes could be cut from those leftovers. Same gating as the
-        # area roll-up above -- at the 0 default the count would be
-        # dominated by kerf-sliver noise and tell the user nothing.
-        fit = part_fit_count(solution, project, project.options)
-        click.echo(f"  part fit count: {fit}  (templates x recoverable offcuts)")
+        # Reusable scrap roll-up across the whole solution. Two layouts with
+        # the same overall yield can differ wildly in *recoverable* scrap:
+        # one big square-ish piece per sheet beats many small fragments at
+        # the offcut rack. Only printed when `min_reusable_side` is set,
+        # because at the 0 default every kerf sliver counts as "recoverable"
+        # and the number is meaningless.
+        if min_side > 0:
+            reusable = [
+                r
+                for _, regions in recoverable_offcuts_per_sheet(
+                    solution.sheets, min_side=min_side, max_side=max_side
+                )
+                for r in regions
+            ]
+            total_area_m2 = sum(r.area for r in reusable) / 1e6
+            bounds = (
+                f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
+            )
+            click.echo(
+                f"  reusable scrap: {len(reusable)} piece(s), "
+                f"{total_area_m2:.2f} m^2 total "
+                f"(short side {bounds} mm)"
+            )
+
+            # Companion shape-fit signal: how many of the project's part
+            # shapes could be cut from those leftovers. Same gating as the
+            # area roll-up above -- at the 0 default the count would be
+            # dominated by kerf-sliver noise and tell the user nothing.
+            fit = part_fit_count(solution, project, project.options)
+            click.echo(f"  part fit count: {fit}  (templates x recoverable offcuts)")
 
     # If more than one strategy ran, expose the full ranking so the
     # user can see how close the runner-up came and why this one won.
@@ -351,37 +363,44 @@ def main(
     # shown; the column order tracks the active ``--objective`` so the
     # signals actually in use sit just after sheet count.
     if len(ranked) > 1:
-        if effective_objective == "yield":
-            click.echo(
-                "  strategy ranking by yield "
-                "(sheets / fit / largest_reusable / operations / cuts / cut_len):"
-            )
-        else:
-            click.echo(
-                "  strategy ranking by ease "
-                "(sheets / operations / cuts / cut_len / fit / largest_reusable):"
-            )
         winner_strategy = ranked[0][0]
-        for strat, sol in ranked:
-            sheets_n = sol.sheets_used
-            fit = part_fit_count(sol, project, project.options)
-            area = largest_reusable_offcut_area(sol, project.options)
-            ops = total_operations_count(sol, project.options)
-            cuts = total_cuts_count(sol, project.options)
-            length = total_cut_length_mm(sol, project.options)
-            marker = "*" if strat is winner_strategy else " "
+        if not is_guillotine:
+            # Free layouts: no cut-tree metrics, so rank on sheets only.
+            click.echo("  strategy ranking by sheets:")
+            for strat, sol in ranked:
+                marker = "*" if strat is winner_strategy else " "
+                click.echo(f"   {marker} {strat.name}: {sol.sheets_used}")
+        else:
             if effective_objective == "yield":
                 click.echo(
-                    f"   {marker} {strat.name}: "
-                    f"{sheets_n} / {fit} / {area:.0f} mm^2 / "
-                    f"{ops} / {cuts} / {length:.0f} mm"
+                    "  strategy ranking by yield "
+                    "(sheets / fit / largest_reusable / operations / cuts / cut_len):"
                 )
             else:
                 click.echo(
-                    f"   {marker} {strat.name}: "
-                    f"{sheets_n} / {ops} / {cuts} / {length:.0f} mm / "
-                    f"{fit} / {area:.0f} mm^2"
+                    "  strategy ranking by ease "
+                    "(sheets / operations / cuts / cut_len / fit / largest_reusable):"
                 )
+            for strat, sol in ranked:
+                sheets_n = sol.sheets_used
+                fit = part_fit_count(sol, project, project.options)
+                area = largest_reusable_offcut_area(sol, project.options)
+                ops = total_operations_count(sol, project.options)
+                cuts = total_cuts_count(sol, project.options)
+                length = total_cut_length_mm(sol, project.options)
+                marker = "*" if strat is winner_strategy else " "
+                if effective_objective == "yield":
+                    click.echo(
+                        f"   {marker} {strat.name}: "
+                        f"{sheets_n} / {fit} / {area:.0f} mm^2 / "
+                        f"{ops} / {cuts} / {length:.0f} mm"
+                    )
+                else:
+                    click.echo(
+                        f"   {marker} {strat.name}: "
+                        f"{sheets_n} / {ops} / {cuts} / {length:.0f} mm / "
+                        f"{fit} / {area:.0f} mm^2"
+                    )
 
     if verbose:
         for sheet in solution.sheets:

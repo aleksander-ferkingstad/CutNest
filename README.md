@@ -220,19 +220,23 @@ Options:
 
 A working end-to-end pipeline is in place: parse → expand → pack →
 render to a multi-page A4-landscape PDF. The `guillotine` cut method
-ships a small pool of packing strategies:
+(track / table saw) ships a small pool of packing strategies:
 
 - **`cuts`** — a beam-search decreasing-height shelf packer that
   produces clean horizontal strips, ideal for cutting with a track
   saw. The default winner on most jobs.
-- **`waste`** — a `rectpack` guillotine packer kept as a
-  yield-oriented baseline for jobs where shelf packing wastes a sheet.
-- **`rect-*`** — a few curated `rectpack` guillotine variants that
-  occasionally beat both on sheet count (e.g. oversize-heavy jobs).
-- **`orsat`** — opt-in CP-SAT exact solver (`--orsat-budget SECONDS`),
-  warm-started from `cuts`; can only tie or improve it. On a terminal
-  it shows a live per-stock progress bar with the best sheet count
-  found so far, so a long deep-optimize run is easy to watch.
+- **`waste`** / **`rect-*`** — curated `rectpack` guillotine variants
+  kept as yield-oriented candidates that occasionally beat `cuts` on
+  sheet count (e.g. oversize-heavy jobs).
+- **`colgen`** — opt-in two-stage column-generation deep optimizer
+  (`--orsat-budget SECONDS`), warm-started from `cuts`; it proves a
+  sheet-count lower bound and can only tie or improve `cuts`. Shows a
+  live progress bar. (`orsat`, the legacy CP-SAT model, is still
+  reachable via `--force-strategy orsat` for comparison.)
+
+The `free` cut method (CNC / water jet / laser) ships **`nest`**, a
+sheet-count-minimizing wrapper over `rectpack`'s non-guillotine
+(MaxRects/Skyline) packers.
 
 For each run every strategy is solved and the winner is picked by
 **fewest sheets first**, then the secondary objective: `ease` (default —
@@ -241,6 +245,25 @@ fewest fence setups, then cuts, then saw travel) or `yield`
 offcut). The ranking is printed in the CLI summary so it's clear *why*
 a strategy won. The long-term design (machine + objective matrix) is in
 [docs/optimizer-architecture.md](docs/optimizer-architecture.md).
+
+### Optimization quality (known limitation)
+
+Sheet count is good but not yet commercial-grade on the hardest jobs:
+
+- **`free` nesting** is greedy (MaxRects/Skyline). On very tight jobs it
+  can use one more sheet than a dedicated 2D nesting engine — e.g. a
+  benchmark where CutListEvo fits 4 sheets at 4 mm kerf, `nest` needs 5
+  (it does reach 4 at ≤1 mm kerf, which covers thin-kerf laser/water).
+- **`colgen`** is **two-stage** guillotine, so it can't express the
+  deeper (3+-stage) guillotine layouts a panel-saw optimizer uses; on
+  some jobs that leaves a one-sheet gap vs the proven lower bound.
+
+Closing both is a future "high-yield engine": wrapping
+[`fontanf/PackingSolver`](https://github.com/fontanf/packingsolver)
+(SOTA tree search for *both* guillotine and free), extending the colgen
+pricer to n-stage (guillotine, pure-Python), or an LNS/compaction nester
+(free). Deferred for now — see
+[docs/optimizer-architecture.md](docs/optimizer-architecture.md) Phase 4.
 
 ### Quickstart
 

@@ -35,6 +35,7 @@ from ortools.sat.python import cp_model
 from cutnest.expand import PartInstance, Plan
 from cutnest.model import Grain, Options, Stock
 from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.pack.cut_tree import NonGuillotinableError, build_cut_tree, count_operations
 from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.pricer import Pattern, Slot, Strip, orientations, price
 from cutnest.pack.types import PartType, bucket_types
@@ -168,7 +169,14 @@ def _solve_stock(
             break  # pricer re-proposed an existing column; stop to avoid looping
 
     lower_bound = _ceil_eps(lp_value)
-    usage = _solve_master_int(columns, demand, deadline)
+    # Cut-ease per column: among min-sheet solutions, integer recovery prefers
+    # patterns that are simpler at the saw (fewer fence-setup operations), so a
+    # colgen win is also clean to cut. Geometry-only, so reuse one instance.
+    placeholder = next(insts[0] for insts in by_index.values() if insts)
+    ops = [
+        _pattern_operations(col, placeholder, kerf, usable_l, usable_w) for col in columns
+    ]
+    usage = _solve_master_int(columns, demand, ops, len(placeable), deadline)
     sheets = _decode(usage, columns, types, by_index, stock_id, usable_l, usable_w, trim, kerf)
     return sheets, list(unplaceable), lower_bound
 
@@ -199,8 +207,20 @@ def _solve_master_lp(columns: list[Pattern], demand: list[int]) -> tuple[float, 
     return obj.Value(), duals
 
 
-def _solve_master_int(columns: list[Pattern], demand: list[int], deadline: float) -> list[int]:
-    """Integer recovery over the generated columns; return uses per column."""
+def _solve_master_int(
+    columns: list[Pattern],
+    demand: list[int],
+    ops: list[int],
+    max_sheets: int,
+    deadline: float,
+) -> list[int]:
+    """Integer recovery over the generated columns; return uses per column.
+
+    Lexicographic objective: minimize sheet count first, then total cutting
+    operations. A single weighted sum encodes the lexicography -- ``big`` is
+    larger than any achievable total operation count, so one fewer sheet always
+    beats any operations difference (sheet count is never traded for ease).
+    """
     model = cp_model.CpModel()
     ub = max(demand) if demand else 1
     x = [model.new_int_var(0, ub, f"x{p}") for p in range(len(columns))]
@@ -209,12 +229,54 @@ def _solve_master_int(columns: list[Pattern], demand: list[int], deadline: float
         terms = [counts[p][t_idx] * x[p] for p in range(len(columns)) if counts[p].get(t_idx)]
         if terms:
             model.add(sum(terms) >= d)
-    model.minimize(sum(x))
+    big = (max(ops, default=0) + 1) * (max_sheets + 1)
+    model.minimize(sum((big + ops[p]) * x[p] for p in range(len(columns))))
     solver = cp_model.CpSolver()
     remaining = deadline - time.monotonic()
     solver.parameters.max_time_in_seconds = max(1.0, remaining)
     solver.solve(model)
     return [int(solver.value(var)) for var in x]
+
+
+def _pattern_operations(
+    pattern: Pattern,
+    placeholder: PartInstance,
+    kerf: float,
+    usable_l: float,
+    usable_w: float,
+) -> int:
+    """Fence-setup operations a pattern needs at the saw (geometry only).
+
+    Lays out the full pattern (all slots) into a throwaway sheet -- the
+    ``placeholder`` instance just satisfies :class:`Placement`; the cut tree
+    reads geometry, not the instance -- and counts operations. A two-stage
+    pattern always reconstructs, so the guard is defensive.
+    """
+    placements: list[Placement] = []
+    cursor_y = 0.0
+    for strip in pattern.strips:
+        cursor_x = 0.0
+        for slot in strip.slots:
+            placements.append(
+                Placement(
+                    instance=placeholder,
+                    x=cursor_x,
+                    y=cursor_y,
+                    length=slot.along_x,
+                    width=slot.along_y,
+                    rotated=slot.rotated,
+                )
+            )
+            cursor_x += slot.along_x + kerf
+        if strip.slots:
+            cursor_y += strip.height + kerf
+    sheet = Sheet(
+        stock_id="_", index=0, length=usable_l, width=usable_w, placements=tuple(placements)
+    )
+    try:
+        return count_operations(build_cut_tree(sheet), kerf=kerf)
+    except NonGuillotinableError:  # pragma: no cover - two-stage is always guillotine
+        return 10**6
 
 
 # --- helpers ---------------------------------------------------------------

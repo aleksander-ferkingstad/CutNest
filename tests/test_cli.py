@@ -204,6 +204,28 @@ def test_cli_invalid_project_exits_2(tmp_path: Path) -> None:
     assert "unknown assembly" in result.output
 
 
+def test_cli_free_cut_method_uses_nester(tmp_path: Path) -> None:
+    # cut_method="free" (CNC/water/laser) routes to the MaxRects nest pool,
+    # places every part, ranks on sheets only, and omits the guillotine-only
+    # cut-tree summary lines (no crash on a non-guillotine layout).
+    src = SAMPLE_CUTLIST.read_text().replace(
+        'cut_method     = "guillotine"', 'cut_method     = "free"'
+    )
+    proj = tmp_path / "free.toml"
+    proj.write_text(src)
+
+    runner = CliRunner()
+    result = runner.invoke(main, [str(proj), "-o", str(tmp_path / "free.pdf")])
+
+    assert result.exit_code == 0, result.output
+    assert "parts unplaced: 0" in result.output
+    assert "strategy:       nest" in result.output
+    # Guillotine-only metrics are not printed for a free layout.
+    assert "total cuts:" not in result.output
+    assert "largest offcut:" not in result.output
+    assert (tmp_path / "free.pdf").read_bytes().startswith(b"%PDF")
+
+
 def test_cli_missing_file_exits_2(tmp_path: Path) -> None:
     runner = CliRunner()
     result = runner.invoke(main, [str(tmp_path / "does-not-exist.toml")])

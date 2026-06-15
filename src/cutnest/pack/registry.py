@@ -33,6 +33,7 @@ from rectpack import (  # type: ignore[import-untyped]
 from cutnest.model import CutMethod, Objective
 from cutnest.pack.base import Strategy
 from cutnest.pack.cuts import CutsStrategy
+from cutnest.pack.nest import NestStrategy
 from cutnest.pack.waste import INPUT_ORDERS, RectpackStrategy, WasteStrategy
 
 _IMPLEMENTED: dict[str, Callable[[], Strategy]] = {
@@ -58,6 +59,14 @@ for _algo, _short in _CURATED_RECTPACK:
     for _order_name, _order_fn in INPUT_ORDERS.items():
         _variant_name = f"rect-{_short}-{_order_name}"
         _IMPLEMENTED[_variant_name] = partial(RectpackStrategy, _algo, _order_fn, _variant_name)
+
+
+# Free / nesting solver (cut_method="free": CNC, water jet, laser) -------------
+#
+# ``nest`` is a sheet-count-minimizing wrapper over rectpack's non-guillotine
+# (MaxRects/Skyline) packers -- see cutnest.pack.nest. It's the right packer
+# when the machine cuts arbitrary outlines, so there's no full-pass constraint.
+_IMPLEMENTED["nest"] = NestStrategy
 
 
 # Optional: the exact-ish engines register only when ``ortools`` is
@@ -94,10 +103,11 @@ else:
 _GUILLOTINE_NAMES: tuple[str, ...] = tuple(
     name for name in _IMPLEMENTED if name == "cuts" or name == "waste" or name.startswith("rect-")
 )
+_FREE_NAMES: tuple[str, ...] = tuple(name for name in _IMPLEMENTED if name == "nest")
 
 _BY_CUT_METHOD: dict[CutMethod, tuple[str, ...]] = {
     "guillotine": _GUILLOTINE_NAMES,
-    "free": (),  # Phase 3: a free/nesting solver lands here (CNC/water/laser).
+    "free": _FREE_NAMES,  # CNC / water jet / laser: tight non-guillotine nests.
 }
 
 

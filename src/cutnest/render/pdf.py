@@ -13,6 +13,7 @@ from cutnest.pack.base import Sheet, Solution
 from cutnest.pack.cut_tree import (
     CutBranch,
     CutNode,
+    NonGuillotinableError,
     build_cut_tree,
     count_cuts,
     largest_offcut_per_sheet,
@@ -177,11 +178,17 @@ def _draw_sheet(
     # Numbering is intentionally omitted; cut order is intuitive enough
     # and per-cut markers collide when adjacent cuts sit kerf-apart. The
     # total count goes in the footer as a complexity indicator.
-    cut_count = 0
+    # A free (non-guillotine / CNC) layout has no guillotine cut tree, so we
+    # draw no cut strips and omit the cut count for it.
+    cut_count: int | None = None
     if sheet.placements:
-        tree = build_cut_tree(sheet)
-        _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
-        cut_count = count_cuts(tree, kerf=kerf)
+        try:
+            tree = build_cut_tree(sheet)
+        except NonGuillotinableError:
+            tree = None
+        if tree is not None:
+            _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
+            cut_count = count_cuts(tree, kerf=kerf)
 
     # "sheet N of M" gives the cutter immediate context: which page
     # of the job they're holding, how many to go. Falls back to bare
@@ -201,10 +208,11 @@ def _draw_sheet(
     if kerf > 0:
         extras.append(f"kerf {kerf:.1f} mm")
     extras_suffix = ("   |   " + "   |   ".join(extras)) if extras else ""
+    cuts_seg = f"{cut_count} cuts   |   " if cut_count is not None else ""
     footer = (
         f"{nominal_l:.0f} x {nominal_w:.0f} mm{extras_suffix}   |   "
         f"{len(sheet.placements)} parts placed   |   "
-        f"{cut_count} cuts   |   "
+        f"{cuts_seg}"
         f"yield {sheet.yield_fraction * 100:.1f}%   |   "
         f"scale ~1:{scale:.0f} on A4 landscape"
     )
@@ -428,13 +436,16 @@ def _draw_summary(
     # `min_reusable_side` / `max_reusable_side` bounds) don't get a line.
     min_side = project.options.min_reusable_side
     max_side = project.options.max_reusable_side
-    offcuts = [
-        (sheet, region)
-        for sheet, region in largest_offcut_per_sheet(
-            solution.sheets, min_side=min_side, max_side=max_side
-        )
-        if region
-    ]
+    try:
+        offcuts = [
+            (sheet, region)
+            for sheet, region in largest_offcut_per_sheet(
+                solution.sheets, min_side=min_side, max_side=max_side
+            )
+            if region
+        ]
+    except NonGuillotinableError:
+        offcuts = []  # free / non-guillotine layout: no cut-tree offcut analysis
     if offcuts:
         lines.append("")
         lines.append("Largest offcut per sheet:")
