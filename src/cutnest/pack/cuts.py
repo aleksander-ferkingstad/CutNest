@@ -29,6 +29,7 @@ search can't discover.
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -44,6 +45,24 @@ _EPS = 1e-6
 # Beam search width. Microseconds per branch; 24 covers the interesting
 # combinations on real-world cabinet jobs without exploding cost.
 _BEAM_WIDTH = 24
+
+# Number of distinct beam-terminal solutions we expose to the ranker.
+# Index 0 is the historical ``cuts`` winner; 1..N-1 surface as
+# ``cuts-2``..``cuts-N`` in the registry. Four gives the ranking
+# layer a handful of diverse shelf layouts to choose between when
+# two solutions tie on (sheets, operations) for an ease run, without
+# bloating the strategy list.
+RANK_VARIANTS = 4
+
+# Module-level cache of computed top-K terminals, keyed by
+# ``(id(plan), id(options))``. The beam search is the bottleneck and
+# is identical regardless of which rank is being asked for, so when
+# the orchestrator iterates ``cuts``, ``cuts-2``, ``cuts-3``,
+# ``cuts-4`` against the same plan we only pay for it once. Capped
+# at a small size to avoid leaking memory in long-running processes
+# (the CLI builds exactly one ``Plan`` per run anyway).
+_CACHE_CAPACITY = 4
+_BEAM_CACHE: OrderedDict[tuple[int, int], list[Solution]] = OrderedDict()
 
 # (length-along-shelf, shelf-height, rotated)
 _Orientation = tuple[float, float, bool]
@@ -127,35 +146,95 @@ _CANDIDATES: tuple[_Candidate, ...] = (
 
 
 class CutsStrategy:
-    """Shelf-based packer optimized for ease of cutting."""
+    """Shelf-based packer optimized for ease of cutting.
 
-    name = "cuts"
+    The packer maintains a beam of partial solutions; the standard
+    ``CutsStrategy()`` returns the global best terminal (rank 0).
+    ``CutsStrategy(rank=k)`` for ``k in 1..RANK_VARIANTS-1`` returns
+    the k-th best terminal so the ranker can compare a handful of
+    diverse shelf layouts at once. Ranks beyond what the beam
+    produced (often the case on tiny jobs with a single valid
+    layout) collapse to rank 0.
+    """
+
+    def __init__(self, rank: int = 0) -> None:
+        if not 0 <= rank < RANK_VARIANTS:
+            raise ValueError(f"CutsStrategy rank must be in [0, {RANK_VARIANTS}); got {rank!r}")
+        self.rank = rank
+        self.name = "cuts" if rank == 0 else f"cuts-{rank + 1}"
 
     def solve(self, plan: Plan, options: Options) -> Solution:
         _warn_unsupported(options)
-
-        all_sheets: list[Sheet] = []
-        all_unplaced: list[PartInstance] = []
-
-        for stock_id, instances in plan.by_stock.items():
-            stock = plan.stocks[stock_id]
-            sheets, unplaced = _shelf_pack_stock(
-                stock_id=stock_id,
-                sheet_length=stock.length,
-                sheet_width=stock.width,
-                available=stock.quantity,
-                instances=list(instances),
-                options=options,
-                stock_grain=stock.grain,
-            )
-            all_sheets.extend(sheets)
-            all_unplaced.extend(unplaced)
-
+        terminals = _terminals_for(plan, options)
+        base = terminals[min(self.rank, len(terminals) - 1)]
+        # ``terminals`` always carry strategy="cuts"; rewrite so the
+        # downstream ranker sees the rank-suffixed name.
         return Solution(
             strategy=self.name,
-            sheets=tuple(all_sheets),
-            unplaced=tuple(all_unplaced),
+            sheets=base.sheets,
+            unplaced=base.unplaced,
         )
+
+
+def _terminals_for(plan: Plan, options: Options) -> list[Solution]:
+    """Return the cached top-K terminal Solutions for ``(plan, options)``.
+
+    Uses object identity as the cache key. The orchestrator holds a
+    single ``Plan`` reference across all strategy calls in one run,
+    so identity is stable; if a caller mutates and re-passes the same
+    instance the cache won't notice -- that's a deliberate trade for
+    the simple identity check.
+    """
+    key = (id(plan), id(options))
+    cached = _BEAM_CACHE.get(key)
+    if cached is not None:
+        _BEAM_CACHE.move_to_end(key)
+        return cached
+    cached = _compute_terminals(plan, options)
+    _BEAM_CACHE[key] = cached
+    while len(_BEAM_CACHE) > _CACHE_CAPACITY:
+        _BEAM_CACHE.popitem(last=False)
+    return cached
+
+
+def _compute_terminals(plan: Plan, options: Options) -> list[Solution]:
+    """Run the beam once per stock, then combine top-K terminals.
+
+    Per-stock terminals are independent (the beam is run separately
+    per stock anyway), so we pair them by rank across stocks. That
+    avoids a combinatorial explosion (K**num_stocks) while still
+    surfacing meaningfully different whole-job layouts.
+    """
+    per_stock_terminals: list[list[tuple[list[Sheet], list[PartInstance]]]] = []
+    for stock_id, instances in plan.by_stock.items():
+        stock = plan.stocks[stock_id]
+        terminals = _shelf_pack_stock(
+            stock_id=stock_id,
+            sheet_length=stock.length,
+            sheet_width=stock.width,
+            available=stock.quantity,
+            instances=list(instances),
+            options=options,
+            stock_grain=stock.grain,
+        )
+        per_stock_terminals.append(terminals)
+
+    solutions: list[Solution] = []
+    for rank in range(RANK_VARIANTS):
+        sheets_combined: list[Sheet] = []
+        unplaced_combined: list[PartInstance] = []
+        for terminals in per_stock_terminals:
+            pick = terminals[min(rank, len(terminals) - 1)]
+            sheets_combined.extend(pick[0])
+            unplaced_combined.extend(pick[1])
+        solutions.append(
+            Solution(
+                strategy="cuts",
+                sheets=tuple(sheets_combined),
+                unplaced=tuple(unplaced_combined),
+            )
+        )
+    return solutions
 
 
 def _shelf_pack_stock(
@@ -167,8 +246,16 @@ def _shelf_pack_stock(
     instances: list[PartInstance],
     options: Options,
     stock_grain: Grain | None,
-) -> tuple[list[Sheet], list[PartInstance]]:
-    """Beam-search across candidate-per-sheet choices."""
+) -> list[tuple[list[Sheet], list[PartInstance]]]:
+    """Beam-search across candidate-per-sheet choices.
+
+    Returns the top ``RANK_VARIANTS`` terminal states (best first) as
+    ``(sheets, leftover_instances)`` tuples. The legacy single-best
+    return is ``terminals[0]``; ``terminals[k]`` is the k-th best,
+    and when the beam produces fewer than ``RANK_VARIANTS`` distinct
+    terminals the list is right-padded by repeating the best so
+    indexing by rank is always safe.
+    """
     kerf = options.kerf
     allow_rotation = options.allow_rotation
     respect_grain = options.respect_grain
@@ -213,7 +300,7 @@ def _shelf_pack_stock(
             if expanded:
                 any_expanded = True
             else:
-                next_beam.append(state)  # stuck — keep as terminal
+                next_beam.append(state)  # stuck -- keep as terminal
 
         # Dedupe: keep best (highest area) state per (remainder, sheet count).
         seen: dict[tuple[tuple[PartInstance, ...], int], _State] = {}
@@ -228,20 +315,48 @@ def _shelf_pack_stock(
         if not any_expanded:
             break
 
-    best = min(beam, key=lambda s: (len(s.remaining), len(s.sheets), -s.area))
+    # Pick the top-K terminals from the final beam. Ranking key is the
+    # same one we used for the historical ``best`` return: fewest
+    # leftover parts wins, then fewest sheets, then highest packed area.
+    # Two terminals that produce *identical sheet tuples* are collapsed
+    # to one so rank=1..K-1 don't waste their slot on a duplicate of
+    # rank=0.
+    ranked = sorted(beam, key=lambda s: (len(s.remaining), len(s.sheets), -s.area))
+    distinct: list[_State] = []
+    seen_sheets: set[tuple[tuple[Placement, ...], ...]] = set()
+    for state in ranked:
+        if state.sheets in seen_sheets:
+            continue
+        seen_sheets.add(state.sheets)
+        distinct.append(state)
+        if len(distinct) >= RANK_VARIANTS:
+            break
 
-    sheets = [
-        Sheet(
-            stock_id=stock_id,
-            index=i,
-            length=usable_length,
-            width=usable_width,
-            placements=p,
-            trim_edge=trim,
-        )
-        for i, p in enumerate(best.sheets)
-    ]
-    return sheets, list(best.remaining)
+    if not distinct:
+        # No part of this stock got packed at all (e.g. all parts too
+        # big). Emit a single empty-terminal so callers can still index
+        # by rank without crashing.
+        distinct = [initial]
+
+    # Right-pad with the best terminal so indexing by rank is total.
+    while len(distinct) < RANK_VARIANTS:
+        distinct.append(distinct[0])
+
+    terminals: list[tuple[list[Sheet], list[PartInstance]]] = []
+    for state in distinct:
+        sheets = [
+            Sheet(
+                stock_id=stock_id,
+                index=i,
+                length=usable_length,
+                width=usable_width,
+                placements=p,
+                trim_edge=trim,
+            )
+            for i, p in enumerate(state.sheets)
+        ]
+        terminals.append((sheets, list(state.remaining)))
+    return terminals
 
 
 @dataclass(frozen=True)

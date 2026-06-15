@@ -100,14 +100,12 @@ def test_write_csv_coordinates_include_trim_edge_offset(tmp_path: Path) -> None:
 
 def test_write_csv_unplaced_rows_have_empty_position(tmp_path: Path) -> None:
     project = load_project(REPO_ROOT / "cutlist.toml")
-    # Force unplaced parts by stripping stock down to one sheet.
-    only_one_stock = next(iter(project.stock))
-    project.stock[only_one_stock].quantity = 1
-    # Drop the other stock entirely; rectpack will simply leave anything
-    # that doesn't fit unplaced.
-    for sid in list(project.stock):
-        if sid != only_one_stock:
-            project.stock.pop(sid)
+    # Force unplaced parts by shrinking every stock to a single sheet.
+    # Dropping the secondary stock entirely would break parts that
+    # explicitly target it (e.g. hardboard drawer bottoms) -- the
+    # expand step then fails with KeyError before the strategy runs.
+    for stock in project.stock.values():
+        stock.quantity = 1
 
     solution = CutsStrategy().solve(expand(project), project.options)
     assert solution.unplaced, "test setup expected at least one unplaced part"
@@ -134,15 +132,17 @@ def test_write_csv_rows_ordered_top_down_left_to_right(tmp_path: Path) -> None:
     out = write_csv(solution, project, tmp_path / "cuts.csv")
     _, rows = _read(out)
 
-    # Within each sheet, rows must be ordered by (y, x).
-    by_sheet: dict[str, list[tuple[int, int]]] = {}
+    # Within each sheet, rows must be ordered by (y, x). Sheet index
+    # is per-stock, so two stocks each produce a "sheet 1" row -- key
+    # the grouping on (stock, sheet) to keep their placements apart.
+    by_sheet: dict[tuple[str, str], list[tuple[int, int]]] = {}
     for r in rows:
         if r["sheet"] == "unplaced":
             continue
-        by_sheet.setdefault(r["sheet"], []).append((int(r["y_mm"]), int(r["x_mm"])))
+        by_sheet.setdefault((r["stock"], r["sheet"]), []).append((int(r["y_mm"]), int(r["x_mm"])))
 
-    for sheet_id, coords in by_sheet.items():
-        assert coords == sorted(coords), f"sheet {sheet_id} not sorted by (y, x)"
+    for sheet_key, coords in by_sheet.items():
+        assert coords == sorted(coords), f"sheet {sheet_key} not sorted by (y, x)"
 
 
 def test_write_csv_creates_parent_directory(tmp_path: Path) -> None:

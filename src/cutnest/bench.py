@@ -22,7 +22,7 @@ from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.loader import ProjectError, load_project
 from cutnest.pack.cut_tree import count_cuts_per_sheet, largest_offcut_per_sheet
-from cutnest.pack.registry import get_strategy, implemented_strategies
+from cutnest.pack.registry import benchmark_strategies, get_strategy, implemented_strategies
 from cutnest.render.pdf import render_pdf
 
 # Schema version of baseline.json — bump on backwards-incompatible changes.
@@ -374,8 +374,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--strategy",
         action="append",
         default=None,
-        choices=implemented_strategies(),
-        help="Run only this strategy. Repeatable. Default: all implemented.",
+        metavar="NAME",
+        help=(
+            "Run only this strategy. Repeatable. Default: the curated "
+            "``benchmark_strategies()`` set (cuts, waste, [orsat]). Accepts "
+            "any name from ``implemented_strategies()`` -- the rectpack "
+            "family alone has ~90 entries so they aren't enumerated here."
+        ),
     )
     parser.add_argument(
         "--update",
@@ -413,15 +418,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: no project TOMLs found under {projects_dir}", file=sys.stderr)
         return 2
 
-    strategies = (
-        list(args.strategy)
-        if args.strategy
-        # ``orsat`` is opt-in via ``--strategy orsat`` only: it costs
-        # seconds-to-minutes per stock and needs a positive
-        # ``orsat_budget`` (TOML or future bench flag) to do anything
-        # interesting. The default bench stays on the fast heuristics.
-        else [s for s in implemented_strategies() if s != "orsat"]
-    )
+    if args.strategy:
+        unknown = sorted(set(args.strategy) - set(implemented_strategies()))
+        if unknown:
+            print(f"error: unknown strategy/ies: {unknown}", file=sys.stderr)
+            return 2
+        strategies = list(args.strategy)
+    else:
+        # The curated bench set: the two hand-written strategies plus
+        # ``orsat`` when its optional dep is installed. The full
+        # implemented list now contains the ~90 rectpack variants too;
+        # those are useful as ranking-pool candidates, not as headline
+        # benchmark rows, so they're excluded by default.
+        strategies = [s for s in benchmark_strategies() if s != "orsat"]
 
     pdf_dir = None if args.no_pdf else output_dir
     print(

@@ -17,10 +17,12 @@ from cutnest.pack.cut_tree import (
     Region,
     build_cut_tree,
     count_cuts,
+    count_operations,
     iter_leaves,
     largest_offcut,
     recoverable_offcuts,
     recoverable_offcuts_per_sheet,
+    total_cut_length,
 )
 from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.waste import WasteStrategy
@@ -479,6 +481,156 @@ def test_count_cuts_kerf_default_matches_raw_node_count() -> None:
     # 1 separating cut + 1 kerf-peel = 2 raw branches.
     assert count_cuts(tree) == 2
     assert count_cuts(tree, kerf=2.2) == 1
+
+
+# ---------------------------------------------------------------------------
+# total_cut_length
+# ---------------------------------------------------------------------------
+
+
+def test_total_cut_length_zero_for_perfectly_packed_sheet() -> None:
+    # Single part exactly fills the sheet -> single PartLeaf, no
+    # CutBranch, no saw travel.
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 1000.0, 600.0)])
+    assert total_cut_length(build_cut_tree(sheet)) == 0.0
+
+
+def test_total_cut_length_zero_for_empty_sheet() -> None:
+    # Empty sheet collapses to a single EmptyLeaf; nothing to cut.
+    assert total_cut_length(build_cut_tree(_make_sheet([]))) == 0.0
+
+
+def test_total_cut_length_single_part_in_corner_sums_both_margin_peels() -> None:
+    # 200x100 part top-left of a 1000x600 sheet. The recovery peels
+    # the LARGEST margin first: bottom strip (1000x500 = 500_000) beats
+    # the right strip (800x600 = 480_000), so:
+    # Outer cut: horizontal at y=100 -> length = parent.length = 1000.
+    # Inner cut (within the top 1000x100 strip): vertical at x=200
+    # -> length = parent.width = 100.
+    # Total: 1000 + 100 = 1100.
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 200.0, 100.0)])
+    assert total_cut_length(build_cut_tree(sheet)) == 1100.0
+
+
+def test_total_cut_length_kerf_discounts_inter_part_sliver_peels() -> None:
+    # Three parts with 2.2 mm kerf gaps -> 2 separating cuts plus
+    # 2 kerf-peel sliver branches. Without discount, all four count;
+    # with discount, only the two real separating cuts.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=200.0, width=600.0),
+        _placement(1, x=202.2, y=0.0, length=200.0, width=600.0),
+        _placement(2, x=404.4, y=0.0, length=200.0, width=600.0),
+    ]
+    sheet = _make_sheet(parts, length=604.4, width=600.0)
+    tree = build_cut_tree(sheet)
+
+    # All four branches share axis "x" so each contributes the parent
+    # region's width (600). Raw total: 4 * 600 = 2400.
+    assert total_cut_length(tree) == 2400.0
+    # Kerf-discounted total: only the two real separating cuts count.
+    assert total_cut_length(tree, kerf=2.2) == 1200.0
+
+
+def test_total_cut_length_genuine_offcut_peel_kept_under_kerf_discount() -> None:
+    # A wide right-margin peel must NOT be discounted -- it's a real
+    # saw pass regardless of kerf setting.
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 200.0, 600.0)], length=1000.0, width=600.0)
+    tree = build_cut_tree(sheet)
+    # One vertical cut at x=200, length = parent.width = 600.
+    assert total_cut_length(tree) == 600.0
+    assert total_cut_length(tree, kerf=2.2) == 600.0
+
+
+# ---------------------------------------------------------------------------
+# count_operations
+# ---------------------------------------------------------------------------
+
+
+def test_count_operations_zero_for_perfectly_packed_sheet() -> None:
+    # Single part exactly fills the sheet -> no CutBranch -> no setups.
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 1000.0, 600.0)])
+    assert count_operations(build_cut_tree(sheet)) == 0
+
+
+def test_count_operations_zero_for_empty_sheet() -> None:
+    # Empty sheet collapses to a single EmptyLeaf; nothing to set up.
+    assert count_operations(build_cut_tree(_make_sheet([]))) == 0
+
+
+def test_count_operations_one_for_single_axis_chain() -> None:
+    # Three parts in a row, all separated by vertical (x-axis) cuts.
+    # Whole tree shares one axis -> one fence setup, one operation.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=200.0, width=600.0),
+        _placement(1, x=200.0, y=0.0, length=200.0, width=600.0),
+        _placement(2, x=400.0, y=0.0, length=200.0, width=600.0),
+    ]
+    sheet = _make_sheet(parts, length=600.0, width=600.0)
+    tree = build_cut_tree(sheet)
+    assert count_operations(tree) == 1
+
+
+def test_count_operations_shelf_layout_is_one_plus_strips_with_multiple_parts() -> None:
+    # Strict two-stage shelf layout: one y-cut splits the sheet into two
+    # strips. The top strip has two parts (one within-strip x-cut); the
+    # bottom strip has one part (no within-strip cuts).
+    #
+    # Operations:
+    #   - root y-cut (1 op)
+    #   - top strip's first x-cut flips axis (1 op)
+    #   - bottom strip has no further cuts
+    # Total: 2.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=300.0, width=200.0),  # top-left
+        _placement(1, x=300.0, y=0.0, length=300.0, width=200.0),  # top-right
+        _placement(2, x=0.0, y=200.0, length=600.0, width=400.0),  # bottom full-width
+    ]
+    sheet = _make_sheet(parts, length=600.0, width=600.0)
+    tree = build_cut_tree(sheet)
+    assert count_operations(tree) == 2
+
+
+def test_count_operations_deep_layout_counts_every_axis_flip() -> None:
+    # Two parts stacked top + one full-width to the right.
+    # Layout:
+    #   +----------+----------+
+    #   |  p0      |          |
+    #   +----------+   p2     |
+    #   |  p1      |          |
+    #   +----------+----------+
+    # Recovery: first cut splits left/right (vertical, x-axis).
+    # Left subregion has a horizontal split (y-axis) between p0 and p1.
+    # Right subregion is a single part leaf.
+    # Operations:
+    #   - root x-cut: 1 op
+    #   - inside left, y-cut flips axis: 1 op
+    # Total: 2.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=300.0, width=300.0),
+        _placement(1, x=0.0, y=300.0, length=300.0, width=300.0),
+        _placement(2, x=300.0, y=0.0, length=300.0, width=600.0),
+    ]
+    sheet = _make_sheet(parts, length=600.0, width=600.0)
+    tree = build_cut_tree(sheet)
+    assert count_operations(tree) == 2
+
+
+def test_count_operations_kerf_discounts_sliver_peel_branches() -> None:
+    # Same fixture as the count_cuts kerf-discount test: three parts in
+    # a row with kerf gaps. The kerf-peel branches share the same axis
+    # as their parent separating cut so they don't introduce flips in
+    # the first place -- but the discount still has to skip them so we
+    # don't return a different parent_axis to their surviving children.
+    parts = [
+        _placement(0, x=0.0, y=0.0, length=200.0, width=600.0),
+        _placement(1, x=202.2, y=0.0, length=200.0, width=600.0),
+        _placement(2, x=404.4, y=0.0, length=200.0, width=600.0),
+    ]
+    sheet = _make_sheet(parts, length=604.4, width=600.0)
+    tree = build_cut_tree(sheet)
+    # All x-axis cuts: one operation regardless of kerf discount.
+    assert count_operations(tree) == 1
+    assert count_operations(tree, kerf=2.2) == 1
 
 
 # ---------------------------------------------------------------------------

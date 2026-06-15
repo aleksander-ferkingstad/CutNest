@@ -20,17 +20,34 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.metrics import (
+    ease_rank_key,
+    largest_reusable_offcut_area,
     lex_rank_key,
     part_fit_count,
+    total_cut_length_mm,
+    total_cuts_count,
+    total_operations_count,
 )
 from cutnest.pack.registry import (
     get_strategy,
-    implemented_strategies,
     strategies_for,
 )
 from cutnest.render.pdf import render_pdf
 
-_STRATEGY_CHOICES = implemented_strategies()
+# Top-K rows shown in the ranking summary. The full pool can be ~95
+# strategies (the rectpack guillotine family contributes most of
+# them), so we cap the printed table at the first few and tell the
+# user how many we elided. Tweakable here without touching anything
+# else; tests assert against the header text, not the exact K.
+_RANKING_PRINT_TOP_K = 4
+
+# Strategy names that are *always* shown in the ranking table even if
+# they fall outside the top-K, and that ``--debug-pdfs`` always
+# renders. These are the hand-written / opt-in strategies whose
+# relative performance the user almost always wants to see; the
+# rectpack family is treated as a diverse ranking pool, not a list
+# of "canonical" choices.
+_CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "orsat"})
 
 
 @click.command()
@@ -76,12 +93,13 @@ _STRATEGY_CHOICES = implemented_strategies()
 @click.option(
     "--force-strategy",
     "force_strategy",
-    type=click.Choice(_STRATEGY_CHOICES),
+    type=str,
     default=None,
     hidden=True,
     help=(
         "Benchmarking only: skip the lex-rank picker and pin a single strategy. "
-        f"One of: {', '.join(_STRATEGY_CHOICES)}."
+        "Accepts any name from ``implemented_strategies()`` -- the rectpack "
+        "family alone contributes ~90 names so they're not enumerated here."
     ),
 )
 @click.option(
@@ -105,6 +123,21 @@ _STRATEGY_CHOICES = implemented_strategies()
         "Debug only: skip the cuts warm-start when running orsat. Useful for "
         "verifying CP-SAT's answer is independent of the heuristic; strictly "
         "worse than warm-started orsat at any finite time budget."
+    ),
+)
+@click.option(
+    "--rank-by",
+    "rank_by",
+    type=click.Choice(["default", "ease"]),
+    default="default",
+    help=(
+        "How to break ties when strategies tie on sheets used. "
+        "'default' = (sheets / fit / largest_reusable) -- prefer layouts "
+        "that leave the most usable scrap. "
+        "'ease' = (sheets / cuts / cut_length / fit / largest_reusable) -- "
+        "prefer layouts that are quicker and less error-prone at the saw. "
+        "Sheet count is always the primary key; this flag never trades "
+        "material for cut-ease."
     ),
 )
 @click.option(
@@ -136,6 +169,7 @@ def main(
     force_strategy: str | None,
     orsat_budget_cli: float | None,
     orsat_no_warm_start: bool,
+    rank_by: str,
     debug_pdfs: bool,
     verbose: bool,
 ) -> None:
@@ -172,6 +206,9 @@ def main(
         try:
             candidates: list[Strategy] = [get_strategy(pinned)]
         except ValueError as e:
+            # ``click.Choice`` used to gate this with a generic 'invalid
+            # choice' message; we now accept any string and validate
+            # here so the help text doesn't have to enumerate ~95 names.
             click.echo(f"error: {e}", err=True)
             sys.exit(2)
         if pinned == "orsat" and orsat_no_warm_start:
@@ -198,12 +235,16 @@ def main(
                 orsat.warm_start = False  # pyright: ignore[reportAttributeAccessIssue]
             candidates.append(orsat)
 
-    # Run every candidate, then rank by (sheets, -fit_count, -largest_area):
-    # fewer sheets first, then more part-template fits in recoverable
-    # scrap, then bigger single reusable offcut. Python's stable sort
-    # preserves the registry's preferred-first order on ties.
+    # Run every candidate, then rank by the active key. Sheet count is
+    # always primary, so this never trades material for tiebreaker
+    # signals. The default key prefers usable scrap shape; ``--rank-by
+    # ease`` swaps in (cuts, cut_length) ahead of the scrap signals
+    # for operators who'd rather have a faster, less error-prone job
+    # at the saw when sheet count is already tied. Python's stable
+    # sort preserves the registry's preferred-first order on ties.
+    key_fn = ease_rank_key if rank_by == "ease" else lex_rank_key
     ranked = [(strat, strat.solve(plan, options)) for strat in candidates]
-    ranked.sort(key=lambda pair: lex_rank_key(pair[1], project, options))
+    ranked.sort(key=lambda pair: key_fn(pair[1], project, options))
     _, solution = ranked[0]
 
     out_path = output if output is not None else project_file.with_suffix(".pdf")
@@ -218,13 +259,18 @@ def main(
         for p in dxf_files:
             click.echo(f"wrote {p}")
 
-    # Debug fan-out: render the losing candidates next to the winner so
-    # they can be diffed visually. Naturally a no-op when only one
-    # candidate ran (pinned), since ``ranked[1:]`` is empty. Suffix
-    # keeps the winner at the user-requested path so non-debug callers
-    # see no surprises.
+    # Debug fan-out: render the losing canonical candidates next to
+    # the winner so they can be diffed visually. Naturally a no-op
+    # when only one candidate ran (pinned), since ``ranked[1:]`` is
+    # empty. Limited to the canonical set (cuts/waste/orsat) because
+    # the rectpack family contributes ~90 losers, which would
+    # explode debug-pdf output without much added insight. Suffix
+    # keeps the winner at the user-requested path so non-debug
+    # callers see no surprises.
     if debug_pdfs:
         for loser_strat, loser_solution in ranked[1:]:
+            if loser_strat.name not in _CANONICAL_STRATEGIES:
+                continue
             loser_path = out_path.with_stem(f"{out_path.stem}.{loser_strat.name}")
             render_pdf(loser_solution, project, loser_path)
             click.echo(f"wrote {loser_path}")
@@ -300,14 +346,59 @@ def main(
     # If more than one strategy ran, expose the full ranking so the
     # user can see how close the runner-up came. Helpful for debugging
     # "why did it pick this one?" and for spotting when one strategy
-    # is silently dominating the suite. The tuple is the same one the
-    # sort used: sheets / fit_count / largest_reusable_area_mm^2.
+    # is silently dominating the suite. All metrics are always shown
+    # so cross-strategy comparison doesn't require a second run; the
+    # column order tracks the active ``--rank-by`` so the tiebreakers
+    # actually in use sit just after sheet count. With the rectpack
+    # family the pool is large, so we cap the table at the first
+    # ``_RANKING_PRINT_TOP_K`` rows and print a count for the rest.
     if len(ranked) > 1:
-        click.echo("  strategy ranking (sheets / fit / largest_reusable):")
-        for i, (strat, sol) in enumerate(ranked):
-            sheets_n, neg_fit, neg_area = lex_rank_key(sol, project, project.options)
-            marker = "*" if i == 0 else " "
-            click.echo(f"   {marker} {strat.name}: {sheets_n} / {-neg_fit} / {-neg_area:.0f} mm^2")
+        if rank_by == "ease":
+            click.echo(
+                "  strategy ranking by ease "
+                "(sheets / operations / cuts / cut_len / fit / largest_reusable):"
+            )
+        else:
+            click.echo(
+                "  strategy ranking "
+                "(sheets / fit / largest_reusable / operations / cuts / cut_len):"
+            )
+        top_k = ranked[:_RANKING_PRINT_TOP_K]
+        # Always append rows for canonical strategies that fell
+        # outside the top-K, so the user can see how cuts/waste/orsat
+        # compare even when the rectpack family dominates the head
+        # of the list. Preserves original rank order in each group.
+        top_k_names = {pair[0].name for pair in top_k}
+        canonical_extras = [
+            pair
+            for pair in ranked
+            if pair[0].name in _CANONICAL_STRATEGIES and pair[0].name not in top_k_names
+        ]
+        shown = top_k + canonical_extras
+        hidden_count = len(ranked) - len(shown)
+        winner_strategy = ranked[0][0]
+        for strat, sol in shown:
+            sheets_n = sol.sheets_used
+            fit = part_fit_count(sol, project, project.options)
+            area = largest_reusable_offcut_area(sol, project.options)
+            ops = total_operations_count(sol, project.options)
+            cuts = total_cuts_count(sol, project.options)
+            length = total_cut_length_mm(sol, project.options)
+            marker = "*" if strat is winner_strategy else " "
+            if rank_by == "ease":
+                click.echo(
+                    f"   {marker} {strat.name}: "
+                    f"{sheets_n} / {ops} / {cuts} / {length:.0f} mm / "
+                    f"{fit} / {area:.0f} mm^2"
+                )
+            else:
+                click.echo(
+                    f"   {marker} {strat.name}: "
+                    f"{sheets_n} / {fit} / {area:.0f} mm^2 / "
+                    f"{ops} / {cuts} / {length:.0f} mm"
+                )
+        if hidden_count > 0:
+            click.echo(f"   ... and {hidden_count} more candidate(s)")
 
     if verbose:
         for sheet in solution.sheets:

@@ -17,8 +17,11 @@ from dataclasses import dataclass
 from cutnest.model import Grain, Options, Project
 from cutnest.pack.base import Solution
 from cutnest.pack.cut_tree import (
+    count_cuts_per_sheet,
+    count_operations_per_sheet,
     largest_offcut_per_sheet,
     recoverable_offcuts_per_sheet,
+    total_cut_length_per_sheet,
 )
 
 
@@ -159,6 +162,87 @@ def lex_rank_key(solution: Solution, project: Project, options: Options) -> tupl
     """
     return (
         solution.sheets_used,
+        -part_fit_count(solution, project, options),
+        -largest_reusable_offcut_area(solution, options),
+    )
+
+
+def total_cuts_count(solution: Solution, options: Options) -> int:
+    """Sum of saw passes across all sheets, kerf-sliver discounted.
+
+    Second ease-tiebreaker in :func:`ease_rank_key` after sheet count
+    and setup operations: when two layouts tie on sheets and ops, the
+    one with fewer physical cuts wins. ``options.kerf`` is passed
+    through so the count reflects real saw passes rather than
+    tree-node bookkeeping.
+    """
+    return sum(c for _, c in count_cuts_per_sheet(solution.sheets, kerf=options.kerf))
+
+
+def total_operations_count(solution: Solution, options: Options) -> int:
+    """Sum of distinct setup operations across all sheets.
+
+    First ease-tiebreaker in :func:`ease_rank_key` after sheet count.
+    An *operation* is a maximal subtree of the guillotine cut tree
+    whose internal cuts all share an axis -- physically, one fence
+    setup followed by one or more parallel rips. Setup time dominates
+    cut time on every human-operated saw, so operations is the
+    strongest operator-effort signal we have.
+
+    Ordering choice: operations sits *above* :func:`total_cuts_count`
+    in the ease key because a shelf layout with 30 cuts and 5
+    operations is much easier at the saw than a deep guillotine
+    layout with 25 cuts and 12 operations, even though the latter
+    has fewer cuts. ``options.kerf`` is forwarded so kerf-thin
+    sliver peels don't fake up phantom operations.
+    """
+    return sum(ops for _, ops in count_operations_per_sheet(solution.sheets, kerf=options.kerf))
+
+
+def total_cut_length_mm(solution: Solution, options: Options) -> float:
+    """Sum of saw travel (mm) across all sheets, kerf-sliver discounted.
+
+    Third ease-tiebreaker in :func:`ease_rank_key`. Two layouts can
+    tie on cut count but differ in travel: a layout that rips the
+    full sheet length to make strips first costs less saw travel
+    than one that interleaves short crosscuts with long rips, even
+    when the cut count is identical.
+    """
+    return sum(
+        length for _, length in total_cut_length_per_sheet(solution.sheets, kerf=options.kerf)
+    )
+
+
+def ease_rank_key(
+    solution: Solution, project: Project, options: Options
+) -> tuple[int, int, int, float, int, float]:
+    """Lex-rank key that prioritises ease of cutting over scrap shape.
+
+    Tuple is
+    ``(sheets_used, total_operations, total_cuts, total_cut_length_mm,
+       -part_fit_count, -largest_reusable_area)`` -- smaller is better.
+
+    Sheet count stays the primary key: this never trades material for
+    cut-ease. It only changes how ties on sheets are broken, swapping
+    in (fewer operations, fewer cuts, less saw travel) ahead of the
+    scrap-shape signals.
+
+    Operations is the structural-easiness signal that distinguishes
+    shelf-shaped layouts from deep guillotine layouts even when they
+    tie on cut count. It sits above raw cut count because setup time
+    dominates cut time at every human-operated saw.
+
+    Use case: when several strategies pack onto the same number of
+    sheets, the operator usually prefers the layout that's faster and
+    less error-prone at the saw, even if the offcut shape is slightly
+    worse. Pair this key with the layout by passing ``--rank-by ease``
+    on the CLI.
+    """
+    return (
+        solution.sheets_used,
+        total_operations_count(solution, options),
+        total_cuts_count(solution, options),
+        total_cut_length_mm(solution, options),
         -part_fit_count(solution, project, options),
         -largest_reusable_offcut_area(solution, options),
     )

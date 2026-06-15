@@ -15,9 +15,13 @@ from cutnest.expand import PartInstance
 from cutnest.model import Project
 from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.metrics import (
+    ease_rank_key,
     largest_reusable_offcut_area,
     lex_rank_key,
     part_fit_count,
+    total_cut_length_mm,
+    total_cuts_count,
+    total_operations_count,
 )
 
 
@@ -268,3 +272,148 @@ def test_lex_rank_key_orders_by_sheets_then_fit_then_area() -> None:
         key=lambda pair: lex_rank_key(pair[1], project, project.options),
     )
     assert [name for name, _ in ranked] == ["a", "b", "c"]
+
+
+# ---------------------------------------------------------------------------
+# total_cuts_count / total_cut_length_mm / total_operations_count
+# ---------------------------------------------------------------------------
+
+
+def test_total_cuts_count_sums_kerf_discounted_passes_across_sheets() -> None:
+    # Two sheets each with one corner-placed part: every sheet has 2
+    # margin peels (right + bottom), so the total is 4.
+    project = _project([{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}])
+    s1 = _sheet([_placement(0.0, 0.0, 200.0, 100.0)])
+    s2 = _sheet([_placement(0.0, 0.0, 200.0, 100.0)])
+    assert total_cuts_count(_solution(s1, s2), project.options) == 4
+
+
+def test_total_cut_length_mm_sums_per_sheet_travel() -> None:
+    # Single sheet with a 200x100 corner part. Recovery peels the
+    # bottom margin first (largest), giving:
+    # Outer cut: horizontal, length = sheet.length = 1000.
+    # Inner cut inside the top 1000x100 strip: vertical, length = 100.
+    # Total: 1100 mm of saw travel.
+    project = _project([{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}])
+    sheet = _sheet([_placement(0.0, 0.0, 200.0, 100.0)])
+    assert total_cut_length_mm(_solution(sheet), project.options) == 1100.0
+
+
+def test_total_operations_count_sums_setups_across_sheets() -> None:
+    # Two sheets each with one corner-placed part. Each sheet's tree
+    # is a horizontal outer cut (y-axis) followed by a vertical inner
+    # cut (x-axis) inside the resulting strip -- two distinct
+    # operations per sheet, four total.
+    project = _project([{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}])
+    s1 = _sheet([_placement(0.0, 0.0, 200.0, 100.0)])
+    s2 = _sheet([_placement(0.0, 0.0, 200.0, 100.0)])
+    assert total_operations_count(_solution(s1, s2), project.options) == 4
+
+
+def test_total_operations_count_collapses_same_axis_chain_to_one() -> None:
+    # Three parts in a row separated only by x-axis cuts plus a
+    # right-margin x-axis peel: every branch shares one axis so the
+    # whole sheet is one setup.
+    project = _project([{"name": "p", "length": 200.0, "width": 600.0, "quantity": 3}])
+    sheet = _sheet(
+        [
+            _placement(0.0, 0.0, 200.0, 600.0),
+            _placement(200.0, 0.0, 200.0, 600.0),
+            _placement(400.0, 0.0, 200.0, 600.0),
+        ]
+    )
+    assert total_operations_count(_solution(sheet), project.options) == 1
+
+
+# ---------------------------------------------------------------------------
+# ease_rank_key
+# ---------------------------------------------------------------------------
+
+
+def test_ease_rank_key_keeps_sheets_primary() -> None:
+    # A second sheet costs more than any cut-ease win can buy back:
+    # the one-sheet solution must rank ahead of the two-sheet one
+    # even though the two-sheet solution makes zero cuts.
+    project = _project([{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}])
+    one_sheet = _solution(_sheet([_placement(0.0, 0.0, 200.0, 100.0)]))
+    two_perfect_sheets = _solution(
+        _sheet([_placement(0.0, 0.0, 1000.0, 600.0)]),
+        _sheet([_placement(0.0, 0.0, 1000.0, 600.0)]),
+    )
+    assert ease_rank_key(one_sheet, project, project.options) < ease_rank_key(
+        two_perfect_sheets, project, project.options
+    )
+
+
+def test_ease_rank_key_breaks_sheet_ties_by_fewer_operations() -> None:
+    # Same one-sheet count for both. Perfectly packed has 0 operations;
+    # the corner-placed version has 2 (a y-axis margin peel and then
+    # an x-axis split inside the resulting strip). Ease key picks the
+    # perfectly packed one on the operations tier.
+    project = _project([{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}])
+    perfect = _solution(_sheet([_placement(0.0, 0.0, 1000.0, 600.0)]))
+    needs_peel = _solution(_sheet([_placement(0.0, 0.0, 200.0, 100.0)]))
+
+    key_perfect = ease_rank_key(perfect, project, project.options)
+    key_peel = ease_rank_key(needs_peel, project, project.options)
+    # Sheet count ties at 1; operations differ (0 < 2).
+    assert key_perfect[0] == key_peel[0]
+    assert key_perfect[1] < key_peel[1]
+    assert key_perfect < key_peel
+
+
+def test_ease_rank_key_breaks_operation_ties_by_fewer_cuts() -> None:
+    # Two single-sheet solutions that both pack parts in a single
+    # x-axis chain (so each has exactly one operation), but with
+    # different cut counts.
+    # Sol A: 3 parts in a row -> 2 separating x-cuts + 1 right-margin
+    #   x-peel = 3 cuts, axis-x only -> 1 operation.
+    # Sol B: 2 parts in a row -> 1 separating x-cut + 1 right-margin
+    #   x-peel = 2 cuts, axis-x only -> 1 operation.
+    project = _project([{"name": "p", "length": 50.0, "width": 50.0, "quantity": 1}])
+    sol_many_cuts = _solution(
+        _sheet(
+            [
+                _placement(0.0, 0.0, 200.0, 600.0),
+                _placement(200.0, 0.0, 200.0, 600.0),
+                _placement(400.0, 0.0, 200.0, 600.0),
+            ]
+        )
+    )
+    sol_few_cuts = _solution(
+        _sheet(
+            [
+                _placement(0.0, 0.0, 200.0, 600.0),
+                _placement(200.0, 0.0, 200.0, 600.0),
+            ]
+        )
+    )
+
+    key_few = ease_rank_key(sol_few_cuts, project, project.options)
+    key_many = ease_rank_key(sol_many_cuts, project, project.options)
+    assert key_few[0] == key_many[0]  # sheets tie
+    assert key_few[1] == key_many[1]  # operations tie
+    assert key_few[2] < key_many[2]  # cut counts differ
+    assert key_few < key_many
+
+
+def test_ease_rank_key_breaks_cut_ties_by_shorter_travel() -> None:
+    # Two solutions of one sheet each, both with exactly one cut and
+    # one operation.
+    # Solution A: a 100x600 part flush left -> one vertical (x-axis)
+    #   cut at x=100, length = sheet width = 600 mm of travel.
+    # Solution B: a 1000x100 part flush top -> one horizontal (y-axis)
+    #   cut at y=100, length = sheet length = 1000 mm of travel.
+    # Same sheet count, same operation count, same cut count;
+    # B has longer travel -> A wins.
+    project = _project([{"name": "p", "length": 50.0, "width": 50.0, "quantity": 1}])
+    sol_short = _solution(_sheet([_placement(0.0, 0.0, 100.0, 600.0)]))
+    sol_long = _solution(_sheet([_placement(0.0, 0.0, 1000.0, 100.0)]))
+
+    key_short = ease_rank_key(sol_short, project, project.options)
+    key_long = ease_rank_key(sol_long, project, project.options)
+    assert key_short[0] == key_long[0]  # sheets tie
+    assert key_short[1] == key_long[1]  # operations tie
+    assert key_short[2] == key_long[2]  # cut counts tie
+    assert key_short[3] < key_long[3]  # travel differs
+    assert key_short < key_long

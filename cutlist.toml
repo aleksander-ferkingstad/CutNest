@@ -14,10 +14,10 @@ material  = "plywood"
 length    = 2420
 width     = 1200
 thickness = 18
-quantity  = 19       # carcasses + drawers + 4 floor-to-ceiling cabinets;
-                     # each tall side panel pretty much fills a sheet, so
-                     # the 4 tall cabinets add ~7 sheets on top of the
-                     # base run (18 used + 1 spare for solver variance).
+quantity  = 20       # carcasses + drawers + 4 floor-to-ceiling cabinets:
+                     # `cuts` fits everything in 18 sheets; `waste` (the
+                     # other shipped strategy) needs 19 -- size for the
+                     # weaker strategy + 1 spare for solver variance.
 # grain   = "length"    # optional: face grain runs along "length" or "width"
 # cost    = 450         # optional: per-sheet cost, surfaced as a total in the
                         # CLI summary; not currently a ranking signal.

@@ -47,10 +47,13 @@ def test_cli_unknown_force_strategy_rejected_by_click(tmp_path: Path) -> None:
         ],
     )
 
-    # click rejects values that aren't in the Choice list at parse time
-    # with usage-error exit code 2.
+    # ``--force-strategy`` accepts any string (the registry now ships
+    # ~95 names from the rectpack family, too many for a click.Choice
+    # ``--help`` dump), so validation happens inside ``main()`` against
+    # ``implemented_strategies()`` and surfaces as a usage-error exit
+    # code 2 with an "unknown strategy" message.
     assert result.exit_code == 2
-    assert "Invalid value for '--force-strategy'" in result.output
+    assert "unknown strategy" in result.output
 
 
 def test_cli_default_runs_all_strategies_and_prints_ranking(tmp_path: Path) -> None:
@@ -61,9 +64,29 @@ def test_cli_default_runs_all_strategies_and_prints_ranking(tmp_path: Path) -> N
     result = runner.invoke(main, [str(REPO_ROOT / "cutlist.toml"), "-o", str(tmp_path / "x.pdf")])
 
     assert result.exit_code == 0, result.output
-    assert "strategy ranking (sheets / fit / largest_reusable):" in result.output
+    # Header now also lists the always-printed ease columns after the
+    # primary tiebreakers; match the stable prefix instead of pinning
+    # the trailing punctuation.
+    assert "strategy ranking (sheets / fit / largest_reusable" in result.output
     # Both shipped guillotine strategies appear, with the winning row
     # marked '*'.
+    assert "cuts:" in result.output
+    assert "waste:" in result.output
+    assert "*" in result.output
+
+
+def test_cli_rank_by_ease_swaps_ranking_header_and_pick(tmp_path: Path) -> None:
+    # `--rank-by ease` keeps sheet count primary but swaps in
+    # (cuts, cut_length) as the next tiebreakers, so the header
+    # reorders to reflect the active key.
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [str(REPO_ROOT / "cutlist.toml"), "-o", str(tmp_path / "x.pdf"), "--rank-by", "ease"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "strategy ranking by ease (sheets / operations / cuts / cut_len /" in result.output
     assert "cuts:" in result.output
     assert "waste:" in result.output
     assert "*" in result.output
@@ -189,8 +212,20 @@ def test_cli_version_flag() -> None:
 
 def test_cli_surfaces_total_cost_when_priced(tmp_path: Path) -> None:
     project_src = (REPO_ROOT / "cutlist.toml").read_text()
-    # Inject cost into the first [stock.*] block.
-    patched = project_src.replace("quantity  = 10", "quantity  = 10\ncost      = 450", 1)
+    # Inject a cost line into every [stock.*] block. `total_cost` only
+    # reports a number when *every* stock used by the solution is
+    # priced, and the example TOML now uses both plywood and hardboard
+    # for the drawer bottoms -- so pricing only one stock would still
+    # render the field as None.
+    patched = project_src.replace(
+        "[stock.plywood-18mm]\n",
+        "[stock.plywood-18mm]\ncost      = 450\n",
+        1,
+    ).replace(
+        "[stock.hardboard-6mm]\n",
+        "[stock.hardboard-6mm]\ncost      = 80\n",
+        1,
+    )
     proj = tmp_path / "priced.toml"
     proj.write_text(patched)
 

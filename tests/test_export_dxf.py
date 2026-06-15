@@ -231,12 +231,12 @@ def test_write_dxf_skips_unplaced_parts(tmp_path: Path) -> None:
     """Unplaced parts have no position. They must not produce DXF
     files or geometry; CSV / PDF already record them."""
     project = load_project(REPO_ROOT / "cutlist.toml")
-    # Force unplaced parts by stripping stock down to one sheet.
-    only_one_stock = next(iter(project.stock))
-    project.stock[only_one_stock].quantity = 1
-    for sid in list(project.stock):
-        if sid != only_one_stock:
-            project.stock.pop(sid)
+    # Force unplaced parts by shrinking every stock to a single sheet.
+    # Dropping the secondary stock outright would break parts that
+    # explicitly target it (e.g. hardboard drawer bottoms) -- expand
+    # fails with KeyError before the strategy runs.
+    for stock in project.stock.values():
+        stock.quantity = 1
 
     solution = CutsStrategy().solve(expand(project), project.options)
     assert solution.unplaced, "test setup expected at least one unplaced part"

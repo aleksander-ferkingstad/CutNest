@@ -289,6 +289,114 @@ def count_cuts_per_sheet(sheets: Iterable[Sheet], *, kerf: float = 0.0) -> list[
     return [(sheet, count_cuts(build_cut_tree(sheet), kerf=kerf)) for sheet in sheets]
 
 
+def total_cut_length(tree: CutNode, *, kerf: float = 0.0) -> float:
+    """Total saw travel (mm) represented by ``tree``.
+
+    Sums the cut span across every :class:`CutBranch`. For axis ``"x"``
+    the cut runs along the y direction so its length is the parent
+    region's width; for axis ``"y"`` the length is the parent region's
+    length.
+
+    With ``kerf > 0`` the same sliver-peel discount as
+    :func:`count_cuts` applies — a branch that just isolates a
+    kerf-thin empty sliver doesn't add to the travel because its
+    blade pass was already made by the parent separating cut.
+
+    Returns ``0.0`` for sheets that are a single leaf (perfectly
+    filled or completely empty), matching :func:`count_cuts`.
+    """
+    if not isinstance(tree, CutBranch):
+        return 0.0
+    inner = total_cut_length(tree.first, kerf=kerf) + total_cut_length(tree.second, kerf=kerf)
+    if kerf > 0 and _is_kerf_sliver_peel(tree, kerf):
+        return inner
+    span = tree.region.width if tree.axis == "x" else tree.region.length
+    return span + inner
+
+
+def total_cut_length_per_sheet(
+    sheets: Iterable[Sheet], *, kerf: float = 0.0
+) -> list[tuple[Sheet, float]]:
+    """Apply :func:`total_cut_length` to every sheet, preserving input order.
+
+    Builds the cut tree once per sheet. Returns ``(sheet, length_mm)``
+    pairs. Pass ``kerf`` from the project options to discount the
+    kerf-thin sliver peels between adjacent parts.
+    """
+    return [(sheet, total_cut_length(build_cut_tree(sheet), kerf=kerf)) for sheet in sheets]
+
+
+def count_operations(tree: CutNode, *, kerf: float = 0.0) -> int:
+    """Count distinct setup operations needed to execute ``tree``.
+
+    An *operation* is a maximal subtree whose internal cuts all share
+    the same axis. Physically: one fence setup followed by one or
+    more parallel rip cuts. Concretely we count branches whose axis
+    differs from their parent's (the root always starts an operation
+    since it has no parent).
+
+    Worked examples:
+
+    * **Strict two-stage shelf.** Root is a y-cut splitting the sheet
+      into strips; each strip's internal cuts are all x-cuts. Total
+      ops = ``1`` (root + same-axis children) ``+ S`` where ``S`` is
+      the number of strips that contain more than one part (each
+      such strip flips the axis once when its first within-strip
+      cut appears).
+    * **Deep n-stage guillotine.** A layout that alternates ``y -> x
+      -> y -> x`` along a single root-to-leaf path racks up an
+      operation at every flip, easily exceeding the cut count.
+
+    This is the *structural* easiness signal that distinguishes
+    shelf-shaped layouts from deep guillotine layouts even when they
+    tie on cut count: setup time dominates cut time at every human-
+    operated saw, so fewer operations is a stronger preference than
+    fewer cuts.
+
+    With ``kerf > 0`` the same sliver-peel discount as
+    :func:`count_cuts` applies — a branch that just isolates a
+    kerf-thin empty sliver isn't a real saw pass, so it can't be a
+    real operation either. The branch is skipped and its surviving
+    child inherits the parent's axis for the recursion (so the
+    discounted branch doesn't accidentally introduce a phantom flip).
+
+    Returns 0 for sheets that are a single leaf (perfectly filled
+    or completely empty), matching :func:`count_cuts`: nothing to
+    cut, nothing to set up.
+    """
+    return _count_operations(tree, parent_axis=None, kerf=kerf)
+
+
+def count_operations_per_sheet(
+    sheets: Iterable[Sheet], *, kerf: float = 0.0
+) -> list[tuple[Sheet, int]]:
+    """Apply :func:`count_operations` to every sheet, preserving input order.
+
+    Builds the cut tree once per sheet. Returns ``(sheet, ops)`` pairs.
+    Pass ``kerf`` from the project options to discount the kerf-thin
+    sliver peels that don't represent real saw operations.
+    """
+    return [(sheet, count_operations(build_cut_tree(sheet), kerf=kerf)) for sheet in sheets]
+
+
+def _count_operations(tree: CutNode, *, parent_axis: Literal["x", "y"] | None, kerf: float) -> int:
+    if not isinstance(tree, CutBranch):
+        return 0
+    if kerf > 0 and _is_kerf_sliver_peel(tree, kerf):
+        # The sliver-peel branch isn't a real saw pass; recurse into
+        # the surviving child with the *parent's* axis still in
+        # effect so we don't synthesize a flip out of bookkeeping.
+        return _count_operations(
+            tree.first, parent_axis=parent_axis, kerf=kerf
+        ) + _count_operations(tree.second, parent_axis=parent_axis, kerf=kerf)
+    new_op = 1 if tree.axis != parent_axis else 0
+    return (
+        new_op
+        + _count_operations(tree.first, parent_axis=tree.axis, kerf=kerf)
+        + _count_operations(tree.second, parent_axis=tree.axis, kerf=kerf)
+    )
+
+
 def _is_kerf_sliver_peel(branch: CutBranch, kerf: float) -> bool:
     """True iff the branch just isolates a kerf-thin empty sliver.
 
