@@ -39,10 +39,12 @@ CP-SAT parallelises its own search in C++ (with the GIL released), so
 ``num_search_workers`` is set to the core count: the time budget buys
 parallel search rather than single-threaded search.
 
-The objective is :math:`\\min \\sum_s use[s]` (minimise sheets used).
-The CLI's rank key handles the secondary tiebreaks post-hoc — when
-CP-SAT ties cuts on sheets but loses on the tiebreak, the orchestrator
-picks cuts.
+The objective is lexicographic: primary :math:`\\min \\sum_s use[s]`
+(sheets used), secondary :math:`\\min \\sum_{s,h} shelf\_height[s][h]`
+(total shelf height = waste proxy).  One fewer sheet always beats any
+packing-density gain.  When CP-SAT ties cuts on sheet count, the
+secondary objective still squeezes wasted space rather than returning
+the warm-start layout unchanged.
 """
 
 from __future__ import annotations
@@ -285,8 +287,32 @@ def _solve_stock(
     for s in range(m_max - 1):
         model.add(use[s] >= use[s + 1])
 
-    # Objective: minimise sheets used.
-    model.minimize(sum(use))
+    # Four-level lexicographic objective encoded as a weighted sum.
+    # Each weight is strictly larger than the maximum value of all
+    # lower-priority terms combined, so no combination of lower-level
+    # gains can ever flip a higher-level decision.
+    #
+    # Level 1 (sheets):    minimise sheets used — primary goal.
+    # Level 2 (height):    minimise total shelf height — maximises the
+    #                      full-width bottom-strip reusable offcut.
+    # Level 3 (ease):      minimise active shelf count — fewer horizontal
+    #                      saw passes, easier to cut.
+    # Level 4 (rightmost): minimise sum of rightmost part edges — pushes
+    #                      parts left, maximises right-side offcuts.
+    w4 = n * usable_l + 1
+    w3 = (m_max * h_max) * w4 + 1
+    w2 = (m_max * h_max * usable_w) * w3 + 1
+
+    obj_height   = sum(shelf_height[s][h] for s in range(m_max) for h in range(h_max))
+    obj_ease     = sum(shelf_active[s][h] for s in range(m_max) for h in range(h_max))
+    obj_rightmost = sum(pos_x[i] + part_l[i] for i in range(n))
+
+    model.minimize(
+        sum(use) * w2
+        + obj_height * w3
+        + obj_ease * w4
+        + obj_rightmost
+    )
 
     # Warm-start hints from the cuts solution.
     if warm_sheets is not None:
