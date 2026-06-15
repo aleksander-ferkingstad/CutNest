@@ -31,9 +31,26 @@ consequence of where you are in this matrix.
 
 - **Primary** key is identical in every cell: `(sheets)`, or `(cost)` when stock
   is priced. We never trade a sheet for a secondary gain.
-- **Secondary** key is selected by `objective`:
-  - `ease`  → `(operations, cuts, saw_travel, …)` — guillotine-aware (cut tree).
-  - `yield` → `(reusable-scrap fit, largest reusable offcut, …)`.
+- **Secondary** key leads with **consolidation** in *both* objectives, because
+  at equal sheet count the total waste area is fixed, so the only economic lever
+  is the *shape* of the leftover: a near-full recovered piece (≈ a sheet you
+  didn't cut, ~4K NOK for birch) beats the same area scattered as confetti. The
+  lead key is `-reuse_value` — each offcut's area weighted by a reusability
+  factor `f ∈ [0,1]` (0 below `min_reusable_side`, → 1 for big square-ish
+  pieces; see `metrics.reusable_value`). Summing *weighted* area neither
+  over-rewards marginal strips nor ignores total area for one photogenic big
+  piece. `-largest_reusable` is the next key (a deterministic tiebreaker). The
+  objectives then differ only in the tail:
+  - `ease`  → `(-reuse_value, -largest, operations, cuts, saw_travel)` —
+    guillotine cut tree; saw-effort terms break consolidation ties.
+  - `yield` → `(-reuse_value, -largest, -part_fit)` — `part_fit` is the
+    *lowest* key on purpose: it counts (template × offcut) pairs, so it rewards
+    fragmentation and must never outrank the weighted-value signal.
+  - The reusability factor `f` is a deliberately simple, demand-free heuristic
+    (tunable curve constants). The principled upgrade path is to replace `f`
+    with a **job-history demand estimate** — the deferred demand-profile feature
+    — which is the only way to make "usable" workshop-correct rather than
+    assumed.
 - **Constraint** decides which layouts are legal and which solvers may run.
 
 This keeps three concerns separate that today are tangled inside each "strategy":
@@ -125,9 +142,18 @@ ranking after the fact.
 
 ### 4.4 Metrics organized by tier (`pack/metrics.py`)
 - **Primary:** `sheets_used`, or `total_cost` when every used stock is priced.
-- **Secondary — ease (guillotine):** `operations`, `cuts`, `saw_travel` from the
-  cut tree. (Free/CNC ease — toolpath length, pierces — is a future metric.)
-- **Secondary — yield:** reusable-scrap `part_fit`, `largest_reusable_offcut`.
+- **Secondary lead (both objectives):** `reuse_value` — reusability-weighted
+  offcut area (`Σ area·f`, `f ∈ [0,1]`; see §4.1), then `largest_reusable_offcut`
+  as a tiebreaker. `min_reusable_side` defaults to **100 mm** so kerf slivers
+  score `f = 0` instead of masquerading as reusable scrap. `total_reusable_offcut`
+  (unweighted binary total) and `largest_reusable_offcut` remain available
+  metrics — `reuse_value` is the generalisation (binary total = `f` as a step,
+  largest = single best piece).
+- **Secondary — ease tail (guillotine):** `operations`, `cuts`, `saw_travel`
+  from the cut tree. (Free/CNC ease — toolpath length, pierces — is a future
+  metric.)
+- **Secondary — yield tail:** reusable-scrap `part_fit` (lowest priority —
+  fragmentation-biased, see §4.1).
 - Rank keys: `ease_rank_key`, `yield_rank_key`; both crash-safe (a
   non-reconstructable layout sorts last).
 
@@ -173,24 +199,58 @@ Make the axes first-class and serve `guillotine + ease` cleanly.
   (outer over strips, inner over rips); kerf reserved as in `cuts`; rotation +
   grain folded into the orientation set. 1 mm resolution.
 - [`colgen.py`](../src/cutnest/pack/colgen.py) — `ColgenStrategy`: GLOP
-  restricted master, warm-started from `cuts` columns + per-type singletons,
-  CG loop driven by the pricer's duals, integer recovery via CP-SAT over the
-  generated columns. Carries `Solution.lower_bound` (ceil of the LP value).
+  restricted master, **column pool seeded from every shipped guillotine
+  heuristic** (`cuts`, `waste`, curated `rect-*`) plus per-type singletons, CG
+  loop driven by the pricer's duals, lexicographic integer recovery via CP-SAT
+  (min sheets, then operations). Carries `Solution.lower_bound`.
+- Columns store **absolute placed slots** (`_PlacedSlot`), so n-stage seed
+  layouts decode back to their exact valid geometry — no re-flow. This is what
+  lets the seeds come from any packer safely.
 - Registered as the opt-in `colgen` engine (gated on the `ortools` extra);
   `--orsat-budget SECONDS` now adds **colgen** to the ranking. `orsat`
-  (monolithic CP-SAT) stays reachable via `--force-strategy orsat` for
-  comparison but is no longer the auto-added engine.
+  (monolithic CP-SAT) stays reachable via `--force-strategy orsat`.
 - CLI prints the certificate: *"optimality: proven optimal (N sheets)"* or
   *"lower bound M (gap …)"*.
-- **Verified**: colgen is never worse than `cuts` on any bench project, places
-  all parts with valid guillotine geometry, and **beats `cuts` on huge-job
-  (96 vs 97, proven optimal)**.
+- **Verified** (all 11 bench projects, valid guillotine geometry, all parts
+  placed): colgen is **≥ the best of the whole guillotine pool everywhere**,
+  **beats it on huge-job (96 vs 97, proven optimal)**, and matches the pool's
+  n-stage wins (with-oversize 3, grain-locked 4) that two-stage colgen alone
+  missed — because those layouts are now seed columns.
 
-Deferred from Phase 2 (documented, not built): full branch-and-price (the
-integer recovery is over generated columns only, so a ≤1-sheet integrality gap
-can remain — seen on `with-oversize`/`grain-locked`, where the `rect-*`/`waste`
-n-stage layouts in the pool still win); per-sheet **cost** as the master
-objective (currently minimizes sheet count); the cut-ease secondary master pass.
+The lower bound is **only reported when column generation converges** (the
+pricer proved no improving column); a deadline cutoff withholds it (`None`)
+rather than claim unproven optimality.
+
+Ranking interaction (added with the consolidation-first keys, §4.1): colgen
+minimizes operations in its integer recovery, which **spreads** waste across all
+sheets — so at equal sheet count it scores *worse* on `largest_reusable_offcut`
+than a shelf packer like `cuts`, which leaves a near-full recovered sheet.
+Result: colgen now wins the rank only when it actually **saves a sheet** (e.g.
+huge-job 96 < 97), not when it merely shaves saw setups at the cost of
+fragmenting a 4K-NOK panel. On the cutlistevo demo (5 sheets either way) `cuts`
+correctly wins both objectives. The `--orsat-budget` run no longer shows a
+progress bar: colgen terminates on convergence well inside its budget on real
+jobs, so the bar only flickered; the wall-clock CP-SAT time bar was removed too
+(it was unreachable on the colgen path). A long unconverged run could warrant a
+real per-iteration log later.
+
+Deferred from Phase 2: the pricer is **two-stage**, so colgen only *generates*
+two-stage columns (it uses n-stage seeds but can't search deeper itself).
+
+> **Attempted and reverted: a homogeneous 3-stage pricer** (vertical stacks of
+> identical parts). It produced valid layouts but gave **zero sheet-count
+> improvement on any benchmark** — column-seeding from the n-stage `rect`
+> packers already captures the stacking gains — while being ~4× slower on big
+> jobs and producing an **unsound lower bound** (its LP came out *above* the
+> two-stage bound, impossible for a correct superset pricer → the stacked
+> pricer is inexact). Not worth shipping. A correct n-stage pricer (general
+> guillotine DP, exact) remains the pure-Python path to beat the pool on
+> deep-guillotine jobs, but it's a larger, careful build.
+
+Also deferred: full branch-and-price (a ≤1-sheet integrality gap can remain);
+per-sheet **cost** as the master objective. On the hardest adversarial jobs
+(the cutlistevo demo's 4-at-4mm-kerf) matching a commercial nester needs that
+stronger search — see Phase 4.
 
 ### Phase 3 — the `free` constraint (CNC / water / laser) ✅ MVP shipped
 - `cut_method="free"` now routes to a MaxRects (non-guillotine) nest pool:

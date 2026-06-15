@@ -2,12 +2,34 @@
 
 The CLI runs every strategy implemented for the project's ``cut_method``
 and ranks the resulting solutions. Sheet count (or cost) is always the
-primary key; ties are broken by the secondary *objective* -- *ease* of
-cutting (the default) or material *yield* -- selected with
+primary key. At equal sheet count the *total* waste area is fixed (same
+parts, same sheets), so the only economic lever left is the **shape** of
+the leftover. Both objectives therefore share a lead consolidation key:
+
+1. **reusable value** (:func:`reusable_value`) -- every offcut's area
+   scaled by a reusability factor ``f in [0, 1]``: ``0`` for slivers below
+   ``min_reusable_side``, rising toward ``1`` for big, square-ish pieces.
+   Summing the *weighted* area means the ranking neither over-rewards many
+   marginal strips (low ``f``) nor ignores total area for one photogenic
+   big piece (it sums) -- a near-full recovered sheet wins naturally
+   (``f ~ 1`` times a huge area). It's a deliberately simple, demand-free
+   heuristic; the curve constants are tunable and ``f`` can later be
+   replaced by a job-history demand estimate.
+2. **single largest reusable offcut** -- a deterministic tiebreaker when
+   the weighted values match, since one big piece is a strict superset of
+   many small ones.
+
+The objectives then differ only in the tail, selected with
 ``--objective`` / ``options.objective`` via :func:`rank_key_for`:
 
-* :func:`ease_rank_key` -- ``(sheets, operations, cuts, cut_length, ...)``
-* :func:`yield_rank_key` -- ``(sheets, -part_fit_count, -largest_reusable)``
+* :func:`ease_rank_key`  -- ``(sheets, -reuse_value, -largest, ops, cuts, len)``
+* :func:`yield_rank_key` -- ``(sheets, -reuse_value, -largest, -fit)``
+
+Consolidation sits above the cut-ease terms on purpose: recovering usable
+material is worth far more than shaving a handful of saw setups.
+``part_fit_count`` is deliberately the *lowest*-priority key -- it counts
+(template x offcut) pairs, so it rewards many small fragments over one
+big piece, the opposite of what a material-cost-conscious shop wants.
 
 Each metric here scores a single solution against the project so the
 orchestrator can sort cheaply. Keeping them in one module makes the
@@ -156,9 +178,11 @@ def part_fit_count(solution: Solution, project: Project, options: Options) -> in
 def largest_reusable_offcut_area(solution: Solution, options: Options) -> float:
     """Area (mm^2) of the biggest recoverable offcut, or 0.0 if none.
 
-    Tertiary lex-rank key after ``sheets_used`` and ``part_fit_count``:
-    when both higher keys tie, prefer the layout that leaves the
-    single biggest piece of usable scrap.
+    The **consolidation** signal and the second lex-rank key (after
+    ``sheets_used``) in *both* objectives: when sheet count ties, prefer
+    the layout that concentrates its waste into the single biggest piece
+    of usable scrap. A near-full recovered sheet scores highest here,
+    which is exactly the economically valuable outcome.
     """
     best = 0.0
     for _, region in largest_offcut_per_sheet(
@@ -171,19 +195,87 @@ def largest_reusable_offcut_area(solution: Solution, options: Options) -> float:
     return best
 
 
+def total_reusable_offcut_area(solution: Solution, options: Options) -> float:
+    """Total area (mm^2) of *all* recoverable offcuts across the solution.
+
+    Yield-objective tiebreaker after the single-largest-piece key: with
+    the biggest piece tied, prefer the layout that keeps the most total
+    material in reusable (above ``min_reusable_side``) pieces rather than
+    bleeding it away as sub-threshold slivers. At equal sheet count the
+    raw waste area is fixed, so a higher total here means deeper
+    consolidation, not less cutting.
+    """
+    total = 0.0
+    for _, regions in recoverable_offcuts_per_sheet(
+        solution.sheets,
+        min_side=options.min_reusable_side,
+        max_side=options.max_reusable_side,
+    ):
+        for region in regions:
+            total += region.area
+    return total
+
+
+# Reusability weighting for `reusable_value` (see module docstring). An
+# offcut's value is its area times f = size_factor * aspect_factor, both in
+# [0, 1]:
+#   size_factor ramps 0 -> 1 over [min_reusable_side, min_reusable_side + RAMP],
+#     so a piece reaches full size-credit RAMP mm above the floor;
+#   aspect_factor decays as the piece gets thinner (long/short ratio).
+# A deliberately simple, demand-free curve -- tune these two constants, or
+# (later) swap f for a job-history demand estimate. With RAMP -> 0 and K = 0
+# this degenerates to a binary gate (plain usable-area total).
+_REUSE_RAMP_MM = 300.0
+_REUSE_ASPECT_K = 0.2
+
+
+def _reuse_factor(short_side: float, long_side: float, floor: float) -> float:
+    """Reusability weight ``f in [0, 1]`` for one offcut. See module docstring."""
+    size = 0.0 if short_side <= floor else min(1.0, (short_side - floor) / _REUSE_RAMP_MM)
+    aspect = long_side / short_side if short_side > 0 else 1.0
+    aspect_factor = 1.0 / (1.0 + _REUSE_ASPECT_K * (aspect - 1.0))
+    return size * aspect_factor
+
+
+def reusable_value(solution: Solution, options: Options) -> float:
+    """Reusability-weighted offcut value -- the lead consolidation rank key.
+
+    Sums ``area * f`` over every recoverable offcut, where ``f`` (see
+    :func:`_reuse_factor`) discounts thin or barely-above-floor pieces and
+    saturates at 1 for big square-ish ones. The result is an mm^2-scaled
+    *score*, not a raw area: it is meaningful only for comparing layouts that
+    tie on sheet count, which is exactly how the rank keys use it. Maximised
+    (negated in the key tuples so a single ascending sort wins).
+    """
+    floor = options.min_reusable_side
+    total = 0.0
+    for _, regions in recoverable_offcuts_per_sheet(
+        solution.sheets,
+        min_side=options.min_reusable_side,
+        max_side=options.max_reusable_side,
+    ):
+        for region in regions:
+            short = min(region.length, region.width)
+            long_side = max(region.length, region.width)
+            total += region.area * _reuse_factor(short, long_side, floor)
+    return total
+
+
 def yield_rank_key(
     solution: Solution, project: Project, options: Options
-) -> tuple[int, float, float]:
+) -> tuple[int, float, float, float]:
     """Yield-objective rank key for ``sorted()``: smaller is better.
 
-    Tuple is ``(sheets_used, -part_fit_count, -largest_reusable_area)``
-    -- negating the latter two so a single ascending sort puts the
+    Tuple is ``(sheets_used, -reuse_value, -largest_reusable, -fit)``
+    -- the trailing terms negated so a single ascending sort puts the
     best candidate first. Sheet count stays primary (at equal sheets the
     placed area is identical, so material "yield" can only differ in the
-    *shape* of the leftover); ties therefore prefer the layout whose
-    leftovers cover more of the project's part variety, then the one with
-    the biggest single reusable offcut. Equal tuples preserve the
-    caller's insertion order under Python's stable sort.
+    *shape* of the leftover); the lead consolidation key is the
+    reusability-weighted offcut value (:func:`reusable_value`); the single
+    largest piece breaks weighted-value ties; ``part_fit_count`` is only
+    the final, lowest-priority tiebreaker because it rewards fragmentation
+    (see module docstring). Equal tuples preserve the caller's insertion
+    order under Python's stable sort.
 
     Selected by ``objective="yield"`` / ``--objective yield``. Crash-safe:
     a non-reconstructable layout sorts last among same-sheet candidates
@@ -191,11 +283,12 @@ def yield_rank_key(
     """
     sheets = solution.sheets_used
     try:
-        fit = part_fit_count(solution, project, options)
+        value = reusable_value(solution, options)
         area = largest_reusable_offcut_area(solution, options)
+        fit = part_fit_count(solution, project, options)
     except NonGuillotinableError:
-        return (sheets, math.inf, math.inf)
-    return (sheets, -fit, -area)
+        return (sheets, math.inf, math.inf, math.inf)
+    return (sheets, -value, -area, -fit)
 
 
 def total_cuts_count(solution: Solution, options: Options) -> int:
@@ -247,38 +340,42 @@ def total_cut_length_mm(solution: Solution, options: Options) -> float:
 def ease_rank_key(
     solution: Solution, project: Project, options: Options
 ) -> tuple[int, float, float, float, float, float]:
-    """Default rank key: prioritises ease of cutting over scrap shape.
+    """Default rank key: consolidate waste, then prefer easy cutting.
 
     Tuple is
-    ``(sheets_used, total_operations, total_cuts, total_cut_length_mm,
-       -part_fit_count, -largest_reusable_area)`` -- smaller is better.
+    ``(sheets_used, -reuse_value, -largest_reusable_area, total_operations,
+       total_cuts, total_cut_length_mm)`` -- smaller is better.
 
-    Sheet count stays the primary key: this never trades material for
-    cut-ease. It only changes how ties on sheets are broken, swapping
-    in (fewer operations, fewer cuts, less saw travel) ahead of the
-    scrap-shape signals.
+    Sheet count stays the primary key: this never trades a sheet for any
+    secondary gain. The next two keys are the consolidation signals shared
+    with :func:`yield_rank_key` -- the reusability-weighted offcut value
+    (:func:`reusable_value`), then the single largest piece as a tiebreaker
+    -- because recovering usable material is worth far more than the
+    saw-time the ease terms measure. Only when consolidation ties do the
+    cut-ease terms decide: fewer operations, then fewer cuts, then less
+    saw travel.
 
     Operations is the structural-easiness signal that distinguishes
     shelf-shaped layouts from deep guillotine layouts even when they
     tie on cut count. It sits above raw cut count because setup time
     dominates cut time at every human-operated saw.
 
-    Use case: when several strategies pack onto the same number of
-    sheets, the operator usually prefers the layout that's faster and
-    less error-prone at the saw. This is the default objective; pass
-    ``--objective yield`` for the reusable-scrap key instead. Crash-safe:
-    a non-reconstructable layout sorts last among same-sheet candidates.
+    Use case: the default objective for a track-saw shop that cares about
+    both reclaiming material and keeping the job quick at the saw. Pass
+    ``--objective yield`` to push reusable-scrap signals harder instead.
+    Crash-safe: a non-reconstructable layout sorts last among same-sheet
+    candidates.
     """
     sheets = solution.sheets_used
     try:
+        value = reusable_value(solution, options)
+        area = largest_reusable_offcut_area(solution, options)
         ops = total_operations_count(solution, options)
         cuts = total_cuts_count(solution, options)
         length = total_cut_length_mm(solution, options)
-        fit = part_fit_count(solution, project, options)
-        area = largest_reusable_offcut_area(solution, options)
     except NonGuillotinableError:
         return (sheets, math.inf, math.inf, math.inf, math.inf, math.inf)
-    return (sheets, ops, cuts, length, -fit, -area)
+    return (sheets, -value, -area, ops, cuts, length)
 
 
 # Maps the secondary optimization objective to its rank key. Sheet count

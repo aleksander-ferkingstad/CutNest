@@ -14,12 +14,21 @@ covering:
 
 The set-cover LP relaxation is tight (LP-IP gap < 2, ~< 1 in practice), so the
 LP value is a strong **lower bound** on sheets; when the integer recovery hits
-``ceil(LP)`` the result is provably optimal. The ``cuts`` heuristic seeds the
-initial column pool, so the result is always at least as good as ``cuts``.
+``ceil(LP)`` the result is provably optimal.
 
-Scope (prototype): LP bound + integer recovery over the generated columns (no
-full branch-and-price). Objective is sheet count; per-sheet cost can re-enter
-as the column coefficient later. Geometry is 1 mm via the pricer.
+The initial column pool is **seeded from every shipped guillotine heuristic**
+(``cuts``, ``waste``, the curated ``rect-*`` variants) -- each column keeps its
+native geometry (:class:`_PlacedSlot`, absolute coordinates), so n-stage seed
+layouts decode back exactly. Two consequences: the integer recovery is never
+worse than the best heuristic, and the column-generation loop can still combine
+pricer-generated columns to beat all of them (e.g. 96 vs 97 sheets on the
+huge-job benchmark).
+
+Scope (prototype): the pricer is two-stage, so the deepest layouts colgen finds
+on its own are two-stage; n-stage seeds are used but not generated. LP bound +
+integer recovery over the generated columns (no full branch-and-price).
+Objective is sheet count; per-sheet cost can re-enter as the column coefficient
+later. Geometry is 1 mm via the pricer.
 """
 
 from __future__ import annotations
@@ -27,7 +36,8 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections import deque
+from collections import Counter, deque
+from dataclasses import dataclass
 
 from ortools.linear_solver import pywraplp
 from ortools.sat.python import cp_model
@@ -37,7 +47,7 @@ from cutnest.model import Grain, Options, Stock
 from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.cut_tree import NonGuillotinableError, build_cut_tree, count_operations
 from cutnest.pack.cuts import CutsStrategy
-from cutnest.pack.pricer import Pattern, Slot, Strip, orientations, price
+from cutnest.pack.pricer import Pattern, orientations, price
 from cutnest.pack.types import PartType, bucket_types
 
 logger = logging.getLogger(__name__)
@@ -46,26 +56,77 @@ _EPS = 1e-6
 _MAX_ITERS = 500  # column-generation backstop
 
 
+@dataclass(frozen=True)
+class _PlacedSlot:
+    """One part slot in a column, with absolute geometry on the sheet.
+
+    A column is a list of these. Carrying absolute coordinates (rather than
+    re-deriving a layout) is what lets a column come from *any* packer -- the
+    two-stage pricer or an n-stage rect/waste seed -- and decode back to the
+    exact valid layout it had, with no re-flow that could overlap or overflow.
+    """
+
+    type_index: int
+    x: float
+    y: float
+    length: float
+    width: float
+    rotated: bool
+
+
+# A column = the slots placed on one sheet.
+_Column = list[_PlacedSlot]
+
+
+def _seed_strategies() -> list:
+    """Heuristic packers whose layouts seed the master column pool.
+
+    A richer, more diverse initial pool means the integer recovery can already
+    combine the best columns any shipped guillotine heuristic found -- so colgen
+    is never worse than the best of them -- before the pricer adds new ones.
+    Imported here (not via the registry) to avoid a circular import.
+    """
+    from rectpack import GuillotineBafLas, GuillotineBssfLas  # type: ignore[import-untyped]
+
+    from cutnest.pack.waste import INPUT_ORDERS, RectpackStrategy, WasteStrategy
+
+    return [
+        CutsStrategy(),
+        WasteStrategy(),
+        RectpackStrategy(GuillotineBssfLas, INPUT_ORDERS["native"], "rect-bssf-las-native"),
+        RectpackStrategy(GuillotineBssfLas, INPUT_ORDERS["area"], "rect-bssf-las-area"),
+        RectpackStrategy(GuillotineBafLas, INPUT_ORDERS["native"], "rect-baf-las-native"),
+        RectpackStrategy(GuillotineBafLas, INPUT_ORDERS["area"], "rect-baf-las-area"),
+    ]
+
+
 class ColgenStrategy:
-    """Two-stage guillotine column-generation packer. See module docstring."""
+    """Guillotine column-generation packer. See module docstring."""
 
     name = "colgen"
 
     def solve(self, plan: Plan, options: Options) -> Solution:
         budget = options.orsat_budget
-        warm = CutsStrategy().solve(plan, options)
+        seeds = [strat.solve(plan, options) for strat in _seed_strategies()]
+        cuts_sol = seeds[0]  # CutsStrategy is first; the budget-0 fallback.
         if budget <= 0:
-            # No solver time: behave like the warm-start (relabeled), so the
-            # opt-in contract matches orsat's budget-0 no-op.
-            return Solution(strategy=self.name, sheets=warm.sheets, unplaced=warm.unplaced)
+            # No solver time: behave like the cuts warm-start (relabeled), so
+            # the opt-in contract matches orsat's budget-0 no-op.
+            return Solution(strategy=self.name, sheets=cuts_sol.sheets, unplaced=cuts_sol.unplaced)
 
-        warm_by_stock: dict[str, list[Sheet]] = {}
-        for sheet in warm.sheets:
-            warm_by_stock.setdefault(sheet.stock_id, []).append(sheet)
+        seed_by_stock: dict[str, list[Sheet]] = {}
+        for sol in seeds:
+            for sheet in sol.sheets:
+                seed_by_stock.setdefault(sheet.stock_id, []).append(sheet)
 
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
-        total_lb = 0
+        # The lower bound is the sum of per-stock bounds, but only valid if
+        # every stock's column generation converged (the pricer proved no
+        # improving column). A stock cut off by the deadline yields no bound,
+        # so the whole certificate is withheld (None) -- never claim optimality
+        # we didn't prove.
+        bounds: list[int | None] = []
         for stock_id, instances in plan.by_stock.items():
             stock = plan.stocks[stock_id]
             sheets, unplaced, lb = _solve_stock(
@@ -73,12 +134,17 @@ class ColgenStrategy:
                 stock=stock,
                 instances=list(instances),
                 options=options,
-                warm_sheets=warm_by_stock.get(stock_id, []),
+                seed_sheets=seed_by_stock.get(stock_id, []),
                 deadline=time.monotonic() + budget,
             )
             all_sheets.extend(sheets)
             all_unplaced.extend(unplaced)
-            total_lb += lb
+            bounds.append(lb)
+        total_lb: int | None = (
+            sum(b for b in bounds if b is not None)
+            if bounds and all(b is not None for b in bounds)
+            else None
+        )
 
         # Re-index sheets globally so indices are unique and contiguous.
         reindexed = [
@@ -106,10 +172,15 @@ def _solve_stock(
     stock: Stock,
     instances: list[PartInstance],
     options: Options,
-    warm_sheets: list[Sheet],
+    seed_sheets: list[Sheet],
     deadline: float,
-) -> tuple[list[Sheet], list[PartInstance], int]:
-    """Column-generate one stock. Returns (sheets, unplaced, sheet lower bound)."""
+) -> tuple[list[Sheet], list[PartInstance], int | None]:
+    """Column-generate one stock.
+
+    Returns ``(sheets, unplaced, lower_bound)``. ``lower_bound`` is ``None`` when
+    column generation was cut off by the deadline before converging -- the LP
+    value then isn't a proven bound, so no optimality is claimed.
+    """
     if not instances:
         return [], [], 0
 
@@ -138,58 +209,68 @@ def _solve_stock(
             stock_grain=stock.grain,
         )
 
-    # Initial column pool: the cuts warm-start layout (feasible by construction)
-    # plus a pure single-type pattern per type (LP freedom + guaranteed cover).
-    columns: list[Pattern] = []
+    # Initial column pool: every seed packer's layout for this stock (kept in
+    # its native geometry, so the integer recovery is never worse than the best
+    # heuristic) plus a pure single-type column per type (LP freedom +
+    # guaranteed cover).
+    columns: list[_Column] = []
     seen: set[tuple[tuple[int, int], ...]] = set()
+    counts_cache: list[dict[int, int]] = []
     shape_to_index: dict[tuple[float, float, Grain | None], int] = {
         (t.length, t.width, t.grain): t.index for t in types
     }
-    for sheet in warm_sheets:
-        _add_column(_sheet_to_pattern(sheet, shape_to_index), columns, seen)
+
+    def add(col: _Column) -> bool:
+        return _add_column(col, columns, counts_cache, seen)
+
+    for sheet in seed_sheets:
+        add(_sheet_to_column(sheet, shape_to_index))
     for t in types:
         duals = [0.0] * len(types)
         duals[t.index] = 1.0
         _, pat = make_pattern_value(duals)
-        _add_column(pat, columns, seen)
+        add(_pattern_to_column(pat, kerf))
 
     demand = [t.demand for t in types]
 
     # Column-generation loop: solve the restricted master, price a new pattern
     # from the duals, add it if it improves; stop when none improves or budget.
-    lp_value = float(len(warm_sheets)) or float(len(placeable))
+    # ``converged`` = the pricer proved no improving column exists, which is what
+    # makes the LP value a sound lower bound. A deadline/iteration cutoff leaves
+    # it False, so no bound is claimed.
+    lp_value = float(len(placeable))  # safe upper bound; overwritten on first solve
+    converged = False
     for _ in range(_MAX_ITERS):
-        lp_value, duals = _solve_master_lp(columns, demand)
+        lp_value, duals = _solve_master_lp(counts_cache, demand)
         if time.monotonic() >= deadline:
             break
         value, pattern = make_pattern_value(duals)
         if value <= 1.0 + _EPS:  # no column with negative reduced cost (cost = 1 sheet)
+            converged = True
             break
-        if not _add_column(pattern, columns, seen):
-            break  # pricer re-proposed an existing column; stop to avoid looping
+        if not add(_pattern_to_column(pattern, kerf)):
+            converged = True  # pricer re-proposed an existing column: nothing new
+            break
 
-    lower_bound = _ceil_eps(lp_value)
+    lower_bound = _ceil_eps(lp_value) if converged else None
     # Cut-ease per column: among min-sheet solutions, integer recovery prefers
-    # patterns that are simpler at the saw (fewer fence-setup operations), so a
+    # layouts that are simpler at the saw (fewer fence-setup operations), so a
     # colgen win is also clean to cut. Geometry-only, so reuse one instance.
     placeholder = next(insts[0] for insts in by_index.values() if insts)
-    ops = [
-        _pattern_operations(col, placeholder, kerf, usable_l, usable_w) for col in columns
-    ]
-    usage = _solve_master_int(columns, demand, ops, len(placeable), deadline)
-    sheets = _decode(usage, columns, types, by_index, stock_id, usable_l, usable_w, trim, kerf)
+    ops = [_column_operations(col, placeholder, kerf, usable_l, usable_w) for col in columns]
+    usage = _solve_master_int(counts_cache, demand, ops, len(placeable), deadline)
+    sheets = _decode(usage, columns, types, by_index, stock_id, usable_l, usable_w, trim)
     return sheets, list(unplaceable), lower_bound
 
 
 # --- master LP / IP --------------------------------------------------------
 
 
-def _solve_master_lp(columns: list[Pattern], demand: list[int]) -> tuple[float, list[float]]:
+def _solve_master_lp(counts: list[dict[int, int]], demand: list[int]) -> tuple[float, list[float]]:
     """Solve the restricted master LP; return (objective, duals per type)."""
     solver = pywraplp.Solver.CreateSolver("GLOP")
     inf = solver.infinity()
-    x = [solver.NumVar(0.0, inf, f"x{p}") for p in range(len(columns))]
-    counts = [col.counts() for col in columns]
+    x = [solver.NumVar(0.0, inf, f"x{p}") for p in range(len(counts))]
     cons = []
     for t_idx, d in enumerate(demand):
         c = solver.Constraint(float(d), inf)
@@ -200,7 +281,7 @@ def _solve_master_lp(columns: list[Pattern], demand: list[int]) -> tuple[float, 
         cons.append(c)
     obj = solver.Objective()
     for var in x:
-        obj.SetCoefficient(var, 1.0)  # cost = 1 sheet per pattern use
+        obj.SetCoefficient(var, 1.0)  # cost = 1 sheet per column use
     obj.SetMinimization()
     solver.Solve()
     duals = [max(0.0, c.dual_value()) for c in cons]
@@ -208,7 +289,7 @@ def _solve_master_lp(columns: list[Pattern], demand: list[int]) -> tuple[float, 
 
 
 def _solve_master_int(
-    columns: list[Pattern],
+    counts: list[dict[int, int]],
     demand: list[int],
     ops: list[int],
     max_sheets: int,
@@ -223,14 +304,13 @@ def _solve_master_int(
     """
     model = cp_model.CpModel()
     ub = max(demand) if demand else 1
-    x = [model.new_int_var(0, ub, f"x{p}") for p in range(len(columns))]
-    counts = [col.counts() for col in columns]
+    x = [model.new_int_var(0, ub, f"x{p}") for p in range(len(counts))]
     for t_idx, d in enumerate(demand):
-        terms = [counts[p][t_idx] * x[p] for p in range(len(columns)) if counts[p].get(t_idx)]
+        terms = [counts[p][t_idx] * x[p] for p in range(len(counts)) if counts[p].get(t_idx)]
         if terms:
             model.add(sum(terms) >= d)
     big = (max(ops, default=0) + 1) * (max_sheets + 1)
-    model.minimize(sum((big + ops[p]) * x[p] for p in range(len(columns))))
+    model.minimize(sum((big + ops[p]) * x[p] for p in range(len(counts))))
     solver = cp_model.CpSolver()
     remaining = deadline - time.monotonic()
     solver.parameters.max_time_in_seconds = max(1.0, remaining)
@@ -238,44 +318,27 @@ def _solve_master_int(
     return [int(solver.value(var)) for var in x]
 
 
-def _pattern_operations(
-    pattern: Pattern,
+def _column_operations(
+    col: _Column,
     placeholder: PartInstance,
     kerf: float,
     usable_l: float,
     usable_w: float,
 ) -> int:
-    """Fence-setup operations a pattern needs at the saw (geometry only).
+    """Fence-setup operations a column's layout needs at the saw (geometry only).
 
-    Lays out the full pattern (all slots) into a throwaway sheet -- the
-    ``placeholder`` instance just satisfies :class:`Placement`; the cut tree
-    reads geometry, not the instance -- and counts operations. A two-stage
-    pattern always reconstructs, so the guard is defensive.
+    The ``placeholder`` instance just satisfies :class:`Placement`; the cut tree
+    reads geometry, not the instance. A non-guillotine layout (a free seed)
+    can't be reconstructed -- it gets a large ops cost so the integer recovery
+    deprioritizes it for ease without crashing.
     """
-    placements: list[Placement] = []
-    cursor_y = 0.0
-    for strip in pattern.strips:
-        cursor_x = 0.0
-        for slot in strip.slots:
-            placements.append(
-                Placement(
-                    instance=placeholder,
-                    x=cursor_x,
-                    y=cursor_y,
-                    length=slot.along_x,
-                    width=slot.along_y,
-                    rotated=slot.rotated,
-                )
-            )
-            cursor_x += slot.along_x + kerf
-        if strip.slots:
-            cursor_y += strip.height + kerf
+    placements = [Placement(placeholder, s.x, s.y, s.length, s.width, s.rotated) for s in col]
     sheet = Sheet(
         stock_id="_", index=0, length=usable_l, width=usable_w, placements=tuple(placements)
     )
     try:
         return count_operations(build_cut_tree(sheet), kerf=kerf)
-    except NonGuillotinableError:  # pragma: no cover - two-stage is always guillotine
+    except NonGuillotinableError:
         return 10**6
 
 
@@ -306,72 +369,96 @@ def _split_placeable(
     return placeable, unplaceable
 
 
+def _counts(col: _Column) -> dict[int, int]:
+    """How many of each part type a column cuts (its master coefficients)."""
+    return dict(Counter(s.type_index for s in col))
+
+
 def _add_column(
-    pattern: Pattern,
-    columns: list[Pattern],
+    col: _Column,
+    columns: list[_Column],
+    counts_cache: list[dict[int, int]],
     seen: set[tuple[tuple[int, int], ...]],
 ) -> bool:
-    """Append ``pattern`` if its type-count signature is new. Returns added?"""
-    key = tuple(sorted(pattern.counts().items()))
+    """Append ``col`` if its type-count signature is new. Returns added?
+
+    Dedup is by counts (the master only sees counts); the first column with a
+    given signature keeps its geometry. Seeds are added before pricer columns,
+    so a feasible heuristic layout wins ties -- which keeps decode geometry valid.
+    """
+    cnt = _counts(col)
+    key = tuple(sorted(cnt.items()))
     if not key or key in seen:
         return False
     seen.add(key)
-    columns.append(pattern)
+    columns.append(col)
+    counts_cache.append(cnt)
     return True
 
 
-def _sheet_to_pattern(
-    sheet: Sheet, shape_to_index: dict[tuple[float, float, Grain | None], int]
-) -> Pattern:
-    """Turn a cuts/heuristic Sheet into a two-stage Pattern column.
+def _pattern_to_column(pattern: Pattern, kerf: float) -> _Column:
+    """Lay out a pricer Pattern into absolute placed slots (two-stage cursor).
 
-    Groups placements into strips by their y (shelf bottom); a strip's height
-    is the tallest placement in it. Placements whose shape isn't a known type
-    (shouldn't happen for a same-stock warm-start) are skipped.
+    Advances x/y by part/strip size plus ``kerf`` so the saw gap is reserved
+    between neighbours, exactly as :func:`cutnest.pack.cuts._place`.
     """
-    by_y: dict[float, list[Placement]] = {}
+    slots: _Column = []
+    cursor_y = 0.0
+    for strip in pattern.strips:
+        cursor_x = 0.0
+        for s in strip.slots:
+            slots.append(
+                _PlacedSlot(s.type_index, cursor_x, cursor_y, s.along_x, s.along_y, s.rotated)
+            )
+            cursor_x += s.along_x + kerf
+        if strip.slots:
+            cursor_y += strip.height + kerf
+    return slots
+
+
+def _sheet_to_column(
+    sheet: Sheet, shape_to_index: dict[tuple[float, float, Grain | None], int]
+) -> _Column:
+    """Extract a seed Sheet's placements as absolute slots, geometry preserved.
+
+    No re-layout: each placement keeps its own (x, y, size, rotation), so an
+    n-stage rect/waste seed decodes back to exactly its valid layout. Shapes not
+    in the type set (shouldn't happen for a same-stock seed) are skipped.
+    """
+    slots: _Column = []
     for p in sheet.placements:
-        by_y.setdefault(round(p.y, 6), []).append(p)
-    strips: list[Strip] = []
-    for y in sorted(by_y):
-        row = sorted(by_y[y], key=lambda p: p.x)
-        slots: list[Slot] = []
-        for p in row:
-            key = (p.instance.length, p.instance.width, p.instance.grain)
-            t_idx = shape_to_index.get(key)
-            if t_idx is None:
-                continue
-            slots.append(Slot(t_idx, p.length, p.width, p.rotated))
-        if slots:
-            height = max(p.width for p in row)
-            strips.append(Strip(height=height, slots=tuple(slots)))
-    return Pattern(strips=tuple(strips))
+        key = (p.instance.length, p.instance.width, p.instance.grain)
+        t_idx = shape_to_index.get(key)
+        if t_idx is None:
+            continue
+        slots.append(_PlacedSlot(t_idx, p.x, p.y, p.length, p.width, p.rotated))
+    return slots
 
 
 def _decode(
     usage: list[int],
-    columns: list[Pattern],
+    columns: list[_Column],
     types: list[PartType],
     by_index: dict[int, list[PartInstance]],
     stock_id: str,
     usable_l: float,
     usable_w: float,
     trim: float,
-    kerf: float,
 ) -> list[Sheet]:
     """Materialize the integer column usage into concrete Sheets.
 
-    Each used column becomes one sheet; its pattern slots are filled with real
-    instances drawn from the per-type buckets, capped at demand (surplus slots
-    -- from an over-producing column -- become offcut). Sheets that would place
-    nothing are dropped.
+    Each used column becomes one sheet; its slots are filled with real instances
+    from the per-type buckets, capped at demand (surplus slots -- from an
+    over-producing column -- become offcut). Sheets that place nothing are
+    dropped. Slot coordinates are absolute, so the decoded layout matches the
+    column's original valid geometry exactly.
     """
     remaining: dict[int, deque[PartInstance]] = {t.index: deque(by_index[t.index]) for t in types}
     sheets: list[Sheet] = []
     index = 0
     for p, uses in enumerate(usage):
         for _ in range(uses):
-            placements = _decode_one(columns[p], remaining, kerf)
+            placements = _decode_one(columns[p], remaining)
             if not placements:
                 continue
             sheets.append(
@@ -388,38 +475,15 @@ def _decode(
     return sheets
 
 
-def _decode_one(
-    pattern: Pattern, remaining: dict[int, deque[PartInstance]], kerf: float
-) -> list[Placement]:
-    """Lay out one sheet from a pattern, consuming instances up to demand.
-
-    Advances the x/y cursors by part/strip size plus ``kerf`` so the saw gap
-    is reserved between neighbours, exactly as :func:`cutnest.pack.cuts._place`.
-    """
+def _decode_one(col: _Column, remaining: dict[int, deque[PartInstance]]) -> list[Placement]:
+    """Emit a sheet's placements from a column, consuming instances up to demand."""
     placements: list[Placement] = []
-    cursor_y = 0.0
-    for strip in pattern.strips:
-        cursor_x = 0.0
-        placed_in_strip = False
-        for slot in strip.slots:
-            bucket = remaining.get(slot.type_index)
-            if not bucket:
-                continue  # surplus slot -> leave as offcut
-            inst = bucket.popleft()
-            placements.append(
-                Placement(
-                    instance=inst,
-                    x=cursor_x,
-                    y=cursor_y,
-                    length=slot.along_x,
-                    width=slot.along_y,
-                    rotated=slot.rotated,
-                )
-            )
-            cursor_x += slot.along_x + kerf
-            placed_in_strip = True
-        if placed_in_strip:
-            cursor_y += strip.height + kerf
+    for s in col:
+        bucket = remaining.get(s.type_index)
+        if not bucket:
+            continue  # surplus slot -> leave as offcut
+        inst = bucket.popleft()
+        placements.append(Placement(inst, s.x, s.y, s.length, s.width, s.rotated))
     return placements
 
 

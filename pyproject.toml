@@ -36,7 +36,6 @@ dependencies = [
     "matplotlib>=3.11.0",
     "pydantic>=2.13.4",
     "rectpack>=0.2.2",
-    "tqdm>=4.66",
 ]
 
 [project.optional-dependencies]

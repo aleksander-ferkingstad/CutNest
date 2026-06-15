@@ -117,13 +117,15 @@ class Options(BaseModel):
     trim_edge: NonNegativeFloat = 0.0
     # An offcut counts as recoverable scrap only when its shorter edge
     # falls inside [min_reusable_side, max_reusable_side] (mm).
-    # - min: raise it to the smallest part width your shop will actually
-    #   reuse (e.g. 50-100 mm for cabinet offcuts); the default 0
-    #   disables the lower bound and lets kerf slivers count.
+    # - min: the smallest part width your shop will actually reuse. The
+    #   100 mm default keeps the consolidation rank keys honest -- below
+    #   it, kerf slivers would count as "reusable" and the ranking would
+    #   reward fragmentation. Lower it (even to 0) if you stock thin
+    #   strips; raise it if your offcut rack only holds bigger panels.
     # - max: pieces whose short edge exceeds this are big enough to be
     #   re-stocked as sheet material, not tracked as scrap. Default None
     #   = no upper bound.
-    min_reusable_side: NonNegativeFloat = 0.0
+    min_reusable_side: NonNegativeFloat = 100.0
     max_reusable_side: PositiveFloat | None = None
     # CP-SAT (orsat) time budget in seconds, per stock. Default 0 means
     # orsat doesn't run at all; the lex-rank then ranks only the

@@ -19,9 +19,11 @@ from cutnest.pack.metrics import (
     ease_rank_key,
     largest_reusable_offcut_area,
     part_fit_count,
+    reusable_value,
     total_cut_length_mm,
     total_cuts_count,
     total_operations_count,
+    total_reusable_offcut_area,
     yield_rank_key,
 )
 
@@ -247,6 +249,46 @@ def test_largest_reusable_offcut_area_zero_for_perfectly_packed() -> None:
 
 
 # ---------------------------------------------------------------------------
+# total_reusable_offcut_area
+# ---------------------------------------------------------------------------
+
+
+def test_total_reusable_offcut_area_sums_all_recoverable_pieces() -> None:
+    # Two sheets, each leaving a single 700x600 recoverable offcut. Unlike
+    # `largest_reusable_offcut_area` (which reports one piece), the total
+    # sums both -> 2 * 420_000.
+    project = _project(
+        [{"name": "p", "length": 100.0, "width": 50.0, "quantity": 1}],
+        options={"min_reusable_side": 50.0},
+    )
+    s1 = _sheet([_placement(0.0, 0.0, 300.0, 600.0)])
+    s2 = _sheet([_placement(0.0, 0.0, 300.0, 600.0)])
+    assert total_reusable_offcut_area(_solution(s1, s2), project.options) == 2 * 700.0 * 600.0
+
+
+# ---------------------------------------------------------------------------
+# reusable_value (reusability-weighted offcut score)
+# ---------------------------------------------------------------------------
+
+
+def test_reusable_value_zeros_a_floor_thin_strip_and_credits_a_square() -> None:
+    # min_reusable_side = 100. A 1000x100 leftover sits exactly at the floor
+    # (short side 100) -> size factor 0 -> contributes nothing. A 600x600
+    # square clears the floor and is un-penalised (aspect 1) -> full area.
+    project = _project(
+        [{"name": "p", "length": 100.0, "width": 50.0, "quantity": 1}],
+        options={"min_reusable_side": 100.0},
+    )
+    thin = _solution(_sheet([_placement(0.0, 0.0, 1000.0, 500.0)]))  # leaves 1000x100
+    square = _solution(_sheet([_placement(0.0, 0.0, 400.0, 600.0)]))  # leaves 600x600
+
+    assert reusable_value(thin, project.options) == 0.0
+    # 600x600: size factor saturates (500 mm above floor > RAMP), aspect 1.
+    assert reusable_value(square, project.options) == 600.0 * 600.0
+    assert reusable_value(square, project.options) > reusable_value(thin, project.options)
+
+
+# ---------------------------------------------------------------------------
 # crash-safety: a non-guillotinable layout must sort last, not raise
 # ---------------------------------------------------------------------------
 
@@ -291,17 +333,18 @@ def test_rank_keys_sort_non_guillotinable_layout_last_without_raising() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_yield_rank_key_orders_by_sheets_then_fit_then_area() -> None:
-    # Build three candidates whose tuples are known by construction.
-    # The sort must put fewer sheets first; on tie, higher fit count;
-    # on tie, bigger reusable area.
+def test_yield_rank_key_orders_by_sheets_then_reuse_value() -> None:
+    # Build three candidates whose ordering is known by construction.
+    # The sort must put fewer sheets first; on tie, the higher reusability-
+    # weighted offcut value (the lead consolidation key) wins.
     project = _project(
         [{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}],
         options={"min_reusable_side": 50.0},
     )
-    # Candidate A: 1 sheet, 700x600 offcut -> (1, -1, -420_000).
+    # Candidate A: 1 sheet, 700x600 offcut -> bigger area + squarer -> higher
+    # reuse_value than B.
     a = _solution(_sheet([_placement(0.0, 0.0, 300.0, 600.0)]))
-    # Candidate B: 1 sheet, 400x600 offcut -> (1, -1, -240_000).
+    # Candidate B: 1 sheet, 400x600 offcut -> lower reuse_value than A.
     b = _solution(_sheet([_placement(0.0, 0.0, 600.0, 600.0)]))
     # Candidate C: 2 sheets -> (2, ...) loses on the first key.
     c = _solution(
@@ -387,19 +430,24 @@ def test_ease_rank_key_keeps_sheets_primary() -> None:
 
 
 def test_ease_rank_key_breaks_sheet_ties_by_fewer_operations() -> None:
-    # Same one-sheet count for both. Perfectly packed has 0 operations;
-    # the corner-placed version has 2 (a y-axis margin peel and then
-    # an x-axis split inside the resulting strip). Ease key picks the
-    # perfectly packed one on the operations tier.
-    project = _project([{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}])
+    # Same one-sheet count for both. `min_reusable_side` is set above any
+    # offcut these layouts leave, so both consolidation keys (reuse_value at
+    # index 1, largest at index 2) tie at 0 and the operations tier (index
+    # 3) decides. Perfectly packed has 0 operations; the corner-placed
+    # version has 2 (a y-axis margin peel then an x-axis split).
+    project = _project(
+        [{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}],
+        options={"min_reusable_side": 10_000.0},
+    )
     perfect = _solution(_sheet([_placement(0.0, 0.0, 1000.0, 600.0)]))
     needs_peel = _solution(_sheet([_placement(0.0, 0.0, 200.0, 100.0)]))
 
     key_perfect = ease_rank_key(perfect, project, project.options)
     key_peel = ease_rank_key(needs_peel, project, project.options)
-    # Sheet count ties at 1; operations differ (0 < 2).
-    assert key_perfect[0] == key_peel[0]
-    assert key_perfect[1] < key_peel[1]
+    assert key_perfect[0] == key_peel[0]  # sheets tie
+    assert key_perfect[1] == key_peel[1]  # reuse_value ties at 0
+    assert key_perfect[2] == key_peel[2]  # largest ties at 0
+    assert key_perfect[3] < key_peel[3]  # operations differ (0 < 2)
     assert key_perfect < key_peel
 
 
@@ -411,7 +459,12 @@ def test_ease_rank_key_breaks_operation_ties_by_fewer_cuts() -> None:
     #   x-peel = 3 cuts, axis-x only -> 1 operation.
     # Sol B: 2 parts in a row -> 1 separating x-cut + 1 right-margin
     #   x-peel = 2 cuts, axis-x only -> 1 operation.
-    project = _project([{"name": "p", "length": 50.0, "width": 50.0, "quantity": 1}])
+    # `min_reusable_side` above any offcut here keeps both consolidation
+    # keys (indices 1-2) tied at 0, so the test isolates the ops/cuts tiers.
+    project = _project(
+        [{"name": "p", "length": 50.0, "width": 50.0, "quantity": 1}],
+        options={"min_reusable_side": 10_000.0},
+    )
     sol_many_cuts = _solution(
         _sheet(
             [
@@ -433,8 +486,10 @@ def test_ease_rank_key_breaks_operation_ties_by_fewer_cuts() -> None:
     key_few = ease_rank_key(sol_few_cuts, project, project.options)
     key_many = ease_rank_key(sol_many_cuts, project, project.options)
     assert key_few[0] == key_many[0]  # sheets tie
-    assert key_few[1] == key_many[1]  # operations tie
-    assert key_few[2] < key_many[2]  # cut counts differ
+    assert key_few[1] == key_many[1]  # reuse_value ties
+    assert key_few[2] == key_many[2]  # largest ties
+    assert key_few[3] == key_many[3]  # operations tie
+    assert key_few[4] < key_many[4]  # cut counts differ
     assert key_few < key_many
 
 
@@ -447,14 +502,39 @@ def test_ease_rank_key_breaks_cut_ties_by_shorter_travel() -> None:
     #   cut at y=100, length = sheet length = 1000 mm of travel.
     # Same sheet count, same operation count, same cut count;
     # B has longer travel -> A wins.
-    project = _project([{"name": "p", "length": 50.0, "width": 50.0, "quantity": 1}])
+    # `min_reusable_side` above any offcut here keeps both consolidation
+    # keys (indices 1-2) tied at 0, so the test isolates the travel tier.
+    project = _project(
+        [{"name": "p", "length": 50.0, "width": 50.0, "quantity": 1}],
+        options={"min_reusable_side": 10_000.0},
+    )
     sol_short = _solution(_sheet([_placement(0.0, 0.0, 100.0, 600.0)]))
     sol_long = _solution(_sheet([_placement(0.0, 0.0, 1000.0, 100.0)]))
 
     key_short = ease_rank_key(sol_short, project, project.options)
     key_long = ease_rank_key(sol_long, project, project.options)
     assert key_short[0] == key_long[0]  # sheets tie
-    assert key_short[1] == key_long[1]  # operations tie
-    assert key_short[2] == key_long[2]  # cut counts tie
-    assert key_short[3] < key_long[3]  # travel differs
+    assert key_short[1] == key_long[1]  # reuse_value ties
+    assert key_short[2] == key_long[2]  # largest ties
+    assert key_short[3] == key_long[3]  # operations tie
+    assert key_short[4] == key_long[4]  # cut counts tie
+    assert key_short[5] < key_long[5]  # travel differs
     assert key_short < key_long
+
+
+def test_ease_rank_key_prefers_bigger_offcut_over_fewer_operations() -> None:
+    # The headline v2 behaviour: consolidation sits ABOVE the cut-ease
+    # terms. A layout that recovers a large offcut beats a perfectly
+    # packed (0-operation, 0-offcut) one under the *default* ease
+    # objective, because reclaiming a near-full piece is worth more than
+    # saving saw setups. (At the 100 mm default the 900x600 leftover here
+    # easily clears the reusable threshold.)
+    project = _project([{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}])
+    big_offcut = _solution(_sheet([_placement(0.0, 0.0, 100.0, 100.0)]))  # large leftover, 2 ops
+    perfect = _solution(_sheet([_placement(0.0, 0.0, 1000.0, 600.0)]))  # no leftover, 0 ops
+
+    key_big = ease_rank_key(big_offcut, project, project.options)
+    key_perfect = ease_rank_key(perfect, project, project.options)
+    assert key_big[0] == key_perfect[0]  # sheets tie
+    assert key_big[1] < key_perfect[1]  # higher reuse_value wins at index 1
+    assert key_big < key_perfect  # ...and overall, despite having more operations

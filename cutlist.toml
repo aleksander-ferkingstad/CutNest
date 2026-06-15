@@ -32,7 +32,7 @@ quantity = 1
 
 
 [options]
-kerf           = 1.0
+kerf           = 3
 cut_method     = "guillotine"
 allow_rotation = true
 respect_grain  = false

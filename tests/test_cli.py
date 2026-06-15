@@ -64,7 +64,10 @@ def test_cli_default_runs_all_strategies_and_prints_ranking(tmp_path: Path) -> N
     result = runner.invoke(main, [str(SAMPLE_CUTLIST), "-o", str(tmp_path / "x.pdf")])
 
     assert result.exit_code == 0, result.output
-    assert "strategy ranking by ease (sheets / operations / cuts / cut_len" in result.output
+    assert (
+        "strategy ranking by ease "
+        "(sheets / reuse_value / largest_reusable / operations / cuts / cut_len)" in result.output
+    )
     # Both shipped hand-written strategies appear, with the winning row
     # marked '*'.
     assert "cuts:" in result.output
@@ -74,7 +77,8 @@ def test_cli_default_runs_all_strategies_and_prints_ranking(tmp_path: Path) -> N
 
 def test_cli_default_objective_is_ease(tmp_path: Path) -> None:
     # Ease is the default secondary objective: sheet count stays primary,
-    # then (operations, cuts, cut_length), so the header leads with ease.
+    # then the consolidation keys (reusability-weighted offcut value, then
+    # largest single offcut), then the cut-ease terms.
     runner = CliRunner()
     result = runner.invoke(
         main,
@@ -82,16 +86,19 @@ def test_cli_default_objective_is_ease(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert "strategy ranking by ease (sheets / operations / cuts / cut_len /" in result.output
+    assert (
+        "strategy ranking by ease "
+        "(sheets / reuse_value / largest_reusable / operations / cuts / cut_len)" in result.output
+    )
     assert "cuts:" in result.output
     assert "waste:" in result.output
     assert "*" in result.output
 
 
 def test_cli_objective_yield_swaps_ranking_header(tmp_path: Path) -> None:
-    # `--objective yield` keeps sheet count primary but swaps in
-    # (fit, largest_reusable) as the next keys, so the header reorders
-    # to reflect the active objective.
+    # `--objective yield` shares the sheets + consolidation lead keys with
+    # ease (reuse_value, then largest) but swaps the tail to part-fit, so
+    # the header reorders to reflect the active objective.
     runner = CliRunner()
     result = runner.invoke(
         main,
@@ -99,7 +106,9 @@ def test_cli_objective_yield_swaps_ranking_header(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert "strategy ranking by yield (sheets / fit / largest_reusable /" in result.output
+    assert (
+        "strategy ranking by yield (sheets / reuse_value / largest_reusable / fit)" in result.output
+    )
     assert "cuts:" in result.output
     assert "*" in result.output
 

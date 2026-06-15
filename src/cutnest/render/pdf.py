@@ -17,7 +17,9 @@ from cutnest.pack.cut_tree import (
     build_cut_tree,
     count_cuts,
     largest_offcut_per_sheet,
+    recoverable_offcuts_per_sheet,
 )
+from cutnest.pack.metrics import reusable_value, total_reusable_offcut_area
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
@@ -436,6 +438,7 @@ def _draw_summary(
     # `min_reusable_side` / `max_reusable_side` bounds) don't get a line.
     min_side = project.options.min_reusable_side
     max_side = project.options.max_reusable_side
+    usable_area_m2: float | None
     try:
         offcuts = [
             (sheet, region)
@@ -444,8 +447,29 @@ def _draw_summary(
             )
             if region
         ]
+        # Recoverable-material roll-up: the raw usable area above the
+        # reusable threshold, and the shape-weighted estimate that the
+        # ranker actually optimizes (thin/marginal pieces discounted). Both
+        # in m^2; the weighted one is an "effective usable area".
+        usable_area_m2 = total_reusable_offcut_area(solution, project.options) / 1e6
+        usable_est_m2 = reusable_value(solution, project.options) / 1e6
+        piece_count = sum(
+            len(regions)
+            for _, regions in recoverable_offcuts_per_sheet(
+                solution.sheets, min_side=min_side, max_side=max_side
+            )
+        )
     except NonGuillotinableError:
         offcuts = []  # free / non-guillotine layout: no cut-tree offcut analysis
+        usable_area_m2 = None
+    if usable_area_m2 is not None:
+        bounds = f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
+        lines.append("")
+        lines.append(
+            f"Reusable offcut: {usable_area_m2:.2f} m^2 in {piece_count} piece(s) "
+            f"(short side {bounds} mm)"
+        )
+        lines.append(f"Est. usable:     {usable_est_m2:.2f} m^2  (shape-weighted)")
     if offcuts:
         lines.append("")
         lines.append("Largest offcut per sheet:")

@@ -49,14 +49,10 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
-import threading
-import time
 from collections import defaultdict
 from typing import Any
 
 from ortools.sat.python import cp_model
-from tqdm import tqdm
 
 from cutnest.expand import PartInstance, Plan
 from cutnest.model import Options, Stock
@@ -97,9 +93,6 @@ class OrsatStrategy:
             )
 
         warm_by_stock = _group_warm_start_by_stock(warm_start_solution)
-        # Show a live per-stock time bar only on a real terminal, so
-        # headless / piped / test runs stay silent.
-        show_progress = sys.stderr.isatty()
 
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
@@ -113,7 +106,6 @@ class OrsatStrategy:
                 options=options,
                 warm_sheets=warm_sheets,
                 time_budget=budget,
-                show_progress=show_progress,
             )
             all_sheets.extend(sheets)
             all_unplaced.extend(unplaced)
@@ -139,69 +131,6 @@ def _group_warm_start_by_stock(
     return out
 
 
-class _ProgressCallback(cp_model.CpSolverSolutionCallback):
-    """Update a tqdm bar's postfix with the best sheet count found so far.
-
-    CP-SAT calls this sequentially on each improving incumbent, so the
-    user sees the objective (sheets used) drop in real time during a
-    long solve. Rendering is left to the ticker thread (``refresh=False``)
-    so the two writers don't fight over the terminal.
-    """
-
-    def __init__(self, bar: tqdm) -> None:
-        super().__init__()
-        self._bar = bar
-
-    def on_solution_callback(self) -> None:
-        self._bar.set_postfix_str(f"best={int(self.ObjectiveValue())} sheets", refresh=False)
-
-
-def _run_solver(
-    solver: cp_model.CpSolver,
-    model: cp_model.CpModel,
-    *,
-    stock_id: str,
-    time_budget: float,
-    show_progress: bool,
-) -> cp_model.CpSolverStatus:
-    """Run ``solver.solve(model)``, optionally with a live time bar.
-
-    The bar fills against the wall-clock budget (ticked by a daemon
-    thread, since ``solver.solve`` blocks in C++) while a solution
-    callback reports the best sheet count found so far. Returns the
-    CP-SAT status int.
-    """
-    if not show_progress:
-        return solver.solve(model)
-
-    bar = tqdm(
-        total=round(time_budget, 1),
-        desc=f"orsat {stock_id}",
-        unit="s",
-        bar_format="{l_bar}{bar}| {n:.0f}/{total:.0f}s {postfix}",
-        leave=False,
-    )
-    stop = threading.Event()
-
-    def _tick() -> None:
-        start = time.monotonic()
-        while not stop.wait(0.25):
-            bar.n = min(bar.total, round(time.monotonic() - start, 1))
-            bar.refresh()
-
-    ticker = threading.Thread(target=_tick, daemon=True)
-    ticker.start()
-    try:
-        status = solver.solve(model, _ProgressCallback(bar))
-    finally:
-        stop.set()
-        ticker.join(timeout=1.0)
-        bar.n = bar.total
-        bar.refresh()
-        bar.close()
-    return status
-
-
 def _solve_stock(
     *,
     stock_id: str,
@@ -210,7 +139,6 @@ def _solve_stock(
     options: Options,
     warm_sheets: list[Sheet] | None,
     time_budget: float,
-    show_progress: bool = False,
 ) -> tuple[list[Sheet], list[PartInstance]]:
     """Build and solve a CP-SAT model for one stock's parts."""
     if not parts:
@@ -381,9 +309,7 @@ def _solve_stock(
     # CP-SAT parallelises its own portfolio search in C++ (GIL released),
     # so the time budget buys multi-core search rather than single-thread.
     solver.parameters.num_search_workers = os.cpu_count() or 1
-    status = _run_solver(
-        solver, model, stock_id=stock_id, time_budget=time_budget, show_progress=show_progress
-    )
+    status = solver.solve(model)
 
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return _extract_solution(

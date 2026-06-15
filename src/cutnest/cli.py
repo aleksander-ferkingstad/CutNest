@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import cast
 
 import click
-from tqdm import tqdm
 
 from cutnest import __version__
 from cutnest.expand import expand
@@ -27,6 +26,7 @@ from cutnest.pack.metrics import (
     largest_reusable_offcut_area,
     part_fit_count,
     rank_key_for,
+    reusable_value,
     total_cut_length_mm,
     total_cuts_count,
     total_operations_count,
@@ -221,22 +221,13 @@ def main(
     # cut-ease/scrap metrics don't apply -- rank them on sheets alone.
     is_guillotine = options.cut_method == "guillotine"
     key_fn = rank_key_for(effective_objective) if is_guillotine else free_rank_key
-    # Progress over the candidate pool. The bar is shown only on a real
-    # terminal (auto-disabled when piped or under tests), so stdout stays
-    # clean; orsat additionally shows its own per-stock time bar inside
-    # solve(). The current strategy name is shown so a long orsat step is
-    # obvious. tqdm writes to stderr, leaving the summary on stdout.
-    ranked: list[tuple[Strategy, Solution]] = []
-    bar = tqdm(
-        candidates,
-        desc="solving",
-        unit="strategy",
-        disable=not sys.stderr.isatty() or len(candidates) <= 1,
-        leave=False,
-    )
-    for strat in bar:
-        bar.set_postfix_str(strat.name)
-        ranked.append((strat, strat.solve(plan, options)))
+    # The candidate pool is small and every heuristic strategy is fast;
+    # the only potentially-slow one is colgen, which terminates on
+    # convergence well inside its budget on real jobs. A progress bar over
+    # this loop just flickered and vanished, so it was removed.
+    ranked: list[tuple[Strategy, Solution]] = [
+        (strat, strat.solve(plan, options)) for strat in candidates
+    ]
     ranked.sort(key=lambda pair: key_fn(pair[1], project, options))
     _, solution = ranked[0]
 
@@ -275,15 +266,22 @@ def main(
     # Sheet-count certificate from the column-generation engine (when it
     # ran): the LP lower bound proves how few sheets are possible. If the
     # chosen layout matches it, the plan is provably sheet-optimal; if not,
-    # the gap is the most sheets that could still be saved.
+    # the gap is the most sheets that could still be saved. A gap survives
+    # only because column generation already converged (no improving
+    # pattern exists) -- closing it needs branch-and-price, not more time,
+    # so we say so rather than let the line look like a premature stop.
     bounds = [sol.lower_bound for _, sol in ranked if sol.lower_bound is not None]
     if bounds:
         best_lb = max(bounds)
         if stats["sheets_used"] <= best_lb:
             click.echo(f"  optimality:     proven optimal ({best_lb} sheets)")
         else:
+            gap = stats["sheets_used"] - best_lb
+            click.echo(f"  optimality:     lower bound {best_lb} (gap {gap})")
             click.echo(
-                f"  optimality:     lower bound {best_lb} (gap {stats['sheets_used'] - best_lb})"
+                f"                  {stats['sheets_used']} sheets found; "
+                f"{best_lb} not proven reachable by this engine "
+                "(needs branch-and-price, not more time)"
             )
     click.echo(f"  parts placed:   {stats['parts_placed']}")
     click.echo(f"  parts unplaced: {stats['parts_unplaced']}")
@@ -371,35 +369,37 @@ def main(
                 marker = "*" if strat is winner_strategy else " "
                 click.echo(f"   {marker} {strat.name}: {sol.sheets_used}")
         else:
+            # Both objectives lead with sheets then the consolidation keys
+            # (reusability-weighted offcut value, then largest single
+            # offcut); they differ only in the tail.
             if effective_objective == "yield":
                 click.echo(
-                    "  strategy ranking by yield "
-                    "(sheets / fit / largest_reusable / operations / cuts / cut_len):"
+                    "  strategy ranking by yield (sheets / reuse_value / largest_reusable / fit):"
                 )
             else:
                 click.echo(
                     "  strategy ranking by ease "
-                    "(sheets / operations / cuts / cut_len / fit / largest_reusable):"
+                    "(sheets / reuse_value / largest_reusable / operations / cuts / cut_len):"
                 )
             for strat, sol in ranked:
                 sheets_n = sol.sheets_used
-                fit = part_fit_count(sol, project, project.options)
+                value = reusable_value(sol, project.options)
                 area = largest_reusable_offcut_area(sol, project.options)
-                ops = total_operations_count(sol, project.options)
-                cuts = total_cuts_count(sol, project.options)
-                length = total_cut_length_mm(sol, project.options)
                 marker = "*" if strat is winner_strategy else " "
                 if effective_objective == "yield":
+                    fit = part_fit_count(sol, project, project.options)
                     click.echo(
                         f"   {marker} {strat.name}: "
-                        f"{sheets_n} / {fit} / {area:.0f} mm^2 / "
-                        f"{ops} / {cuts} / {length:.0f} mm"
+                        f"{sheets_n} / {value:.0f} / {area:.0f} mm^2 / {fit}"
                     )
                 else:
+                    ops = total_operations_count(sol, project.options)
+                    cuts = total_cuts_count(sol, project.options)
+                    length = total_cut_length_mm(sol, project.options)
                     click.echo(
                         f"   {marker} {strat.name}: "
-                        f"{sheets_n} / {ops} / {cuts} / {length:.0f} mm / "
-                        f"{fit} / {area:.0f} mm^2"
+                        f"{sheets_n} / {value:.0f} / {area:.0f} mm^2 / "
+                        f"{ops} / {cuts} / {length:.0f} mm"
                     )
 
     if verbose:
