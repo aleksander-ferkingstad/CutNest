@@ -55,7 +55,6 @@ quantity = 1
 
 
 [options]
-optimizer      = "cuts"
 kerf           = 4.0     # exactly half a saw blade's worth, twice
 cut_method     = "guillotine"
 allow_rotation = true

@@ -32,7 +32,6 @@ quantity = 1
 
 
 [options]
-optimizer      = "cuts"
 kerf           = 3.0
 cut_method     = "guillotine"
 allow_rotation = true

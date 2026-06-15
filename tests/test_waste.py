@@ -16,10 +16,11 @@ from cutnest.pack.registry import get_strategy, implemented_strategies
 from cutnest.pack.waste import WasteStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
 
 
 def _project():
-    return load_project(REPO_ROOT / "cutlist.toml")
+    return load_project(SAMPLE_CUTLIST)
 
 
 def test_registry_returns_waste_strategy() -> None:

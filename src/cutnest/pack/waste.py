@@ -1,17 +1,16 @@
 """Rectpack-backed guillotine packers.
 
 This module wraps the ``rectpack`` library's guillotine algorithms as
-:class:`~cutnest.pack.base.Strategy` objects. There are 18 guillotine
-variants in rectpack (3 placement rules x 6 split rules), and the
-output of each is sensitive to the input order, so we register them
-across 5 standard part orderings -- 90 candidates in total. The
-ranking key picks the best one per project; the rest add diversity
-without affecting correctness.
+:class:`~cutnest.pack.base.Strategy` objects. The output of each
+algorithm is sensitive to the order parts are added, so the registry
+pairs a small curated set of (algorithm, input-order) combinations as
+named ``rect-*`` strategies. The ranking key picks the best one per
+project; the rest add cheap diversity for the sheet-count tiebreak.
 
-:class:`WasteStrategy` is kept as a back-compat alias for
+:class:`WasteStrategy` is the back-compat alias for
 ``RectpackStrategy(GuillotineBssfSas, _order_native, "waste")``: the
-one specific (algorithm, order) combination that this module shipped
-with originally.
+one specific (algorithm, order) combination this module shipped with
+originally and the yield-oriented baseline in the curated set.
 """
 
 from __future__ import annotations
@@ -34,8 +33,8 @@ logger = logging.getLogger(__name__)
 #
 # rectpack processes parts in the order they're added, and the choice
 # of order is often the single biggest determinant of layout quality
-# for a greedy packer. We feed each variant five canonical orderings;
-# downstream ranking picks the best.
+# for a greedy packer. The curated variants use the native and
+# largest-area-first orderings; downstream ranking picks the best.
 #
 # All orderings tie-break on ``target_index`` so two parts of identical
 # shape land in a deterministic order across runs.
@@ -53,27 +52,9 @@ def _order_area(instances: list[PartInstance]) -> list[PartInstance]:
     return sorted(instances, key=lambda p: (-p.length * p.width, p.target_index))
 
 
-def _order_long_side(instances: list[PartInstance]) -> list[PartInstance]:
-    """Longest side first (classic Decreasing-Height ordering)."""
-    return sorted(instances, key=lambda p: (-max(p.length, p.width), p.target_index))
-
-
-def _order_short_side(instances: list[PartInstance]) -> list[PartInstance]:
-    """Longest *short* side first -- favours less-sliver-like parts."""
-    return sorted(instances, key=lambda p: (-min(p.length, p.width), p.target_index))
-
-
-def _order_perimeter(instances: list[PartInstance]) -> list[PartInstance]:
-    """Largest perimeter first -- mixes length and width into one signal."""
-    return sorted(instances, key=lambda p: (-(p.length + p.width), p.target_index))
-
-
 INPUT_ORDERS: dict[str, _InputOrder] = {
     "native": _order_native,
     "area": _order_area,
-    "long": _order_long_side,
-    "short": _order_short_side,
-    "perim": _order_perimeter,
 }
 
 

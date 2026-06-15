@@ -42,7 +42,7 @@ def test_default_options_disable_orsat() -> None:
 
 
 def test_budget_zero_returns_warm_start_solution() -> None:
-    """With budget=0 and warm_start=True, orsat returns the cuts layout (relabeled)."""
+    """With budget=0, orsat returns the cuts warm-start layout (relabeled)."""
     project = load_project(FULL_SAMPLE)
     plan = expand(project)
     cuts = CutsStrategy().solve(plan, project.options)
@@ -51,17 +51,6 @@ def test_budget_zero_returns_warm_start_solution() -> None:
     assert orsat.strategy == "orsat"
     assert orsat.sheets == cuts.sheets
     assert orsat.unplaced == cuts.unplaced
-
-
-def test_budget_zero_cold_start_returns_empty_solution() -> None:
-    """With budget=0 and warm_start=False, orsat returns no sheets, everything unplaced."""
-    project = load_project(FULL_SAMPLE)
-    plan = expand(project)
-    orsat = OrsatStrategy(warm_start=False).solve(plan, project.options)
-
-    assert orsat.strategy == "orsat"
-    assert orsat.sheets == ()
-    assert set(orsat.unplaced) == set(plan.instances)
 
 
 # ---------------------------------------------------------------------------

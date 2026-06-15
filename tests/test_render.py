@@ -11,10 +11,11 @@ from cutnest.pack.waste import WasteStrategy
 from cutnest.render.pdf import _ASSEMBLY_PALETTE, _assembly_color_map, render_pdf
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
 
 
 def test_render_pdf_produces_valid_file(tmp_path: Path) -> None:
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     solution = WasteStrategy().solve(expand(project), project.options)
 
     out = render_pdf(solution, project, tmp_path / "out.pdf")
@@ -27,7 +28,7 @@ def test_render_pdf_produces_valid_file(tmp_path: Path) -> None:
 
 
 def test_render_pdf_test_fit_smaller_than_full(tmp_path: Path) -> None:
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
 
     full = WasteStrategy().solve(expand(project), project.options)
     proto = WasteStrategy().solve(expand(project, test_fit=True), project.options)
@@ -41,7 +42,7 @@ def test_render_pdf_test_fit_smaller_than_full(tmp_path: Path) -> None:
 def test_render_pdf_includes_cut_sequence_for_cuts_strategy(tmp_path: Path) -> None:
     """Smoke test: cuts strategy + many parts still renders without raising
     (exercises the cut-tree walk inside `_draw_sheet`)."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     solution = CutsStrategy().solve(expand(project), project.options)
 
     out = render_pdf(solution, project, tmp_path / "cuts.pdf")
@@ -54,7 +55,7 @@ def test_assembly_color_map_single_assembly_returns_empty() -> None:
     should fall through to its single-colour default."""
     # The default `cutlist.toml` has 2 assemblies, so synthesise a
     # 1-assembly project by trimming the dict.
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     assert len(project.assembly) >= 1
     first_key = next(iter(project.assembly))
     project.assembly = {first_key: project.assembly[first_key]}
@@ -64,7 +65,7 @@ def test_assembly_color_map_single_assembly_returns_empty() -> None:
 
 def test_assembly_color_map_assigns_distinct_palette_colors() -> None:
     """Every assembly gets the next palette colour, in TOML insertion order."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     cmap = _assembly_color_map(project)
 
     assert set(cmap.keys()) == set(project.assembly.keys())
@@ -78,7 +79,7 @@ def test_assembly_color_map_assigns_distinct_palette_colors() -> None:
 
 def test_assembly_color_map_is_stable_across_calls() -> None:
     """Same project in → same colours out (no random ordering)."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     assert _assembly_color_map(project) == _assembly_color_map(project)
 
 
@@ -89,7 +90,7 @@ def test_draw_sheet_title_shows_sheet_n_of_m(tmp_path: Path) -> None:
 
     from cutnest.render.pdf import _draw_sheet
 
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     solution = WasteStrategy().solve(expand(project), project.options)
     assert len(solution.sheets) >= 2, "test setup expected a multi-sheet solution"
 
@@ -115,7 +116,7 @@ def test_draw_summary_title_uses_hyphen_separator() -> None:
 
     from cutnest.render.pdf import _draw_summary
 
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     solution = WasteStrategy().solve(expand(project), project.options)
 
     fig = Figure()

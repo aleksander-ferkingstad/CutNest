@@ -19,10 +19,11 @@ from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.waste import WasteStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
 
 
 def _solve() -> tuple[Solution, Project]:
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     solution = WasteStrategy().solve(expand(project), project.options)
     return solution, project
 
@@ -167,7 +168,7 @@ def test_write_dxf_trim_band_drawn_when_trim_edge_positive(tmp_path: Path) -> No
 def test_write_dxf_no_trim_layer_geometry_when_trim_edge_zero(tmp_path: Path) -> None:
     """When trim_edge == 0, the layer must still exist (predictable
     structure) but carry no geometry."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     project.options.trim_edge = 0
     solution = WasteStrategy().solve(expand(project), project.options)
 
@@ -230,7 +231,7 @@ def test_write_dxf_dxf_suffix_path_uses_stem_as_prefix(tmp_path: Path) -> None:
 def test_write_dxf_skips_unplaced_parts(tmp_path: Path) -> None:
     """Unplaced parts have no position. They must not produce DXF
     files or geometry; CSV / PDF already record them."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     # Force unplaced parts by shrinking every stock to a single sheet.
     # Dropping the secondary stock outright would break parts that
     # explicitly target it (e.g. hardboard drawer bottoms) -- expand
@@ -250,7 +251,7 @@ def test_write_dxf_skips_unplaced_parts(tmp_path: Path) -> None:
 def test_write_dxf_handles_sheet_with_no_placements(tmp_path: Path) -> None:
     """An empty sheet still writes a file with the layer scaffold,
     sheet outline, and (if applicable) trim band — but zero parts."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     stock = next(iter(project.stock.values()))
     empty_sheet = Sheet(
         stock_id=stock.id,
@@ -278,7 +279,7 @@ def test_cli_dxf_flag_writes_files(tmp_path: Path) -> None:
 
     result = runner.invoke(
         main,
-        [str(REPO_ROOT / "cutlist.toml"), "-o", str(pdf), "--dxf", str(out_dir)],
+        [str(SAMPLE_CUTLIST), "-o", str(pdf), "--dxf", str(out_dir)],
     )
 
     assert result.exit_code == 0, result.output

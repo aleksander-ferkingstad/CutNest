@@ -1,10 +1,11 @@
-"""Tests for the lex-rank metrics in :mod:`cutnest.pack.metrics`.
+"""Tests for the rank metrics in :mod:`cutnest.pack.metrics`.
 
-These cover the three things the ranking key cares about:
+These cover the three things the ranking keys care about:
 
 1. ``part_fit_count`` -- including rotation + grain interactions.
 2. ``largest_reusable_offcut_area`` -- biggest single recoverable piece.
-3. ``lex_rank_key`` -- the tuple form used by the orchestrator's sort.
+3. ``reuse_rank_key`` / ``ease_rank_key`` -- the tuple forms the
+   orchestrator's sort uses.
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.metrics import (
     ease_rank_key,
     largest_reusable_offcut_area,
-    lex_rank_key,
     part_fit_count,
+    reuse_rank_key,
     total_cut_length_mm,
     total_cuts_count,
     total_operations_count,
@@ -246,11 +247,51 @@ def test_largest_reusable_offcut_area_zero_for_perfectly_packed() -> None:
 
 
 # ---------------------------------------------------------------------------
-# lex_rank_key
+# crash-safety: a non-guillotinable layout must sort last, not raise
 # ---------------------------------------------------------------------------
 
 
-def test_lex_rank_key_orders_by_sheets_then_fit_then_area() -> None:
+def _pinwheel_sheet() -> Sheet:
+    # Four parts arranged pinwheel-style around an empty centre: every
+    # candidate cut on either axis straddles a part, so build_cut_tree
+    # raises NonGuillotinableError. (The shipped pool never produces
+    # this; it's a stand-in for an experimental strategy that might.)
+    return _sheet(
+        [
+            _placement(0.0, 0.0, 70.0, 30.0),
+            _placement(70.0, 0.0, 30.0, 70.0),
+            _placement(30.0, 70.0, 70.0, 30.0),
+            _placement(0.0, 30.0, 30.0, 70.0),
+        ],
+        length=100.0,
+        width=100.0,
+    )
+
+
+def test_rank_keys_sort_non_guillotinable_layout_last_without_raising() -> None:
+    project = _project([{"name": "p", "length": 200.0, "width": 100.0, "quantity": 1}])
+    clean = _solution(_sheet([_placement(0.0, 0.0, 300.0, 600.0)]))
+    broken = _solution(_pinwheel_sheet())  # same 1-sheet count as `clean`
+
+    for key in (ease_rank_key, reuse_rank_key):
+        # No exception, and the broken candidate sorts AFTER the clean
+        # one despite tying on sheet count.
+        k_clean = key(clean, project, project.options)
+        k_broken = key(broken, project, project.options)
+        assert k_clean < k_broken
+        ranked = sorted(
+            [("broken", broken), ("clean", clean)],
+            key=lambda pair, k=key: k(pair[1], project, project.options),
+        )
+        assert [name for name, _ in ranked] == ["clean", "broken"]
+
+
+# ---------------------------------------------------------------------------
+# reuse_rank_key
+# ---------------------------------------------------------------------------
+
+
+def test_reuse_rank_key_orders_by_sheets_then_fit_then_area() -> None:
     # Build three candidates whose tuples are known by construction.
     # The sort must put fewer sheets first; on tie, higher fit count;
     # on tie, bigger reusable area.
@@ -269,7 +310,7 @@ def test_lex_rank_key_orders_by_sheets_then_fit_then_area() -> None:
     )
     ranked = sorted(
         [("a", a), ("b", b), ("c", c)],
-        key=lambda pair: lex_rank_key(pair[1], project, project.options),
+        key=lambda pair: reuse_rank_key(pair[1], project, project.options),
     )
     assert [name for name, _ in ranked] == ["a", "b", "c"]
 

@@ -58,22 +58,25 @@ CutNest writes a multi-page PDF cut list and prints a one-screen summary:
 
 ```text
 wrote demo.pdf
-  strategy:       cuts
+  strategy:       rect-bssf-las-native
   sheets used:    1
   parts placed:   9
   parts unplaced: 0
   overall yield:  72.6%
   total cuts:     11
-  largest offcut: 1800 x 400 mm (ratio 4.50, sheet 1, ply)
-  strategy ranking (sheets / fit / largest_reusable):
-   * cuts: 1 / 1 / 720000 mm^2
-     waste: 1 / 1 / 480000 mm^2
+  largest offcut: 1200 x 600 mm (ratio 2.00, sheet 1, ply)
+  strategy ranking by ease (sheets / operations / cuts / cut_len / fit / largest_reusable):
+   * rect-bssf-las-native: 1 / 7 / 11 / 10840 mm / 1 / 720000 mm^2
+     waste: 1 / 8 / 11 / 10420 mm / 1 / 480000 mm^2
+     cuts: 1 / 8 / 11 / 11240 mm / 1 / 720000 mm^2
 ```
 
-By default the runner solves with every strategy that supports your
-`cut_method`, then picks the winner by
-`(sheets, part_fit_count, largest_reusable_offcut_area)`. The ranking
-block shows you why.
+By default the runner solves a small pool of guillotine packers (`cuts`
+plus `waste` and a few `rect-*` variants) and picks the winner by
+**fewest sheets first**, breaking ties by **cutting ease** — fewest
+fence setups, then cuts, then saw travel. Pass `--tiebreak reuse` to
+break ties by reusable-scrap shape instead. The ranking block shows
+you why each candidate placed where it did.
 
 For the full file format see [Project file](#project-file-cutlisttoml);
 for extra exports (CSV, DXF) and the test-fit workflow see
@@ -151,7 +154,7 @@ for a full annotated example.
 | `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
 | `[assembly.<id>]`  | A named group of parts that belong together. `stock` is the default stock for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
 | `[[targets]]`      | What to actually produce: an `assembly` name and a `quantity`. |
-| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side`. The runner picks a strategy automatically; the legacy `optimizer` key still works for one release but is deprecated. |
+| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `orsat_budget`. The runner always picks a strategy automatically (sheets first, then cutting ease); use `--force-strategy` to pin one for benchmarking. |
 
 ### Validation rules
 
@@ -183,9 +186,9 @@ wins:
 ## CLI
 
 CutNest ships a single `cutnest` command (built on [click]). For each
-run, every strategy implemented for the project's `cut_method` is
-solved and the winner is picked by
-`(sheets, part_fit_count, largest_reusable_offcut_area)`.
+run, a small pool of guillotine strategies is solved and the winner is
+picked by fewest sheets, breaking ties by cutting ease (or by scrap
+reuse with `--tiebreak reuse`).
 
 ```text
 cutnest [OPTIONS] PROJECT_FILE
@@ -200,6 +203,11 @@ Options:
                           (prototype run).
   --csv PATH              Also write a per-part CSV cut list.
   --dxf PATH              Also write one DXF per sheet (file or dir).
+  --tiebreak [ease|reuse] How to break ties when strategies tie on
+                          sheets used (default: ease).
+  --orsat-budget SECONDS  Run the CP-SAT exact solver for up to N
+                          seconds (deep-optimize pass; needs the
+                          cutnest[orsat] extra). Default 0 (off).
   -v, --verbose           Show solver warnings and per-sheet statistics.
   --version               Show version and exit.
   --help                  Show this message and exit.
@@ -209,21 +217,28 @@ Options:
 
 ## Status
 
-A working v0 end-to-end pipeline is in place: parse → expand → pack →
-render to a multi-page A4-landscape PDF. Two packing strategies are
-implemented for the `guillotine` cut method:
+A working end-to-end pipeline is in place: parse → expand → pack →
+render to a multi-page A4-landscape PDF. The `guillotine` cut method
+ships a small pool of packing strategies:
 
-- **`cuts`** — a first-fit decreasing-height shelf packer that produces
-  clean horizontal strips, ideal for cutting with a track saw.
-- **`waste`** — a guillotine packer built on `rectpack` that minimises
-  the number of sheets used, at the cost of more complex cut sequences.
+- **`cuts`** — a beam-search decreasing-height shelf packer that
+  produces clean horizontal strips, ideal for cutting with a track
+  saw. The default winner on most jobs.
+- **`waste`** — a `rectpack` guillotine packer kept as a
+  yield-oriented baseline for jobs where shelf packing wastes a sheet.
+- **`rect-*`** — a few curated `rectpack` guillotine variants that
+  occasionally beat both on sheet count (e.g. oversize-heavy jobs).
+- **`orsat`** — opt-in CP-SAT exact solver (`--orsat-budget SECONDS`),
+  warm-started from `cuts`; can only tie or improve it. On a terminal
+  it shows a live per-stock progress bar with the best sheet count
+  found so far, so a long deep-optimize run is easy to watch.
 
-For each run, every strategy implemented for the project's `cut_method`
-is solved and the winner is picked by lex-ranking on
-`(sheets, part_fit_count, largest_reusable_offcut_area)` — fewer sheets
-first, then more of the project's part shapes that still fit in the
-leftovers, then the biggest single reusable offcut. The ranking is
-printed in the CLI summary so it's clear *why* a strategy won.
+For each run every strategy is solved and the winner is picked by
+**fewest sheets first**, then the active tiebreak: `ease` (default —
+fewest fence setups, then cuts, then saw travel) or `reuse`
+(`--tiebreak reuse` — most reusable scrap, then biggest single
+offcut). The ranking is printed in the CLI summary so it's clear *why*
+a strategy won.
 
 ### Quickstart
 

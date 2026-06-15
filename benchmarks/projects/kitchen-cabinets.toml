@@ -93,7 +93,6 @@ quantity = 3
 #                      first batch. Good when you want to start cutting
 #                      and assembling immediately while still getting an
 #                      efficient layout for the rest.
-optimizer      = "cuts"
 
 kerf           = 2.2                # saw blade width
 cut_method     = "guillotine"       # "guillotine" or "free"

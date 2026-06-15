@@ -9,6 +9,7 @@ from click.testing import CliRunner
 from cutnest.cli import main
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 FULL_SAMPLE = FIXTURES / "full_sample.toml"
 
@@ -16,7 +17,7 @@ FULL_SAMPLE = FIXTURES / "full_sample.toml"
 def test_cli_default_flow_writes_pdf(tmp_path: Path) -> None:
     out = tmp_path / "plan.pdf"
     runner = CliRunner()
-    result = runner.invoke(main, [str(REPO_ROOT / "cutlist.toml"), "-o", str(out)])
+    result = runner.invoke(main, [str(SAMPLE_CUTLIST), "-o", str(out)])
 
     assert result.exit_code == 0, result.output
     assert out.exists()
@@ -39,7 +40,7 @@ def test_cli_unknown_force_strategy_rejected_by_click(tmp_path: Path) -> None:
     result = runner.invoke(
         main,
         [
-            str(REPO_ROOT / "cutlist.toml"),
+            str(SAMPLE_CUTLIST),
             "-o",
             str(tmp_path / "x.pdf"),
             "--force-strategy",
@@ -57,32 +58,27 @@ def test_cli_unknown_force_strategy_rejected_by_click(tmp_path: Path) -> None:
 
 
 def test_cli_default_runs_all_strategies_and_prints_ranking(tmp_path: Path) -> None:
-    # The example TOML no longer pins `optimizer`, so the runner must
-    # run every strategy implemented for the cut_method and emit a
-    # ranking block.
+    # The runner always auto-ranks the strategy pool and emits a
+    # ranking block; the default tiebreak is ease.
     runner = CliRunner()
-    result = runner.invoke(main, [str(REPO_ROOT / "cutlist.toml"), "-o", str(tmp_path / "x.pdf")])
+    result = runner.invoke(main, [str(SAMPLE_CUTLIST), "-o", str(tmp_path / "x.pdf")])
 
     assert result.exit_code == 0, result.output
-    # Header now also lists the always-printed ease columns after the
-    # primary tiebreakers; match the stable prefix instead of pinning
-    # the trailing punctuation.
-    assert "strategy ranking (sheets / fit / largest_reusable" in result.output
-    # Both shipped guillotine strategies appear, with the winning row
+    assert "strategy ranking by ease (sheets / operations / cuts / cut_len" in result.output
+    # Both shipped hand-written strategies appear, with the winning row
     # marked '*'.
     assert "cuts:" in result.output
     assert "waste:" in result.output
     assert "*" in result.output
 
 
-def test_cli_rank_by_ease_swaps_ranking_header_and_pick(tmp_path: Path) -> None:
-    # `--rank-by ease` keeps sheet count primary but swaps in
-    # (cuts, cut_length) as the next tiebreakers, so the header
-    # reorders to reflect the active key.
+def test_cli_default_tiebreak_is_ease(tmp_path: Path) -> None:
+    # Ease is the default tiebreak: sheet count stays primary, then
+    # (operations, cuts, cut_length), so the header leads with ease.
     runner = CliRunner()
     result = runner.invoke(
         main,
-        [str(REPO_ROOT / "cutlist.toml"), "-o", str(tmp_path / "x.pdf"), "--rank-by", "ease"],
+        [str(SAMPLE_CUTLIST), "-o", str(tmp_path / "x.pdf")],
     )
 
     assert result.exit_code == 0, result.output
@@ -92,12 +88,28 @@ def test_cli_rank_by_ease_swaps_ranking_header_and_pick(tmp_path: Path) -> None:
     assert "*" in result.output
 
 
+def test_cli_tiebreak_reuse_swaps_ranking_header(tmp_path: Path) -> None:
+    # `--tiebreak reuse` keeps sheet count primary but swaps in
+    # (fit, largest_reusable) as the next tiebreakers, so the header
+    # reorders to reflect the active key.
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [str(SAMPLE_CUTLIST), "-o", str(tmp_path / "x.pdf"), "--tiebreak", "reuse"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "strategy ranking by reuse (sheets / fit / largest_reusable /" in result.output
+    assert "cuts:" in result.output
+    assert "*" in result.output
+
+
 def test_cli_force_strategy_pins_choice_and_skips_ranking(tmp_path: Path) -> None:
     runner = CliRunner()
     result = runner.invoke(
         main,
         [
-            str(REPO_ROOT / "cutlist.toml"),
+            str(SAMPLE_CUTLIST),
             "-o",
             str(tmp_path / "x.pdf"),
             "--force-strategy",
@@ -111,21 +123,19 @@ def test_cli_force_strategy_pins_choice_and_skips_ranking(tmp_path: Path) -> Non
     assert "strategy ranking" not in result.output
 
 
-def test_cli_legacy_optimizer_key_pins_strategy(tmp_path: Path) -> None:
-    # A project that sets the deprecated `optimizer` key still works
-    # (alias is honoured) and pins the run to that strategy, so the
-    # ranking block is suppressed even without --force-strategy.
-    src = (REPO_ROOT / "cutlist.toml").read_text()
-    src = src.replace('# optimizer    = "cuts"', 'optimizer    = "waste"')
+def test_cli_optimizer_key_is_rejected(tmp_path: Path) -> None:
+    # The deprecated `optimizer` pin was removed in v2: a project that
+    # still sets it is rejected with a usage error rather than silently
+    # honouring a stale pin. Pin a single strategy with --force-strategy.
+    src = (SAMPLE_CUTLIST).read_text()
+    src = src.replace("kerf           = 4", 'optimizer = "waste"\nkerf           = 4', 1)
     proj = tmp_path / "legacy.toml"
     proj.write_text(src)
 
     runner = CliRunner()
     result = runner.invoke(main, [str(proj), "-o", str(tmp_path / "x.pdf")])
 
-    assert result.exit_code == 0, result.output
-    assert "strategy:       waste" in result.output
-    assert "strategy ranking" not in result.output
+    assert result.exit_code == 2, result.output
 
 
 def test_cli_debug_pdfs_writes_one_pdf_per_losing_strategy(tmp_path: Path) -> None:
@@ -138,7 +148,7 @@ def test_cli_debug_pdfs_writes_one_pdf_per_losing_strategy(tmp_path: Path) -> No
     runner = CliRunner()
     result = runner.invoke(
         main,
-        [str(REPO_ROOT / "cutlist.toml"), "-o", str(out), "--debug-pdfs"],
+        [str(SAMPLE_CUTLIST), "-o", str(out), "--debug-pdfs"],
     )
 
     assert result.exit_code == 0, result.output
@@ -165,7 +175,7 @@ def test_cli_debug_pdfs_no_op_when_strategy_pinned(tmp_path: Path) -> None:
     result = runner.invoke(
         main,
         [
-            str(REPO_ROOT / "cutlist.toml"),
+            str(SAMPLE_CUTLIST),
             "-o",
             str(out),
             "--debug-pdfs",
@@ -211,7 +221,7 @@ def test_cli_version_flag() -> None:
 
 
 def test_cli_surfaces_total_cost_when_priced(tmp_path: Path) -> None:
-    project_src = (REPO_ROOT / "cutlist.toml").read_text()
+    project_src = (SAMPLE_CUTLIST).read_text()
     # Inject a cost line into every [stock.*] block. `total_cost` only
     # reports a number when *every* stock used by the solution is
     # priced, and the example TOML now uses both plywood and hardboard
@@ -238,7 +248,7 @@ def test_cli_surfaces_total_cost_when_priced(tmp_path: Path) -> None:
 
 def test_cli_omits_total_cost_when_unpriced(tmp_path: Path) -> None:
     runner = CliRunner()
-    result = runner.invoke(main, [str(REPO_ROOT / "cutlist.toml"), "-o", str(tmp_path / "x.pdf")])
+    result = runner.invoke(main, [str(SAMPLE_CUTLIST), "-o", str(tmp_path / "x.pdf")])
 
     assert result.exit_code == 0, result.output
     assert "total cost:" not in result.output

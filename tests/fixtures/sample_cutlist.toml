@@ -1,0 +1,171 @@
+[project]
+name = "kitchen-cabinets"
+units = "mm"            # only "mm" is supported for now; other units will
+                        # be added later via a proper units package.
+
+
+# ---------- Stock ----------
+# Each [stock.<id>] block defines one kind of sheet you can cut from.
+# `quantity` is how many sheets of this stock are available for this run.
+# Use a separate block per material/thickness (e.g. "stock.birch-12mm").
+
+[stock.plywood-18mm]
+material  = "plywood"
+length    = 2420
+width     = 1200
+thickness = 18
+quantity  = 20       # carcasses + drawers + 4 floor-to-ceiling cabinets:
+                     # `cuts` fits everything in 18 sheets; `waste` (the
+                     # other shipped strategy) needs 19 -- size for the
+                     # weaker strategy + 1 spare for solver variance.
+# grain   = "length"    # optional: face grain runs along "length" or "width"
+# cost    = 450         # optional: per-sheet cost, surfaced as a total in the
+                        # CLI summary; not currently a ranking signal.
+
+[stock.hardboard-6mm]
+material  = "hardboard"
+length    = 2440
+width     = 1220
+thickness = 6
+quantity  = 6        # 3 drawer bottoms per cabinet need more sheets than
+                     # the original carcass-only run.
+
+
+# ---------- Assemblies ----------
+# An assembly is a logical group of parts that belong together
+# (e.g. one cabinet carcass).
+#
+# `stock` on the assembly is the *default* stock for its parts. Individual
+# parts may override this with their own `stock = "..."` (e.g. a thin
+# hardboard back panel on an otherwise 18 mm carcass).
+#
+# `parts` is a list of pieces; `quantity` is how many of that part per
+# *one* assembly. `id` is optional and only used for labelling diagrams.
+# `grain` per-part is optional and only enforced when `respect_grain = true`.
+# `oversize` adds extra material on each edge that will be trimmed off
+# after cutting (useful for edge banding or final flush-trimming). Either
+# a single number (applied to both axes) or { length = N, width = N }.
+
+[assembly.60cm-cabinet]
+stock = "plywood-18mm"
+# Carcass: 600 W x 720 H x 600 D (external).
+# Drawer stack: small (100) + medium (180) + large (280) = 560 mm of drawer
+# height, leaves ~160 mm for the top brace zone and reveals.
+# Drawer box: 520 W x 550 D (allows ~22 mm side-mount runners each side),
+# inner F/B length = 520 - 2*18 = 484. Face overlays the opening 596 W x
+# (drawer_height + 18).
+parts = [
+    { id =  1, name = "back brace",        length = 100, width = 564, quantity = 2 },
+    { id =  2, name = "top brace",         length = 100, width = 574, quantity = 2 },
+    { id =  3, name = "bottom panel",      length = 600, width = 574, quantity = 1 },
+    { id =  4, name = "side panel",        length = 720, width = 600, quantity = 2 },
+    # --- drawers: small (top), medium (middle), large (bottom) ---
+    { id =  5, name = "small drawer side", length = 550, width = 100, quantity = 2 },
+    { id =  6, name = "small drawer F/B",  length = 484, width = 100, quantity = 2 },
+    { id =  7, name = "small drawer btm",  length = 550, width = 520, quantity = 1, stock = "hardboard-6mm" },
+    { id =  8, name = "small drawer face", length = 596, width = 118, quantity = 1 },
+    { id =  9, name = "med drawer side",   length = 550, width = 180, quantity = 2 },
+    { id = 10, name = "med drawer F/B",    length = 484, width = 180, quantity = 2 },
+    { id = 11, name = "med drawer btm",    length = 550, width = 520, quantity = 1, stock = "hardboard-6mm" },
+    { id = 12, name = "med drawer face",   length = 596, width = 198, quantity = 1 },
+    { id = 13, name = "large drawer side", length = 550, width = 280, quantity = 2 },
+    { id = 14, name = "large drawer F/B",  length = 484, width = 280, quantity = 2 },
+    { id = 15, name = "large drawer btm",  length = 550, width = 520, quantity = 1, stock = "hardboard-6mm" },
+    { id = 16, name = "large drawer face", length = 596, width = 298, quantity = 1 },
+    #{ id = 17, name = "back",              length = 720, width = 600, quantity = 1, stock = "hardboard-6mm" },
+]
+
+[assembly.80cm-cabinet]
+stock = "plywood-18mm"
+# Carcass: 800 W x 720 H x 600 D. Drawer box: 720 W x 550 D (~22 mm
+# runner clearance each side), inner F/B = 720 - 36 = 684. Face is
+# 796 W (slight overlay) x (drawer_height + 18).
+parts = [
+    { id =  1, name = "back brace",        length = 100, width = 764, quantity = 2 },
+    { id =  2, name = "top brace",         length = 100, width = 774, quantity = 2 },
+    { id =  3, name = "bottom panel",      length = 600, width = 774, quantity = 1 },
+    { id =  4, name = "side panel",        length = 720, width = 800, quantity = 2 },
+    # --- drawers: small (top), medium (middle), large (bottom) ---
+    { id =  5, name = "small drawer side", length = 550, width = 100, quantity = 2 },
+    { id =  6, name = "small drawer F/B",  length = 684, width = 100, quantity = 2 },
+    { id =  7, name = "small drawer btm",  length = 720, width = 550, quantity = 1, stock = "hardboard-6mm" },
+    { id =  8, name = "small drawer face", length = 796, width = 118, quantity = 1 },
+    { id =  9, name = "med drawer side",   length = 550, width = 180, quantity = 2 },
+    { id = 10, name = "med drawer F/B",    length = 684, width = 180, quantity = 2 },
+    { id = 11, name = "med drawer btm",    length = 720, width = 550, quantity = 1, stock = "hardboard-6mm" },
+    { id = 12, name = "med drawer face",   length = 796, width = 198, quantity = 1 },
+    { id = 13, name = "large drawer side", length = 550, width = 280, quantity = 2 },
+    { id = 14, name = "large drawer F/B",  length = 684, width = 280, quantity = 2 },
+    { id = 15, name = "large drawer btm",  length = 720, width = 550, quantity = 1, stock = "hardboard-6mm" },
+    { id = 16, name = "large drawer face", length = 796, width = 298, quantity = 1 },
+    #{ id = 17, name = "back",              length = 720, width = 800, quantity = 1, stock = "hardboard-6mm" },
+    # example of an oversize cut (2 mm extra all round, trimmed flush later):
+    #{ id = 18, name = "door",              length = 720, width = 396, quantity = 1, oversize = 2 },
+]
+
+[assembly.60cm-tall-cabinet]
+stock = "plywood-18mm"
+# Floor-to-ceiling pantry/larder: 600 W x 2380 H x 600 D (external).
+# 2380 mm tall side panels are near the limit of a 2420 mm plywood
+# sheet (sheet 2420 - 20 trim - 4 kerf = 2396 mm usable length).
+# 4 fixed shelves split the interior into 5 bays of ~454 mm each.
+# 3 back braces (top / middle / bottom) keep the carcass square.
+parts = [
+    { id =  1, name = "side panel",   length = 2380, width = 600, quantity = 2 },
+    { id =  2, name = "top panel",    length =  600, width = 574, quantity = 1 },
+    { id =  3, name = "bottom panel", length =  600, width = 574, quantity = 1 },
+    { id =  4, name = "shelf",        length =  600, width = 574, quantity = 4 },
+    { id =  5, name = "back brace",   length =  100, width = 564, quantity = 3 },
+    #{ id =  6, name = "back",        length = 2380, width = 600, quantity = 1, stock = "hardboard-6mm" },
+]
+
+
+
+# ---------- Targets ----------
+# What you actually want to produce.
+
+[[targets]]
+assembly = "60cm-cabinet"
+quantity = 5
+
+[[targets]]
+assembly = "80cm-cabinet"
+quantity = 3
+
+[[targets]]
+assembly = "60cm-tall-cabinet"
+quantity = 4
+
+
+# ---------- Solver options ----------
+[options]
+# The runner picks a strategy automatically: it runs every strategy
+# implemented for the chosen `cut_method` and ranks the resulting
+# solutions by (sheets used, part-fit count in recoverable scrap,
+# largest reusable offcut area). Today both shipped strategies
+# (`cuts` and `waste`) are guillotine-only; benchmarking-only
+# override: `cutnest --force-strategy=cuts <project>`.
+#
+# Deprecated: setting `optimizer = "cuts"` here still works for one
+# release but pins the run to that strategy and skips the ranking.
+# Remove the line to opt into auto-rank; a warning is emitted while
+# the alias is still honoured.
+# optimizer    = "cuts"
+
+kerf           = 4                # saw blade width
+cut_method     = "guillotine"       # "guillotine" or "free"
+allow_rotation = true               # may parts be rotated 90°?
+respect_grain  = false              # if true, parts with `grain` set cannot
+                                    # be rotated against their grain.
+trim_edge    = 10                  # optional: trim this much off every
+                                    # sheet edge before packing.
+# min_reusable_side = 0             # optional: offcuts whose shorter edge
+                                    # is below this (mm) are ignored when
+                                    # scoring the largest reusable offcut.
+                                    # Pick the smallest part width your
+                                    # shop will actually reuse (e.g. 50).
+# max_reusable_side = 600           # optional: offcuts whose shorter edge
+                                    # is above this (mm) are too big to
+                                    # count as scrap — they're re-stocked
+                                    # as sheet material instead. Default
+                                    # unset = no upper bound.

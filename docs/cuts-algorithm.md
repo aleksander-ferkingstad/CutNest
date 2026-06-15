@@ -240,7 +240,7 @@ discussion:
   similar would change which heuristics survive the prune, which
   invalidates whatever the bench gates have settled on. If you need a
   different whole-solution objective, that's the
-  [lex-rank](../src/cutnest/pack/metrics.py) in the CLI's orchestrator,
+  [rank key](../src/cutnest/pack/metrics.py) in the CLI's orchestrator,
   not this beam.
 - The dedup key `(remaining, sheet_count)`. Looser keys collapse
   meaningfully different branches; tighter keys explode the beam.
@@ -295,15 +295,16 @@ solve(plan: Plan, options: Options) -> Solution
 
 ## How `cuts` interacts with the CLI orchestrator
 
-The CLI runs every strategy implemented for the project's `cut_method`
-and lex-ranks the resulting `Solution`s by
-`(sheets, -part_fit_count, -largest_reusable_offcut_area)`. See
+The CLI runs every strategy in the guillotine pool (`cuts`, `waste`,
+and a few curated `rect-*` variants, plus opt-in `orsat`) and ranks
+the resulting `Solution`s by sheet count first, breaking ties by
+cutting ease (`ease_rank_key`, the default) or scrap reuse
+(`reuse_rank_key`, `--tiebreak reuse`). See
 [src/cutnest/pack/metrics.py](../src/cutnest/pack/metrics.py) for the
-ranking key and [src/cutnest/cli.py](../src/cutnest/cli.py) for the
-orchestrator. `cuts` is one of two guillotine strategies today;
-[`waste`](../src/cutnest/pack/waste.py) is the other. The beam search
-described here lives entirely inside one strategy — it doesn't know or
-care that another strategy is competing for the same `Plan`.
+ranking keys and [src/cutnest/cli.py](../src/cutnest/cli.py) for the
+orchestrator. The beam search described here lives entirely inside the
+`cuts` strategy — it doesn't know or care that other strategies are
+competing for the same `Plan`.
 
 ## See also
 

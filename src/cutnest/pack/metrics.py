@@ -1,22 +1,34 @@
-"""Solution-level metrics used by the lex-rank strategy picker.
+"""Solution-level metrics used by the strategy picker.
 
 The CLI runs every strategy implemented for the project's ``cut_method``
-and ranks the resulting solutions by
-``(sheets_used, -part_fit_count, -largest_reusable_offcut_area)``.
+and ranks the resulting solutions. Sheet count is always the primary
+key; ties are broken either by *ease* of cutting (the default) or by
+*reuse* of the leftover scrap, selected with ``--tiebreak``:
+
+* :func:`ease_rank_key` -- ``(sheets, operations, cuts, cut_length, ...)``
+* :func:`reuse_rank_key` -- ``(sheets, -part_fit_count, -largest_reusable)``
 
 Each metric here scores a single solution against the project so the
 orchestrator can sort cheaply. Keeping them in one module makes the
-ranking key trivially auditable: if you want to change how the system
+ranking keys trivially auditable: if you want to change how the system
 breaks ties, this is the only file to edit.
+
+The two rank keys are crash-safe: a layout the guillotine cut tree
+cannot reconstruct (``NonGuillotinableError``) sorts *after* every
+well-formed candidate with the same sheet count, rather than aborting
+the whole run. The shipped strategy pool never produces such a layout,
+but the guard keeps an experimental strategy from taking down the CLI.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from cutnest.model import Grain, Options, Project
 from cutnest.pack.base import Solution
 from cutnest.pack.cut_tree import (
+    NonGuillotinableError,
     count_cuts_per_sheet,
     count_operations_per_sheet,
     largest_offcut_per_sheet,
@@ -152,19 +164,28 @@ def largest_reusable_offcut_area(solution: Solution, options: Options) -> float:
     return best
 
 
-def lex_rank_key(solution: Solution, project: Project, options: Options) -> tuple[int, int, float]:
-    """Lex-rank key for ``sorted()``: smaller is better.
+def reuse_rank_key(
+    solution: Solution, project: Project, options: Options
+) -> tuple[int, float, float]:
+    """Reuse-tiebreak rank key for ``sorted()``: smaller is better.
 
     Tuple is ``(sheets_used, -part_fit_count, -largest_reusable_area)``
     -- negating the latter two so a single ascending sort puts the
-    best candidate first. Equal tuples preserve the caller's
-    insertion order under Python's stable sort.
+    best candidate first. Sheet count stays primary; ties prefer the
+    layout whose leftovers cover more of the project's part variety,
+    then the one with the biggest single reusable offcut. Equal tuples
+    preserve the caller's insertion order under Python's stable sort.
+
+    Pair with ``--tiebreak reuse``. Crash-safe: a non-reconstructable
+    layout sorts last among same-sheet candidates (see module docstring).
     """
-    return (
-        solution.sheets_used,
-        -part_fit_count(solution, project, options),
-        -largest_reusable_offcut_area(solution, options),
-    )
+    sheets = solution.sheets_used
+    try:
+        fit = part_fit_count(solution, project, options)
+        area = largest_reusable_offcut_area(solution, options)
+    except NonGuillotinableError:
+        return (sheets, math.inf, math.inf)
+    return (sheets, -fit, -area)
 
 
 def total_cuts_count(solution: Solution, options: Options) -> int:
@@ -215,8 +236,8 @@ def total_cut_length_mm(solution: Solution, options: Options) -> float:
 
 def ease_rank_key(
     solution: Solution, project: Project, options: Options
-) -> tuple[int, int, int, float, int, float]:
-    """Lex-rank key that prioritises ease of cutting over scrap shape.
+) -> tuple[int, float, float, float, float, float]:
+    """Default rank key: prioritises ease of cutting over scrap shape.
 
     Tuple is
     ``(sheets_used, total_operations, total_cuts, total_cut_length_mm,
@@ -234,15 +255,17 @@ def ease_rank_key(
 
     Use case: when several strategies pack onto the same number of
     sheets, the operator usually prefers the layout that's faster and
-    less error-prone at the saw, even if the offcut shape is slightly
-    worse. Pair this key with the layout by passing ``--rank-by ease``
-    on the CLI.
+    less error-prone at the saw. This is the default; pass
+    ``--tiebreak reuse`` for the scrap-reuse key instead. Crash-safe:
+    a non-reconstructable layout sorts last among same-sheet candidates.
     """
-    return (
-        solution.sheets_used,
-        total_operations_count(solution, options),
-        total_cuts_count(solution, options),
-        total_cut_length_mm(solution, options),
-        -part_fit_count(solution, project, options),
-        -largest_reusable_offcut_area(solution, options),
-    )
+    sheets = solution.sheets_used
+    try:
+        ops = total_operations_count(solution, options)
+        cuts = total_cuts_count(solution, options)
+        length = total_cut_length_mm(solution, options)
+        fit = part_fit_count(solution, project, options)
+        area = largest_reusable_offcut_area(solution, options)
+    except NonGuillotinableError:
+        return (sheets, math.inf, math.inf, math.inf, math.inf, math.inf)
+    return (sheets, ops, cuts, length, -fit, -area)

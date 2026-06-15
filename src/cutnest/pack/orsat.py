@@ -18,33 +18,45 @@ The model is a guillotine-by-construction shelf layout:
 * Each part has a free :class:`pos_x` and a free orientation
   (``rotated``); the solver picks both.
 
-By default the model is warm-started from :class:`cutnest.pack.cuts.CutsStrategy`'s
+The model is always warm-started from :class:`cutnest.pack.cuts.CutsStrategy`'s
 solution: every variable that has an obvious value in the heuristic
 layout is fed to CP-SAT as a *hint*. Hints are non-binding — CP-SAT
 uses them to seed the search but is free to ignore or rewrite any of
 them. The practical effect is that CP-SAT starts with the heuristic's
 solution as its incumbent and spends the time budget trying to
 improve. Worst case it ties the warm-start; it can't return a worse
-layout.
+layout. (There is no cold-start mode: starting from nothing is strictly
+worse at any finite budget and can fail to find a feasible layout at
+all, so it has no production use.)
 
-The optional ``warm_start=False`` switch is provided for verification
-("does CP-SAT independently agree with the heuristic?"); it's slower
-and finds *worse* solutions at any finite time budget, so the
-production path always warm-starts.
+Because the warm-start bounds the sheet and shelf counts, the model
+size is roughly ``parts x sheets x shelves`` boolean variables. Above
+:data:`_MAX_MODEL_VARS` per stock the model is skipped and the
+warm-start layout is kept — CP-SAT would not return within any
+reasonable budget on a model that large.
+
+CP-SAT parallelises its own search in C++ (with the GIL released), so
+``num_search_workers`` is set to the core count: the time budget buys
+parallel search rather than single-threaded search.
 
 The objective is :math:`\\min \\sum_s use[s]` (minimise sheets used).
-The CLI's lex-rank handles the secondary keys (``part_fit_count``,
-``largest_reusable_offcut_area``) post-hoc — when CP-SAT ties cuts on
-sheets but loses on the tertiary keys, the orchestrator picks cuts.
+The CLI's rank key handles the secondary tiebreaks post-hoc — when
+CP-SAT ties cuts on sheets but loses on the tiebreak, the orchestrator
+picks cuts.
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import sys
+import threading
+import time
 from collections import defaultdict
 from typing import Any
 
 from ortools.sat.python import cp_model
+from tqdm import tqdm
 
 from cutnest.expand import PartInstance, Plan
 from cutnest.model import Options, Stock
@@ -58,40 +70,36 @@ logger = logging.getLogger(__name__)
 # realistic stock dimension.
 _SCALE = 1000
 
-# Maximum number of shelves per sheet when cold-starting (no warm
-# start). Bounded to keep the model size reasonable. The shelf count
-# is symmetry-broken (lower indices filled first), so unused slots
-# are cheap.
-_COLD_START_MAX_SHELVES = 16
+# Skip the CP-SAT model for a stock when its assignment variable count
+# (parts x sheets x shelves) would exceed this. Past this size CP-SAT
+# can't make meaningful progress within a practical budget, so we keep
+# the warm-start layout instead of building a model that never returns.
+_MAX_MODEL_VARS = 150_000
 
 
 class OrsatStrategy:
-    """CP-SAT guillotine packer. See module docstring."""
+    """CP-SAT guillotine packer, always warm-started. See module docstring."""
 
     name = "orsat"
 
-    def __init__(self, *, warm_start: bool = True) -> None:
-        self.warm_start = warm_start
-
     def solve(self, plan: Plan, options: Options) -> Solution:
         budget = options.orsat_budget
-        warm_start_solution = CutsStrategy().solve(plan, options) if self.warm_start else None
+        warm_start_solution = CutsStrategy().solve(plan, options)
 
         if budget <= 0:
-            # No solver time at all — return the warm-start (relabeled)
-            # or an empty solution. This makes ``--force-strategy orsat``
-            # with budget 0 a well-defined no-op rather than an error,
-            # which is useful for debugging the warm-start extraction
-            # without paying for CP-SAT.
-            if warm_start_solution is not None:
-                return Solution(
-                    strategy=self.name,
-                    sheets=warm_start_solution.sheets,
-                    unplaced=warm_start_solution.unplaced,
-                )
-            return Solution(strategy=self.name, sheets=(), unplaced=tuple(plan.instances))
+            # No solver time at all — return the warm-start (relabeled).
+            # This makes ``--force-strategy orsat`` with budget 0 a
+            # well-defined no-op (the cuts layout) rather than an error.
+            return Solution(
+                strategy=self.name,
+                sheets=warm_start_solution.sheets,
+                unplaced=warm_start_solution.unplaced,
+            )
 
         warm_by_stock = _group_warm_start_by_stock(warm_start_solution)
+        # Show a live per-stock time bar only on a real terminal, so
+        # headless / piped / test runs stay silent.
+        show_progress = sys.stderr.isatty()
 
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
@@ -105,6 +113,7 @@ class OrsatStrategy:
                 options=options,
                 warm_sheets=warm_sheets,
                 time_budget=budget,
+                show_progress=show_progress,
             )
             all_sheets.extend(sheets)
             all_unplaced.extend(unplaced)
@@ -130,6 +139,69 @@ def _group_warm_start_by_stock(
     return out
 
 
+class _ProgressCallback(cp_model.CpSolverSolutionCallback):
+    """Update a tqdm bar's postfix with the best sheet count found so far.
+
+    CP-SAT calls this sequentially on each improving incumbent, so the
+    user sees the objective (sheets used) drop in real time during a
+    long solve. Rendering is left to the ticker thread (``refresh=False``)
+    so the two writers don't fight over the terminal.
+    """
+
+    def __init__(self, bar: tqdm) -> None:
+        super().__init__()
+        self._bar = bar
+
+    def on_solution_callback(self) -> None:
+        self._bar.set_postfix_str(f"best={int(self.ObjectiveValue())} sheets", refresh=False)
+
+
+def _run_solver(
+    solver: cp_model.CpSolver,
+    model: cp_model.CpModel,
+    *,
+    stock_id: str,
+    time_budget: float,
+    show_progress: bool,
+) -> cp_model.CpSolverStatus:
+    """Run ``solver.solve(model)``, optionally with a live time bar.
+
+    The bar fills against the wall-clock budget (ticked by a daemon
+    thread, since ``solver.solve`` blocks in C++) while a solution
+    callback reports the best sheet count found so far. Returns the
+    CP-SAT status int.
+    """
+    if not show_progress:
+        return solver.solve(model)
+
+    bar = tqdm(
+        total=round(time_budget, 1),
+        desc=f"orsat {stock_id}",
+        unit="s",
+        bar_format="{l_bar}{bar}| {n:.0f}/{total:.0f}s {postfix}",
+        leave=False,
+    )
+    stop = threading.Event()
+
+    def _tick() -> None:
+        start = time.monotonic()
+        while not stop.wait(0.25):
+            bar.n = min(bar.total, round(time.monotonic() - start, 1))
+            bar.refresh()
+
+    ticker = threading.Thread(target=_tick, daemon=True)
+    ticker.start()
+    try:
+        status = solver.solve(model, _ProgressCallback(bar))
+    finally:
+        stop.set()
+        ticker.join(timeout=1.0)
+        bar.n = bar.total
+        bar.refresh()
+        bar.close()
+    return status
+
+
 def _solve_stock(
     *,
     stock_id: str,
@@ -138,10 +210,16 @@ def _solve_stock(
     options: Options,
     warm_sheets: list[Sheet] | None,
     time_budget: float,
+    show_progress: bool = False,
 ) -> tuple[list[Sheet], list[PartInstance]]:
     """Build and solve a CP-SAT model for one stock's parts."""
     if not parts:
         return [], []
+
+    # Always warm-started: an empty warm-start means cuts could place
+    # nothing for this stock (parts too big), so CP-SAT can't either.
+    if not warm_sheets:
+        return [], list(parts)
 
     n = len(parts)
     kerf = _to_int(options.kerf)
@@ -149,17 +227,26 @@ def _solve_stock(
     usable_l = _to_int(stock.length - 2 * trim)
     usable_w = _to_int(stock.width - 2 * trim)
 
-    # Bound sheet count (M) and shelf count (H) to keep the model
-    # manageable. With a warm-start we know an upper bound on both.
-    # Cold-start widens to the natural maximums.
-    if warm_sheets is not None:
-        warm_sheet_count = len(warm_sheets)
-        warm_max_shelves = max((_count_shelves(s) for s in warm_sheets), default=1)
-        m_max = min(stock.quantity, warm_sheet_count + 1)
-        h_max = max(warm_max_shelves + 1, 2)
-    else:
-        m_max = stock.quantity
-        h_max = _COLD_START_MAX_SHELVES
+    # Bound sheet count (M) and shelf count (H) from the warm-start so
+    # the model stays manageable: one more sheet and one more shelf
+    # than cuts used gives CP-SAT room to improve without exploding.
+    warm_sheet_count = len(warm_sheets)
+    warm_max_shelves = max((_count_shelves(s) for s in warm_sheets), default=1)
+    m_max = min(stock.quantity, warm_sheet_count + 1)
+    h_max = max(warm_max_shelves + 1, 2)
+
+    # Size guard: skip the model when it would be too large to solve in
+    # any practical budget; keep the warm-start layout instead.
+    model_vars = n * m_max * h_max
+    if model_vars > _MAX_MODEL_VARS:
+        logger.warning(
+            "orsat: model for stock %r too large (%d assignment vars > %d); "
+            "keeping cuts layout for this stock",
+            stock_id,
+            model_vars,
+            _MAX_MODEL_VARS,
+        )
+        return list(warm_sheets), []
 
     model = cp_model.CpModel()
 
@@ -291,7 +378,12 @@ def _solve_stock(
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_budget
-    status = solver.solve(model)
+    # CP-SAT parallelises its own portfolio search in C++ (GIL released),
+    # so the time budget buys multi-core search rather than single-thread.
+    solver.parameters.num_search_workers = os.cpu_count() or 1
+    status = _run_solver(
+        solver, model, stock_id=stock_id, time_budget=time_budget, show_progress=show_progress
+    )
 
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return _extract_solution(

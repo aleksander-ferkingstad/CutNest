@@ -15,12 +15,14 @@ so downstream code can:
   opposed to the naive ``1 - parts_area / sheet_area``
   (``feat/metric-recoverable-scrap``).
 
-Both packers produce guillotinable layouts by construction
-(``cuts`` is shelf-based; ``waste`` uses rectpack's ``GuillotineBssfSas``),
-so the recovery always succeeds. If it ever doesn't, the algorithm
-raises :class:`NonGuillotinableError` — a strong signal that the
-packer has regressed and is producing a layout no saw can actually
-execute as a sequence of full-length cuts.
+The shipped strategy pool produces guillotinable layouts by
+construction (``cuts`` is shelf-based; ``waste`` and the curated
+``rect-*`` variants use guillotine-safe rectpack algorithms), so the
+recovery succeeds on every ranked candidate. If it ever doesn't, the
+algorithm raises :class:`NonGuillotinableError`; the rank keys in
+:mod:`cutnest.pack.metrics` catch it and sort the offending candidate
+last rather than aborting the run, so an experimental strategy that
+emits a non-guillotine layout can't take down the CLI.
 
 The recovery is *shape-aware*: at every step it prefers to peel any
 empty margin that spans the entire current region before splitting
