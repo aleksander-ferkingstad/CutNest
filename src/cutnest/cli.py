@@ -40,7 +40,7 @@ from cutnest.render.pdf import render_pdf
 # are the hand-written / opt-in strategies whose relative performance
 # the user usually wants to compare visually; the rect-* variants are
 # a diverse ranking pool, not "canonical" choices.
-_CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "orsat"})
+_CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "orsat"})
 
 
 @click.command()
@@ -100,10 +100,11 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "orsat"})
     type=click.FloatRange(min=0),
     default=None,
     help=(
-        "Run the CP-SAT (orsat) exact solver for up to this many seconds "
-        "per stock, warm-started from the cuts layout, and add its result "
-        "to the ranking. A deep-optimize pass: minutes are fine for a hard "
-        "job. Default 0 (off). Requires the cutnest[orsat] extra. Overrides "
+        "Run the column-generation deep optimizer for up to this many "
+        "seconds per stock, warm-started from the cuts layout, and add its "
+        "result (plus a proven sheet-count lower bound) to the ranking. A "
+        "deep-optimize pass: minutes are fine for a hard job. Default 0 "
+        "(off). Requires the cutnest[orsat] extra. Overrides "
         "[options].orsat_budget when set."
     ),
 )
@@ -201,7 +202,7 @@ def main(
             sys.exit(2)
         if effective_budget > 0:
             try:
-                candidates.append(get_strategy("orsat"))
+                candidates.append(get_strategy("colgen"))
             except ValueError:
                 click.echo(
                     "error: --orsat-budget requires the ortools extra "
@@ -267,6 +268,19 @@ def main(
     click.echo(f"wrote {out_path}")
     click.echo(f"  strategy:       {stats['strategy']}")
     click.echo(f"  sheets used:    {stats['sheets_used']}")
+    # Sheet-count certificate from the column-generation engine (when it
+    # ran): the LP lower bound proves how few sheets are possible. If the
+    # chosen layout matches it, the plan is provably sheet-optimal; if not,
+    # the gap is the most sheets that could still be saved.
+    bounds = [sol.lower_bound for _, sol in ranked if sol.lower_bound is not None]
+    if bounds:
+        best_lb = max(bounds)
+        if stats["sheets_used"] <= best_lb:
+            click.echo(f"  optimality:     proven optimal ({best_lb} sheets)")
+        else:
+            click.echo(
+                f"  optimality:     lower bound {best_lb} (gap {stats['sheets_used'] - best_lb})"
+            )
     click.echo(f"  parts placed:   {stats['parts_placed']}")
     click.echo(f"  parts unplaced: {stats['parts_unplaced']}")
     click.echo(f"  overall yield:  {stats['total_yield'] * 100:.1f}%")

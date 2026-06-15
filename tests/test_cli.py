@@ -271,8 +271,8 @@ def test_cli_default_does_not_run_orsat(tmp_path: Path) -> None:
     assert "orsat:" not in result.output
 
 
-def test_cli_orsat_budget_adds_orsat_to_ranking(tmp_path: Path) -> None:
-    """--orsat-budget N adds orsat to the candidate list with budget N."""
+def test_cli_orsat_budget_adds_colgen_to_ranking(tmp_path: Path) -> None:
+    """--orsat-budget N adds the colgen deep optimizer to the candidate list."""
     runner = CliRunner()
     result = runner.invoke(
         main,
@@ -281,7 +281,7 @@ def test_cli_orsat_budget_adds_orsat_to_ranking(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "strategy ranking" in result.output
-    assert "orsat:" in result.output
+    assert "colgen:" in result.output
 
 
 def test_cli_force_strategy_orsat_with_zero_budget_returns_warm_start(
@@ -302,7 +302,7 @@ def test_cli_force_strategy_orsat_with_zero_budget_returns_warm_start(
 
 
 def test_cli_orsat_budget_in_toml_is_respected(tmp_path: Path) -> None:
-    """[options].orsat_budget activates orsat without a CLI flag."""
+    """[options].orsat_budget activates the deep optimizer without a CLI flag."""
     src = TINY_ORSAT.read_text()
     patched = src.replace(
         "allow_rotation = true",
@@ -315,11 +315,11 @@ def test_cli_orsat_budget_in_toml_is_respected(tmp_path: Path) -> None:
     result = runner.invoke(main, [str(proj), "-o", str(tmp_path / "x.pdf")])
 
     assert result.exit_code == 0, result.output
-    assert "orsat:" in result.output
+    assert "colgen:" in result.output
 
 
 def test_cli_orsat_budget_cli_overrides_toml(tmp_path: Path) -> None:
-    """--orsat-budget 0 disables orsat even if the TOML sets a positive budget."""
+    """--orsat-budget 0 disables the deep optimizer even if the TOML sets one."""
     src = TINY_ORSAT.read_text()
     patched = src.replace(
         "allow_rotation = true",
@@ -335,4 +335,4 @@ def test_cli_orsat_budget_cli_overrides_toml(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert "orsat:" not in result.output
+    assert "colgen:" not in result.output

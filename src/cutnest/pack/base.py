@@ -97,6 +97,11 @@ class Solution:
     strategy: str
     sheets: tuple[Sheet, ...]
     unplaced: tuple[PartInstance, ...]
+    # Optional certificate from an exact-ish engine (column generation): a
+    # proven lower bound on the number of sheets. ``sheets_used == lower_bound``
+    # means this solution is provably optimal on sheet count. ``None`` when the
+    # strategy provides no bound (the heuristics).
+    lower_bound: int | None = None
 
     @property
     def sheets_used(self) -> int:

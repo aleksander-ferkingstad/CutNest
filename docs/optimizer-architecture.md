@@ -166,16 +166,31 @@ Make the axes first-class and serve `guillotine + ease` cleanly.
   Phase-2 CG engine (do not invest further in the monolithic model).
 - **Outcome:** track-saw + ease works cleanly; architecture shaped for the rest.
 
-### Phase 2 — the `guillotine + yield` engine + the certificate
-- `types.py`, `pricer.py` (nested two-stage knapsack DP; kerf/trim/oversize/
-  rotation/grain folded into the DP exactly as `cuts._place` accounts for them),
-  `colgen.py` (GLOP master, warm-started from `cuts` columns, integer
-  round-up/dive), `bound.py` (LP lower-bound certificate).
-- Wire as a `(guillotine, yield)` solver; **replace `orsat`'s monolithic model**
-  (keep the name/opt-in contract; reuse `_extract_solution`-style decoding).
-- Surface the certificate in the CLI summary for *every* run: *"N sheets —
-  proven optimal"* or *"N sheets — lower bound M"*.
-- Cut-ease secondary master pass for the `ease` cell where it helps.
+### Phase 2 — the `guillotine + yield` engine + the certificate ✅ shipped
+- [`types.py`](../src/cutnest/pack/types.py) — bucket instances into part
+  types with demand (the scale lever).
+- [`pricer.py`](../src/cutnest/pack/pricer.py) — nested two-stage knapsack DP
+  (outer over strips, inner over rips); kerf reserved as in `cuts`; rotation +
+  grain folded into the orientation set. 1 mm resolution.
+- [`colgen.py`](../src/cutnest/pack/colgen.py) — `ColgenStrategy`: GLOP
+  restricted master, warm-started from `cuts` columns + per-type singletons,
+  CG loop driven by the pricer's duals, integer recovery via CP-SAT over the
+  generated columns. Carries `Solution.lower_bound` (ceil of the LP value).
+- Registered as the opt-in `colgen` engine (gated on the `ortools` extra);
+  `--orsat-budget SECONDS` now adds **colgen** to the ranking. `orsat`
+  (monolithic CP-SAT) stays reachable via `--force-strategy orsat` for
+  comparison but is no longer the auto-added engine.
+- CLI prints the certificate: *"optimality: proven optimal (N sheets)"* or
+  *"lower bound M (gap …)"*.
+- **Verified**: colgen is never worse than `cuts` on any bench project, places
+  all parts with valid guillotine geometry, and **beats `cuts` on huge-job
+  (96 vs 97, proven optimal)**.
+
+Deferred from Phase 2 (documented, not built): full branch-and-price (the
+integer recovery is over generated columns only, so a ≤1-sheet integrality gap
+can remain — seen on `with-oversize`/`grain-locked`, where the `rect-*`/`waste`
+n-stage layouts in the pool still win); per-sheet **cost** as the master
+objective (currently minimizes sheet count); the cut-ease secondary master pass.
 
 ### Phase 3 — the `free` constraint (CNC / water / laser)
 - `nest.py`: a free (non-guillotine) nester for `(free, yield)` — start with

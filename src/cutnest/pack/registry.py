@@ -60,15 +60,21 @@ for _algo, _short in _CURATED_RECTPACK:
         _IMPLEMENTED[_variant_name] = partial(RectpackStrategy, _algo, _order_fn, _variant_name)
 
 
-# Optional: the CP-SAT strategy registers only when ``ortools`` is
-# importable (i.e. the ``cutnest[orsat]`` extra was installed). The
-# default install stays lean; orsat is invisible unless the dep is
-# present.
+# Optional: the exact-ish engines register only when ``ortools`` is
+# importable (the ``cutnest[orsat]`` extra). The default install stays
+# lean; both are invisible unless the dep is present.
+#
+# ``colgen`` is the current (guillotine, yield) engine -- two-stage
+# column generation (see docs/optimizer-architecture.md). ``orsat`` is
+# the legacy monolithic CP-SAT model, kept available for comparison via
+# ``--force-strategy orsat`` but no longer the auto-added deep engine.
 try:
+    from cutnest.pack.colgen import ColgenStrategy
     from cutnest.pack.orsat import OrsatStrategy
 except ImportError:  # pragma: no cover - exercised by the optional-extra path
     pass
 else:
+    _IMPLEMENTED["colgen"] = ColgenStrategy
     _IMPLEMENTED["orsat"] = OrsatStrategy
 
 # The optimizer is organized around two axes (see
