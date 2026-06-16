@@ -49,7 +49,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from cutnest.model import Grain, Objective, Options, Project
+from cutnest.model import Grain, Objective, Options, Project, Stock
 from cutnest.pack.base import Solution
 from cutnest.pack.cut_tree import (
     NonGuillotinableError,
@@ -214,6 +214,53 @@ def total_reusable_offcut_area(solution: Solution, options: Options) -> float:
         for region in regions:
             total += region.area
     return total
+
+
+def reusable_cost_savings(
+    solution: Solution, stocks: dict[str, Stock], options: Options
+) -> float | None:
+    """Cost value (same currency as ``Stock.cost``) of recoverable offcuts.
+
+    Returns ``None`` when any stock used in the solution has no cost, or when
+    the layout is non-guillotine (no cut-tree offcut analysis available).
+    Returns ``0.0`` when no offcuts qualify as reusable.
+    """
+    reusable_by_stock: dict[str, float] = {}
+    try:
+        for sheet, regions in recoverable_offcuts_per_sheet(
+            solution.sheets,
+            min_side=options.min_reusable_side,
+            max_side=options.max_reusable_side,
+        ):
+            for region in regions:
+                reusable_by_stock[sheet.stock_id] = (
+                    reusable_by_stock.get(sheet.stock_id, 0.0) + region.area
+                )
+    except NonGuillotinableError:
+        return None
+
+    if not reusable_by_stock:
+        return 0.0
+
+    total_area_by_stock: dict[str, float] = {}
+    for sheet in solution.sheets:
+        total_area_by_stock[sheet.stock_id] = (
+            total_area_by_stock.get(sheet.stock_id, 0.0) + sheet.total_area
+        )
+    sheets_per_stock = solution.sheets_per_stock()
+
+    savings = 0.0
+    for stock_id, reusable_area in reusable_by_stock.items():
+        stock = stocks.get(stock_id)
+        if stock is None or stock.cost is None:
+            return None
+        total_area = total_area_by_stock.get(stock_id, 0.0)
+        n_sheets = sheets_per_stock.get(stock_id, 0)
+        if total_area > 0:
+            total_stock_cost = stock.cost * n_sheets
+            savings += total_stock_cost * (reusable_area / total_area)
+
+    return savings
 
 
 # Reusability weighting for `reusable_value` (see module docstring). An

@@ -29,6 +29,7 @@ from cutnest.pack.metrics import (
     largest_reusable_offcut_area,
     part_fit_count,
     rank_key_for,
+    reusable_cost_savings,
     reusable_value,
     total_cut_length_mm,
     total_cuts_count,
@@ -344,7 +345,11 @@ def main(
     click.echo(f"  parts unplaced: {stats['parts_unplaced']}")
     click.echo(f"  overall yield:  {stats['total_yield'] * 100:.1f}%")
     if stats.get("total_cost") is not None:
-        click.echo(f"  total cost:     {stats['total_cost']:.2f}")
+        buy_cost = stats["total_cost"]
+        click.echo(f"  buy cost:       {buy_cost:.2f}")
+        savings = reusable_cost_savings(solution, project.stock, project.options)
+        if savings is not None:
+            click.echo(f"  effective cost: {buy_cost - savings:.2f}  (after reusable offcuts)")
 
     # The remaining metrics are read off the guillotine cut tree, which a
     # free (non-guillotine / CNC) layout has no equivalent of -- so they're

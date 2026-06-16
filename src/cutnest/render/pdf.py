@@ -19,7 +19,7 @@ from cutnest.pack.cut_tree import (
     largest_offcut_per_sheet,
     recoverable_offcuts_per_sheet,
 )
-from cutnest.pack.metrics import reusable_value, total_reusable_offcut_area
+from cutnest.pack.metrics import reusable_cost_savings, reusable_value, total_reusable_offcut_area
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
@@ -402,7 +402,7 @@ def _draw_summary(
     *,
     color_map: dict[str, str] | None = None,
 ) -> None:
-    stats = solution.stats()
+    stats = solution.stats(stocks=project.stock)
     by_stock: dict[str, dict[str, float]] = {}
     for sheet in solution.sheets:
         agg = by_stock.setdefault(
@@ -421,6 +421,14 @@ def _draw_summary(
         f"Parts placed:    {stats['parts_placed']}",
         f"Parts unplaced:  {stats['parts_unplaced']}",
         f"Overall yield:   {stats['total_yield'] * 100:.1f}%",
+    ]
+    if stats.get("total_cost") is not None:
+        buy_cost = stats["total_cost"]
+        lines.append(f"Buy cost:        {buy_cost:.2f}")
+        savings = reusable_cost_savings(solution, project.stock, project.options)
+        if savings is not None:
+            lines.append(f"Effective cost:  {buy_cost - savings:.2f}  (after reusable offcuts)")
+    lines += [
         "",
         "By stock:",
     ]
