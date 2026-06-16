@@ -15,14 +15,10 @@ quantity  = 10
 
 [assembly.strips]
 stock = "plywood"
+quantity = 1
 parts = [
     { name = "strip", length = 600, width = 50, quantity = 200 },
 ]
-
-
-[[targets]]
-assembly = "strips"
-quantity = 1
 
 
 [options]

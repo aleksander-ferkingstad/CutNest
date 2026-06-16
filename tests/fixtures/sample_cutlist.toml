@@ -48,6 +48,7 @@ quantity  = 6        # 3 drawer bottoms per cabinet need more sheets than
 
 [assembly.60cm-cabinet]
 stock = "plywood-18mm"
+quantity = 5
 # Carcass: 600 W x 720 H x 600 D (external).
 # Drawer stack: small (100) + medium (180) + large (280) = 560 mm of drawer
 # height, leaves ~160 mm for the top brace zone and reveals.
@@ -77,6 +78,7 @@ parts = [
 
 [assembly.80cm-cabinet]
 stock = "plywood-18mm"
+quantity = 3
 # Carcass: 800 W x 720 H x 600 D. Drawer box: 720 W x 550 D (~22 mm
 # runner clearance each side), inner F/B = 720 - 36 = 684. Face is
 # 796 W (slight overlay) x (drawer_height + 18).
@@ -105,6 +107,7 @@ parts = [
 
 [assembly.60cm-tall-cabinet]
 stock = "plywood-18mm"
+quantity = 4
 # Floor-to-ceiling pantry/larder: 600 W x 2380 H x 600 D (external).
 # 2380 mm tall side panels are near the limit of a 2420 mm plywood
 # sheet (sheet 2420 - 20 trim - 4 kerf = 2396 mm usable length).
@@ -119,22 +122,6 @@ parts = [
     #{ id =  6, name = "back",        length = 2380, width = 600, quantity = 1, stock = "hardboard-6mm" },
 ]
 
-
-
-# ---------- Targets ----------
-# What you actually want to produce.
-
-[[targets]]
-assembly = "60cm-cabinet"
-quantity = 5
-
-[[targets]]
-assembly = "80cm-cabinet"
-quantity = 3
-
-[[targets]]
-assembly = "60cm-tall-cabinet"
-quantity = 4
 
 
 # ---------- Solver options ----------

@@ -51,7 +51,6 @@ def _project(
             "project": {"name": "t", "units": "mm"},
             "stock": {"s": stock_spec},
             "assembly": {"a": {"stock": "s", "parts": parts}},
-            "targets": [{"assembly": "a", "quantity": 1}],
             "options": options or {},
         }
     )

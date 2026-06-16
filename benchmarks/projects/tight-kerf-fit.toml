@@ -44,14 +44,10 @@ quantity  = 2          # one extra in case a future packer experiment
 
 [assembly.tile]
 stock = "exact-fit-stock"
+quantity = 1
 parts = [
     { id = 1, name = "tile", length = 500, width = 500, quantity = 4 },
 ]
-
-
-[[targets]]
-assembly = "tile"
-quantity = 1
 
 
 [options]

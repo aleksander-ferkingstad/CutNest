@@ -11,10 +11,8 @@ quantity = 5
 
 [assembly.cab]
 stock = "plywood-18mm"
+quantity = 1
 parts = [
     { name = "panel", length = 100, width = 100, quantity = 0 },
 ]
 
-[[targets]]
-assembly = "cab"
-quantity = 1

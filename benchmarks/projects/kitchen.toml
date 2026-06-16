@@ -20,6 +20,7 @@ cost = 1398
 
 [assembly.60cm-cabinet]
 stock = "plywood-18mm"
+quantity = 5
 parts = [
     # carcass
     { id = 2, name = "top brace", length = 100, width = 600, quantity = 2 },
@@ -49,6 +50,7 @@ parts = [
 
 [assembly.80cm-cabinet]
 stock = "plywood-18mm"
+quantity = 3
 parts = [
     { id =  2, name = "top brace", length = 100, width = 800, quantity = 2 },
     { id =  3, name = "bottom panel", length = 600, width = 800, quantity = 1 },
@@ -77,13 +79,14 @@ parts = [
 
 [assembly.60cm-pantry]
 stock = "plywood-18mm"
+quantity = 4
 parts = [
-    { id =  1, name = "side panel",   length = 2200, width = 600, quantity = 2 },
-    { id =  2, name = "top panel",    length =  600, width = 600, quantity = 1 },
+    { id =  1, name = "side panel", length = 2200, width = 600, quantity = 2 },
+    { id =  2, name = "top panel", length =  600, width = 600, quantity = 1 },
     { id =  3, name = "bottom panel", length =  600, width = 600, quantity = 1 },
-    { id =  4, name = "shelf",        length =  600, width = 600, quantity = 4 },
-    { id =  5, name = "back brace",   length =  100, width = 600, quantity = 3, stock = "plywood-12mm"  },
-    { id =  6, name = "back",        length = 2200, width = 600, quantity = 1, stock = "plywood-12mm" },
+    { id =  4, name = "shelf", length =  600, width = 600, quantity = 4 },
+    { id =  5, name = "back brace", length =  100, width = 600, quantity = 3, stock = "plywood-12mm"  },
+    { id =  6, name = "back", length = 2200, width = 600, quantity = 1, stock = "plywood-12mm" },
 
     # medium drawer
     { id = 1, name = "front", length = 200, width = 600, quantity = 4, stock = "plywood-12mm"  },
@@ -91,18 +94,6 @@ parts = [
     { id = 3, name = "side", length = 200, width = 500, quantity = 8, stock = "plywood-12mm"  },
     { id = 4, name = "bottom", length = 600, width = 600, quantity = 4, stock = "plywood-12mm"  },
 ]
-
-[[targets]]
-assembly = "60cm-cabinet"
-quantity = 5
-
-[[targets]]
-assembly = "80cm-cabinet"
-quantity = 3
-
-[[targets]]
-assembly = "60cm-pantry"
-quantity = 4
 
 [options]
 kerf = 3

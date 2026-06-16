@@ -11,15 +11,12 @@ quantity  = 2
 
 [assembly.box]
 stock = "sheet"
+quantity = 1
 parts = [
     { name = "side",   length = 700, width = 600, quantity = 4 },
     { name = "top",    length = 600, width = 500, quantity = 1 },
     { name = "bottom", length = 600, width = 500, quantity = 1 },
 ]
-
-[[targets]]
-assembly = "box"
-quantity = 1
 
 [options]
 kerf           = 3

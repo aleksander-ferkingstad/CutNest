@@ -81,6 +81,7 @@ class Assembly(BaseModel):
     id: str
     stock: str | None = None
     parts: list[Part]
+    quantity: PositiveInt = 1
 
     @field_validator("parts")
     @classmethod
@@ -178,7 +179,6 @@ class Project(BaseModel):
     project: ProjectMeta
     stock: dict[str, Stock]
     assembly: dict[str, Assembly]
-    targets: list[Target]
     options: Options = Field(default_factory=Options)
 
     @model_validator(mode="before")
@@ -201,13 +201,6 @@ class Project(BaseModel):
             raise ValueError("project must define at least one [stock.<id>] block")
         if not self.assembly:
             raise ValueError("project must define at least one [assembly.<id>] block")
-        if not self.targets:
-            raise ValueError("project must define at least one [[targets]] entry")
-
-        for t in self.targets:
-            if t.assembly not in self.assembly:
-                raise ValueError(f"target references unknown assembly: {t.assembly!r}")
-
         trim = self.options.trim_edge
         for sid, stk in self.stock.items():
             if 2 * trim >= stk.length or 2 * trim >= stk.width:
@@ -251,3 +244,8 @@ class Project(BaseModel):
         stock_id = part.stock or asm.stock
         assert stock_id is not None, "guaranteed by validator"
         return self.stock[stock_id]
+
+    @property
+    def targets(self) -> list[Target]:
+        """Assembly quantities as Target objects (used by expand and tests)."""
+        return [Target(assembly=aid, quantity=asm.quantity) for aid, asm in self.assembly.items()]

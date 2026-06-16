@@ -35,6 +35,7 @@ cost      = 120    # NOK per sheet -- 27% of the plywood price, roughly
 
 [assembly.drawer-box]
 stock = "plywood-18mm"
+quantity = 12
 parts = [
     { id = 1, name = "side",   length = 500, width = 150, quantity = 2 },
     { id = 2, name = "front",  length = 400, width = 150, quantity = 1 },
@@ -43,11 +44,6 @@ parts = [
     # the hardboard sheet so cost aggregation is provably non-trivial.
     { id = 4, name = "bottom", length = 500, width = 400, quantity = 1, stock = "hardboard-3mm" },
 ]
-
-
-[[targets]]
-assembly = "drawer-box"
-quantity = 12
 
 
 [options]

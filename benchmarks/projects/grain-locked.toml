@@ -20,6 +20,7 @@ grain     = "length"
 
 [assembly.shelf-unit]
 stock = "oak-18mm"
+quantity = 3
 parts = [
     # grain="length" -> sits as-is (long edge along the sheet length).
     { id = 1, name = "side",       length = 1800, width = 300, quantity = 2, grain = "length" },
@@ -32,10 +33,6 @@ parts = [
     { id = 4, name = "shelf",      length = 880,  width = 280, quantity = 4, grain = "width" },
     { id = 5, name = "divider",    length = 280,  width = 600, quantity = 2, grain = "length" },
 ]
-
-[[targets]]
-assembly = "shelf-unit"
-quantity = 3
 
 [options]
 kerf           = 3.0

@@ -25,6 +25,7 @@ quantity  = 4
 
 [assembly.cabinet-door]
 stock = "plywood-18mm"
+quantity = 8
 parts = [
     # 4 long banded edges, so a uniform 2 mm oversize on both axes
     # is the right call. Scalar form -> goes through the model
@@ -48,19 +49,11 @@ parts = [
 # nominal-sized sides without confusing the dimensions.
 [assembly.cabinet-side]
 stock = "plywood-18mm"
+quantity = 4
 parts = [
     { id = 1, name = "side panel", length = 720, width = 580, quantity = 2 },
     { id = 2, name = "top brace",  length = 580, width = 100, quantity = 2 },
 ]
-
-
-[[targets]]
-assembly = "cabinet-door"
-quantity = 8
-
-[[targets]]
-assembly = "cabinet-side"
-quantity = 4
 
 
 [options]

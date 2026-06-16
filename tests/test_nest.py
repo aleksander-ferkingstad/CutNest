@@ -18,7 +18,6 @@ def _project(
             "project": {"name": "t", "units": "mm"},
             "stock": {"s": {"material": "ply", "thickness": 18.0, **stock}},
             "assembly": {"a": {"stock": "s", "parts": parts}},
-            "targets": [{"assembly": "a", "quantity": 1}],
             "options": {"cut_method": "free", **options},
         }
     )

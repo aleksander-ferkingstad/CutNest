@@ -16,17 +16,13 @@ quantity  = 5
 
 [assembly.bookshelf]
 stock = "plywood"
+quantity = 3
 parts = [
     { name = "side",    length = 1800, width = 300, quantity = 2 },
     { name = "shelf",   length = 740,  width = 280, quantity = 5 },
     { name = "top",     length = 800,  width = 300, quantity = 1 },
     { name = "bottom",  length = 800,  width = 300, quantity = 1 },
 ]
-
-
-[[targets]]
-assembly = "bookshelf"
-quantity = 3
 
 
 [options]

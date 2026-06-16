@@ -43,6 +43,7 @@ quantity  = 3
 
 [assembly.60cm-cabinet]
 stock = "plywood-18mm"
+quantity = 5
 parts = [
     { id = 1, name = "back brace",   length = 100, width = 564, quantity = 2 },
     { id = 2, name = "top brace",    length = 100, width = 574, quantity = 2 },
@@ -53,6 +54,7 @@ parts = [
 
 [assembly.80cm-cabinet]
 stock = "plywood-18mm"
+quantity = 3
 parts = [
     { id = 1, name = "back brace",   length = 100, width = 764, quantity = 2 },
     { id = 2, name = "top brace",    length = 100, width = 774, quantity = 2 },
@@ -62,19 +64,6 @@ parts = [
     # example of an oversize cut (2 mm extra all round, trimmed flush later):
     #{ id = 6, name = "door",         length = 720, width = 396, quantity = 1, oversize = 2 },
 ]
-
-
-# ---------- Targets ----------
-# What you actually want to produce. Order matters for the
-# "first-assembly" and "per-assembly" optimizers.
-
-[[targets]]
-assembly = "60cm-cabinet"
-quantity = 5
-
-[[targets]]
-assembly = "80cm-cabinet"
-quantity = 3
 
 
 # ---------- Solver options ----------

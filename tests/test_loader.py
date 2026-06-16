@@ -65,7 +65,6 @@ def test_default_stock_used_when_part_has_none() -> None:
 @pytest.mark.parametrize(
     ("fixture", "needle"),
     [
-        ("missing_assembly.toml", "unknown assembly"),
         ("missing_stock.toml", "unknown stock"),
         ("part_too_big.toml", "does not fit"),
         ("no_resolvable_stock.toml", "no stock"),
