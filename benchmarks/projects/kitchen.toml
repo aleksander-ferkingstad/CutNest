@@ -4,16 +4,16 @@ units = "mm"
 
 [stock.plywood-18mm]
 material  = "plywood-18mm"
-length    = 2420
-width     = 1200
+length    = 2500
+width     = 1250
 thickness = 18
 quantity  = 50
 cost = 2046
 
 [stock.plywood-12mm]
 material  = "plywood-12mm"
-length    = 2440
-width     = 1220
+length    = 2500
+width     = 1250
 thickness = 12
 quantity  = 20
 cost = 1398
@@ -22,36 +22,36 @@ cost = 1398
 stock = "plywood-18mm"
 parts = [
     # carcass
-    { id = 2, name = "top brace", length = 100, width = 580, quantity = 2 },
-    { id = 3, name = "bottom panel", length = 580, width = 580, quantity = 1 },
-    { id = 4, name = "side panel", length = 780, width = 580, quantity = 2 },
-    { id = 1, name = "back brace", length = 100, width = 580, quantity = 2 , stock = "plywood-12mm" },
-    { id = 5, name = "back panel", length = 780, width = 580, quantity = 1, stock = "plywood-12mm" },
+    { id = 2, name = "top brace", length = 100, width = 600, quantity = 2 },
+    { id = 3, name = "bottom panel", length = 600, width = 600, quantity = 1 },
+    { id = 4, name = "side panel", length = 780, width = 600, quantity = 2 },
+    { id = 1, name = "back brace", length = 100, width = 600, quantity = 2 , stock = "plywood-12mm" },
+    { id = 5, name = "back panel", length = 780, width = 600, quantity = 1, stock = "plywood-12mm" },
 
     # small drawer
-    { id = 1, name = "front", length = 100, width = 580, quantity = 1, stock = "plywood-12mm"  },
-    { id = 2, name = "back", length = 100, width = 580, quantity = 1, stock = "plywood-12mm"  },
+    { id = 1, name = "front", length = 100, width = 600, quantity = 1, stock = "plywood-12mm"  },
+    { id = 2, name = "back", length = 100, width = 600, quantity = 1, stock = "plywood-12mm"  },
     { id = 3, name = "side", length = 100, width = 500, quantity = 2, stock = "plywood-12mm"  },
-    { id = 4, name = "bottom", length = 580, width = 580, quantity = 1, stock = "plywood-12mm"  },
+    { id = 4, name = "bottom", length = 600, width = 600, quantity = 1, stock = "plywood-12mm"  },
 
     # medium drawer
-    { id = 1, name = "front", length = 200, width = 580, quantity = 1, stock = "plywood-12mm"  },
-    { id = 2, name = "back", length = 200, width = 580, quantity = 1, stock = "plywood-12mm"  },
+    { id = 1, name = "front", length = 200, width = 600, quantity = 1, stock = "plywood-12mm"  },
+    { id = 2, name = "back", length = 200, width = 600, quantity = 1, stock = "plywood-12mm"  },
     { id = 3, name = "side", length = 200, width = 500, quantity = 2, stock = "plywood-12mm"  },
-    { id = 4, name = "bottom", length = 580, width = 580, quantity = 1, stock = "plywood-12mm"  },
+    { id = 4, name = "bottom", length = 600, width = 600, quantity = 1, stock = "plywood-12mm"  },
 
     # large drawer
-    { id = 1, name = "front", length = 500, width = 580, quantity = 1, stock = "plywood-12mm"  },
-    { id = 2, name = "back", length = 500, width = 580, quantity = 1, stock = "plywood-12mm"  },
+    { id = 1, name = "front", length = 500, width = 600, quantity = 1, stock = "plywood-12mm"  },
+    { id = 2, name = "back", length = 500, width = 600, quantity = 1, stock = "plywood-12mm"  },
     { id = 3, name = "side", length = 500, width = 500, quantity = 2, stock = "plywood-12mm"  },
-    { id = 4, name = "bottom", length = 580, width = 580, quantity = 1, stock = "plywood-12mm"  },
+    { id = 4, name = "bottom", length = 600, width = 600, quantity = 1, stock = "plywood-12mm"  },
 ]
 
 [assembly.80cm-cabinet]
 stock = "plywood-18mm"
 parts = [
     { id =  2, name = "top brace", length = 100, width = 800, quantity = 2 },
-    { id =  3, name = "bottom panel", length = 580, width = 800, quantity = 1 },
+    { id =  3, name = "bottom panel", length = 600, width = 800, quantity = 1 },
     { id =  4, name = "side panel", length = 780, width = 800, quantity = 2 },
     { id =  1, name = "back brace", length = 100, width = 800, quantity = 2, stock = "plywood-12mm"  },
     { id = 5, name = "back panel", length = 780, width = 800, quantity = 1, stock = "plywood-12mm" },
@@ -78,18 +78,18 @@ parts = [
 [assembly.60cm-pantry]
 stock = "plywood-18mm"
 parts = [
-    { id =  1, name = "side panel",   length = 2200, width = 580, quantity = 2 },
-    { id =  2, name = "top panel",    length =  580, width = 580, quantity = 1 },
-    { id =  3, name = "bottom panel", length =  580, width = 580, quantity = 1 },
-    { id =  4, name = "shelf",        length =  580, width = 580, quantity = 4 },
-    { id =  5, name = "back brace",   length =  100, width = 580, quantity = 3, stock = "plywood-12mm"  },
-    { id =  6, name = "back",        length = 2200, width = 580, quantity = 1, stock = "plywood-12mm" },
+    { id =  1, name = "side panel",   length = 2200, width = 600, quantity = 2 },
+    { id =  2, name = "top panel",    length =  600, width = 600, quantity = 1 },
+    { id =  3, name = "bottom panel", length =  600, width = 600, quantity = 1 },
+    { id =  4, name = "shelf",        length =  600, width = 600, quantity = 4 },
+    { id =  5, name = "back brace",   length =  100, width = 600, quantity = 3, stock = "plywood-12mm"  },
+    { id =  6, name = "back",        length = 2200, width = 600, quantity = 1, stock = "plywood-12mm" },
 
     # medium drawer
-    { id = 1, name = "front", length = 200, width = 580, quantity = 4, stock = "plywood-12mm"  },
-    { id = 2, name = "back", length = 200, width = 580, quantity = 4, stock = "plywood-12mm"  },
+    { id = 1, name = "front", length = 200, width = 600, quantity = 4, stock = "plywood-12mm"  },
+    { id = 2, name = "back", length = 200, width = 600, quantity = 4, stock = "plywood-12mm"  },
     { id = 3, name = "side", length = 200, width = 500, quantity = 8, stock = "plywood-12mm"  },
-    { id = 4, name = "bottom", length = 580, width = 580, quantity = 4, stock = "plywood-12mm"  },
+    { id = 4, name = "bottom", length = 600, width = 600, quantity = 4, stock = "plywood-12mm"  },
 ]
 
 [[targets]]
@@ -109,4 +109,4 @@ kerf = 3
 cut_method = "guillotine"
 allow_rotation = true
 respect_grain = false
-trim_edge = 5
+trim_edge = 10
