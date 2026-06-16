@@ -52,6 +52,7 @@ from __future__ import annotations
 import logging
 import os
 from collections import defaultdict
+from collections.abc import Callable
 from typing import Any
 
 from ortools.sat.python import cp_model
@@ -62,6 +63,23 @@ from cutnest.pack.base import Placement, Sheet, Solution, lock_rotation
 from cutnest.pack.cuts import CutsStrategy
 
 logger = logging.getLogger(__name__)
+
+# Callback fired on each new incumbent: (stock_id, sheets_found, elapsed_seconds).
+ProgressFn = Callable[[str, int, float], None]
+
+
+class _SolutionCallback(cp_model.CpSolverSolutionCallback):
+    """Notifies a caller whenever CP-SAT finds a new (better) incumbent."""
+
+    def __init__(self, stock_id: str, use: list[Any], on_improvement: ProgressFn) -> None:
+        super().__init__()
+        self._stock_id = stock_id
+        self._use = use
+        self._on_improvement = on_improvement
+
+    def on_solution_callback(self) -> None:
+        sheets = sum(int(self.value(u)) for u in self._use)
+        self._on_improvement(self._stock_id, sheets, self.wall_time)
 
 # Integer scale factor: CP-SAT only supports integer variables.
 # 1000x = micrometer precision, comfortably below int32 for any
@@ -80,9 +98,15 @@ class OrsatStrategy:
 
     name = "orsat"
 
-    def solve(self, plan: Plan, options: Options) -> Solution:
+    def solve(
+        self,
+        plan: Plan,
+        options: Options,
+        on_improvement: ProgressFn | None = None,
+        warm_start: Solution | None = None,
+    ) -> Solution:
         budget = options.orsat_budget
-        warm_start_solution = CutsStrategy().solve(plan, options)
+        warm_start_solution = warm_start if warm_start is not None else CutsStrategy().solve(plan, options)
 
         if budget <= 0:
             # No solver time at all — return the warm-start (relabeled).
@@ -108,6 +132,7 @@ class OrsatStrategy:
                 options=options,
                 warm_sheets=warm_sheets,
                 time_budget=budget,
+                on_improvement=on_improvement,
             )
             all_sheets.extend(sheets)
             all_unplaced.extend(unplaced)
@@ -141,6 +166,7 @@ def _solve_stock(
     options: Options,
     warm_sheets: list[Sheet] | None,
     time_budget: float,
+    on_improvement: ProgressFn | None = None,
 ) -> tuple[list[Sheet], list[PartInstance]]:
     """Build and solve a CP-SAT model for one stock's parts."""
     if not parts:
@@ -287,32 +313,13 @@ def _solve_stock(
     for s in range(m_max - 1):
         model.add(use[s] >= use[s + 1])
 
-    # Four-level lexicographic objective encoded as a weighted sum.
-    # Each weight is strictly larger than the maximum value of all
-    # lower-priority terms combined, so no combination of lower-level
-    # gains can ever flip a higher-level decision.
-    #
-    # Level 1 (sheets):    minimise sheets used — primary goal.
-    # Level 2 (height):    minimise total shelf height — maximises the
-    #                      full-width bottom-strip reusable offcut.
-    # Level 3 (ease):      minimise active shelf count — fewer horizontal
-    #                      saw passes, easier to cut.
-    # Level 4 (rightmost): minimise sum of rightmost part edges — pushes
-    #                      parts left, maximises right-side offcuts.
-    w4 = n * usable_l + 1
-    w3 = (m_max * h_max) * w4 + 1
-    w2 = (m_max * h_max * usable_w) * w3 + 1
-
-    obj_height   = sum(shelf_height[s][h] for s in range(m_max) for h in range(h_max))
-    obj_ease     = sum(shelf_active[s][h] for s in range(m_max) for h in range(h_max))
-    obj_rightmost = sum(pos_x[i] + part_l[i] for i in range(n))
-
-    model.minimize(
-        sum(use) * w2
-        + obj_height * w3
-        + obj_ease * w4
-        + obj_rightmost
-    )
+    # Objective: minimise sheets used only.  Secondary objectives
+    # (offcut size, ease) were explored but the CP-SAT shelf model
+    # produces geometrically different layouts from the heuristics, so
+    # any secondary "improvement" the solver makes scores worse on the
+    # reuse_value rank key.  Orsat's value is sheet reduction; the rank
+    # key handles all tiebreaks post-hoc.
+    model.minimize(sum(use))
 
     # Warm-start hints from the cuts solution.
     if warm_sheets is not None:
@@ -335,10 +342,11 @@ def _solve_stock(
     # CP-SAT parallelises its own portfolio search in C++ (GIL released),
     # so the time budget buys multi-core search rather than single-thread.
     solver.parameters.num_search_workers = os.cpu_count() or 1
-    status = solver.solve(model)
+    callback = _SolutionCallback(stock_id, use, on_improvement) if on_improvement else None
+    status = solver.solve(model, callback)
 
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        return _extract_solution(
+        sheets, unplaced = _extract_solution(
             stock_id=stock_id,
             parts=parts,
             assign=assign,
@@ -355,6 +363,7 @@ def _solve_stock(
             h_max=h_max,
             solver=solver,
         )
+        return sheets, unplaced
 
     # No feasible solution in time. Fall back to warm-start if we have
     # one; otherwise everything is unplaced.

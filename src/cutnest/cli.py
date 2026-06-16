@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import cast
 
 import click
+from tqdm import tqdm
 
 from cutnest import __version__
 from cutnest.expand import expand
@@ -48,7 +51,16 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "o
 @click.argument(
     "project_file",
     type=click.Path(dir_okay=False, path_type=Path),
-    default=Path("cutlist.toml"),
+    default=None,
+    required=False,
+)
+@click.option(
+    "-p",
+    "--project",
+    "project_file_opt",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Project file to solve (alternative to the positional argument).",
 )
 @click.option(
     "-o",
@@ -145,7 +157,8 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "o
 )
 @click.version_option(__version__, package_name="cutnest")
 def main(
-    project_file: Path,
+    project_file: Path | None,
+    project_file_opt: Path | None,
     output: Path | None,
     test_fit: bool,
     csv_path: Path | None,
@@ -162,8 +175,10 @@ def main(
         format="%(levelname)s: %(message)s",
     )
 
+    resolved_project_file = project_file_opt or project_file or Path("cutlist.toml")
+
     try:
-        project = load_project(project_file)
+        project = load_project(resolved_project_file)
     except ProjectError as e:
         click.echo(str(e), err=True)
         sys.exit(2)
@@ -204,6 +219,7 @@ def main(
         if effective_budget > 0:
             try:
                 candidates.append(get_strategy("colgen"))
+                candidates.append(get_strategy("orsat"))
             except ValueError:
                 click.echo(
                     "error: --orsat-budget requires the ortools extra "
@@ -221,17 +237,58 @@ def main(
     # cut-ease/scrap metrics don't apply -- rank them on sheets alone.
     is_guillotine = options.cut_method == "guillotine"
     key_fn = rank_key_for(effective_objective) if is_guillotine else free_rank_key
-    # The candidate pool is small and every heuristic strategy is fast;
-    # the only potentially-slow one is colgen, which terminates on
-    # convergence well inside its budget on real jobs. A progress bar over
-    # this loop just flickered and vanished, so it was removed.
+    # Run heuristics first (all fast), then orsat with the best result
+    # as its warm-start.  Orsat gets a real timed progress bar: a
+    # background thread updates the bar every 0.25 s while CP-SAT runs
+    # in the foreground; the solution callback updates the description
+    # whenever a new incumbent is found.
+    from cutnest.pack.orsat import OrsatStrategy
+
+    heuristic_candidates = [s for s in candidates if not isinstance(s, OrsatStrategy)]
+    orsat_candidate = next((s for s in candidates if isinstance(s, OrsatStrategy)), None)
+
     ranked: list[tuple[Strategy, Solution]] = [
-        (strat, strat.solve(plan, options)) for strat in candidates
+        (s, s.solve(plan, options)) for s in heuristic_candidates
     ]
     ranked.sort(key=lambda pair: key_fn(pair[1], project, options))
+
+    if orsat_candidate is not None:
+        bar: tqdm = tqdm(  # type: ignore[type-arg]
+            total=int(effective_budget),
+            desc="orsat  searching…",
+            unit="s",
+            bar_format="{desc}  {bar} {n:.0f}/{total}s",
+            leave=False,
+        )
+
+        def _on_improvement(stock_id: str, sheets: int, elapsed: float) -> None:
+            bar.set_description(f"orsat  [{stock_id}] {sheets} sheets")
+
+        result: list[Solution | None] = [None]
+
+        def _run() -> None:
+            result[0] = orsat_candidate.solve(
+                plan, options, on_improvement=_on_improvement
+            )
+
+        t = threading.Thread(target=_run, daemon=True)
+        t.start()
+        t0 = time.monotonic()
+        while t.is_alive():
+            bar.n = min(time.monotonic() - t0, effective_budget)
+            bar.refresh()
+            time.sleep(0.25)
+        t.join()
+        bar.n = effective_budget
+        bar.refresh()
+        bar.close()
+
+        if result[0] is not None:
+            ranked.append((orsat_candidate, result[0]))
+            ranked.sort(key=lambda pair: key_fn(pair[1], project, options))
     _, solution = ranked[0]
 
-    out_path = output if output is not None else project_file.with_suffix(".pdf")
+    out_path = output if output is not None else resolved_project_file.with_suffix(".pdf")
     render_pdf(solution, project, out_path)
 
     if csv_path is not None:
