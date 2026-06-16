@@ -34,11 +34,13 @@ from cutnest.model import CutMethod, Objective
 from cutnest.pack.base import Strategy
 from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.nest import NestStrategy
+from cutnest.pack.sequential import SequentialStrategy
 from cutnest.pack.waste import INPUT_ORDERS, RectpackStrategy, WasteStrategy
 
 _IMPLEMENTED: dict[str, Callable[[], Strategy]] = {
     "cuts": CutsStrategy,
     "waste": WasteStrategy,
+    "sequential": SequentialStrategy,
 }
 
 
@@ -138,7 +140,13 @@ def pool_for(cut_method: CutMethod, objective: Objective = "ease") -> tuple[Stra
     fresh instances; an empty tuple when no solver serves the cell yet
     (today: ``cut_method="free"``), which the caller surfaces as a
     user-facing error rather than silently substituting.
+
+    Exception: ``objective="sequential"`` returns only
+    :class:`~cutnest.pack.sequential.SequentialStrategy` for guillotine
+    layouts (empty for free, where sequential is unsupported).
     """
+    if objective == "sequential":
+        return (get_strategy("sequential"),) if cut_method == "guillotine" else ()
     del objective  # reserved for cell-level filtering (Phase 2/3)
     return tuple(get_strategy(n) for n in _BY_CUT_METHOD.get(cut_method, ()))
 

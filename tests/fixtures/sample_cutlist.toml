@@ -126,18 +126,9 @@ parts = [
 
 # ---------- Solver options ----------
 [options]
-# The runner picks a strategy automatically: it runs every strategy
-# implemented for the chosen `cut_method` and ranks the resulting
-# solutions by (sheets used, part-fit count in recoverable scrap,
-# largest reusable offcut area). Today both shipped strategies
-# (`cuts` and `waste`) are guillotine-only; benchmarking-only
-# override: `cutnest --force-strategy=cuts <project>`.
-#
-# Deprecated: setting `optimizer = "cuts"` here still works for one
-# release but pins the run to that strategy and skips the ranking.
-# Remove the line to opt into auto-rank; a warning is emitted while
-# the alias is still honoured.
-# optimizer    = "cuts"
+# objective = "ease"   # secondary tiebreaker after sheet count.
+#                      # "ease" (default) – fewer cuts / operations at the saw.
+#                      # "yield" – prefer larger reusable offcuts.
 
 kerf           = 4                # saw blade width
 cut_method     = "guillotine"       # "guillotine" or "free"

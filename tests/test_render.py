@@ -50,31 +50,42 @@ def test_render_pdf_includes_cut_sequence_for_cuts_strategy(tmp_path: Path) -> N
     assert out.read_bytes().startswith(b"%PDF")
 
 
-def test_assembly_color_map_single_assembly_returns_empty() -> None:
-    """With only one assembly there is no point tinting — the renderer
-    should fall through to its single-colour default."""
-    # The default `cutlist.toml` has 2 assemblies, so synthesise a
-    # 1-assembly project by trimming the dict.
-    project = load_project(SAMPLE_CUTLIST)
-    assert len(project.assembly) >= 1
-    first_key = next(iter(project.assembly))
-    project.assembly = {first_key: project.assembly[first_key]}
-
-    assert _assembly_color_map(project) == {}
-
-
-def test_assembly_color_map_assigns_distinct_palette_colors() -> None:
-    """Every assembly gets the next palette colour, in TOML insertion order."""
+def test_assembly_color_map_keyed_by_assembly_and_index() -> None:
+    """Color map is keyed by (assembly_id, copy_index) tuples."""
     project = load_project(SAMPLE_CUTLIST)
     cmap = _assembly_color_map(project)
 
-    assert set(cmap.keys()) == set(project.assembly.keys())
-    # Distinct colours across assemblies (until the palette wraps).
-    assert len(set(cmap.values())) == min(len(cmap), len(_ASSEMBLY_PALETTE))
-    # First assembly gets the historical light-blue (back-compat for
-    # single-cabinet projects that grow a second cabinet later).
-    first_key = next(iter(project.assembly))
-    assert cmap[first_key] == _ASSEMBLY_PALETTE[0]
+    for (aid, idx), color in cmap.items():
+        assert aid in project.assembly
+        assert 0 <= idx < project.assembly[aid].quantity
+        assert color.startswith("#")
+
+
+def test_assembly_color_map_gradient_within_assembly() -> None:
+    """Multiple copies of the same assembly get distinct shades."""
+    project = load_project(SAMPLE_CUTLIST)
+    cmap = _assembly_color_map(project)
+
+    for aid, asm in project.assembly.items():
+        if asm.quantity > 1:
+            shades = [cmap[(aid, idx)] for idx in range(asm.quantity)]
+            assert len(set(shades)) == asm.quantity, f"{aid} copies share a color"
+
+
+def test_assembly_color_map_first_copy_lightest() -> None:
+    """Copy 0 must have higher lightness than the last copy."""
+    import colorsys
+    project = load_project(SAMPLE_CUTLIST)
+    cmap = _assembly_color_map(project)
+
+    for aid, asm in project.assembly.items():
+        if asm.quantity < 2:
+            continue
+        def lightness(hex_color: str) -> float:
+            r, g, b = int(hex_color[1:3], 16)/255, int(hex_color[3:5], 16)/255, int(hex_color[5:7], 16)/255
+            _, l, _ = colorsys.rgb_to_hls(r, g, b)
+            return l
+        assert lightness(cmap[(aid, 0)]) > lightness(cmap[(aid, asm.quantity - 1)])
 
 
 def test_assembly_color_map_is_stable_across_calls() -> None:

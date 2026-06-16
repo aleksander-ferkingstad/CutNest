@@ -16,7 +16,7 @@ width     = 1200
 thickness = 18
 quantity  = 10
 # grain   = "length"    # optional: face grain runs along "length" or "width"
-# cost    = 450         # optional: per-sheet cost, used by optimizer = "waste"
+# cost    = 450         # optional: per-sheet cost, surfaced in CLI summary
 
 [stock.hardboard-6mm]
 material  = "hardboard"
@@ -68,20 +68,9 @@ parts = [
 
 # ---------- Solver options ----------
 [options]
-# optimizer strategies:
-#   "waste"          – minimize total material waste (default).
-#   "cuts"           – minimize number/length of cuts; favours guillotine-
-#                      friendly layouts that are quick and easy to cut.
-#   "per-assembly"   – pack parts so each sheet contains as many *complete*
-#                      assemblies as possible. Lets you cut, assemble and
-#                      verify one cabinet at a time before continuing,
-#                      reducing the cost of a mistake.
-#   "first-assembly" – pack the first target on as few sheets as possible,
-#                      then bulk-pack the remaining targets with the
-#                      "waste" strategy *reusing the offcuts* from the
-#                      first batch. Good when you want to start cutting
-#                      and assembling immediately while still getting an
-#                      efficient layout for the rest.
+# objective = "ease"   # secondary tiebreaker after sheet count.
+#                      # "ease" (default) – fewer cuts / operations at the saw.
+#                      # "yield" – prefer larger reusable offcuts.
 
 kerf           = 2.2                # saw blade width
 cut_method     = "guillotine"       # "guillotine" or "free"

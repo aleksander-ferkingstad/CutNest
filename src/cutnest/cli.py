@@ -35,6 +35,7 @@ from cutnest.pack.metrics import (
     total_cuts_count,
     total_operations_count,
 )
+from cutnest.pack.prototype import PrototypeFirstStrategy
 from cutnest.pack.registry import (
     get_strategy,
     pool_for,
@@ -125,16 +126,29 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "o
 @click.option(
     "--objective",
     "objective_cli",
-    type=click.Choice(["ease", "yield"]),
+    type=click.Choice(["ease", "yield", "sequential"]),
     default=None,
     help=(
-        "Secondary optimization objective, applied after the primary key "
-        "(sheets used). 'ease' = (sheets / operations / cuts / cut_length) -- "
-        "prefer layouts that are quicker and less error-prone at the saw. "
-        "'yield' = (sheets / fit / largest_reusable) -- prefer layouts that "
-        "leave the most reusable material. Sheet count is always primary; "
-        "this never trades a sheet for the secondary objective. Overrides "
-        "[options].objective; default 'ease'."
+        "Optimization objective. 'ease' (default) = prefer fewer cuts / "
+        "operations at the saw. 'yield' = prefer larger reusable offcuts. "
+        "'sequential' = pack each assembly onto dedicated sheets in "
+        "declaration order (cut A → assemble A → cut B → …); requires "
+        "cut_method = 'guillotine'. Sheet count is always primary for "
+        "ease/yield; sequential trades yield for workflow safety. "
+        "Overrides [options].objective."
+    ),
+)
+@click.option(
+    "--prototype",
+    "prototype_first",
+    is_flag=True,
+    default=False,
+    help=(
+        "Prototype-first mode: pack one copy of each assembly that has "
+        "'prototype = true' in the TOML onto the first sheets, then pack "
+        "the rest normally. Lets you assemble and validate one of each "
+        "type before committing to the full cut. No-op if no assemblies "
+        "are marked prototype."
     ),
 )
 @click.option(
@@ -167,6 +181,7 @@ def main(
     force_strategy: str | None,
     orsat_budget_cli: float | None,
     objective_cli: str | None,
+    prototype_first: bool,
     debug_pdfs: bool,
     verbose: bool,
 ) -> None:
@@ -198,6 +213,12 @@ def main(
         update={"orsat_budget": effective_budget, "objective": effective_objective}
     )
 
+    if effective_objective == "sequential" and options.cut_method != "guillotine":
+        click.echo(
+            "error: objective 'sequential' requires cut_method = 'guillotine'", err=True
+        )
+        sys.exit(2)
+
     # Decide which strategies to run. A ``--force-strategy`` flag skips
     # the ranking and pins a single named strategy (benchmarking only);
     # otherwise we run every strategy implemented for the project's
@@ -228,6 +249,21 @@ def main(
                     err=True,
                 )
                 sys.exit(2)
+
+    # Prototype-first mode: wrap each candidate so phase 1 packs one copy
+    # of each prototype assembly onto dedicated sheets at the front, then
+    # phase 2 packs the rest. Two-phase split is required because the
+    # inner packer re-sorts parts on every beam step — instance ordering
+    # alone cannot enforce early placement.
+    if prototype_first:
+        proto_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
+        if not proto_ids:
+            click.echo(
+                "warning: --prototype has no effect: no assemblies have 'prototype = true'",
+                err=True,
+            )
+        else:
+            candidates = [PrototypeFirstStrategy(s, proto_ids) for s in candidates]
 
     # Run every candidate, then rank by the objective's key. Sheet count
     # is always primary, so this never trades a sheet for the secondary

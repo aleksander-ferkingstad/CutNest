@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CutMethod = Literal["guillotine", "free"]
-Objective = Literal["ease", "yield"]
+Objective = Literal["ease", "yield", "sequential"]
 Grain = Literal["length", "width"]
 
 PositiveFloat = Annotated[float, Field(gt=0)]
@@ -82,6 +82,7 @@ class Assembly(BaseModel):
     stock: str | None = None
     parts: list[Part]
     quantity: PositiveInt = 1
+    prototype: bool = False
 
     @field_validator("parts")
     @classmethod

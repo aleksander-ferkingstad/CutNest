@@ -203,14 +203,14 @@ def test_cli_invalid_project_exits_2(tmp_path: Path) -> None:
     result = runner.invoke(
         main,
         [
-            str(FIXTURES / "missing_assembly.toml"),
+            str(FIXTURES / "part_too_big.toml"),
             "-o",
             str(tmp_path / "x.pdf"),
         ],
     )
 
     assert result.exit_code == 2
-    assert "unknown assembly" in result.output
+    assert "does not fit" in result.output
 
 
 def test_cli_free_cut_method_uses_nester(tmp_path: Path) -> None:
@@ -274,7 +274,7 @@ def test_cli_surfaces_total_cost_when_priced(tmp_path: Path) -> None:
     result = runner.invoke(main, [str(proj), "-o", str(tmp_path / "x.pdf")])
 
     assert result.exit_code == 0, result.output
-    assert "total cost:" in result.output
+    assert "buy cost:" in result.output
 
 
 def test_cli_omits_total_cost_when_unpriced(tmp_path: Path) -> None:

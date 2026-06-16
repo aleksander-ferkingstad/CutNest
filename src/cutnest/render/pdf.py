@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import colorsys
 from pathlib import Path
 
 from matplotlib.backends.backend_pdf import PdfPages
@@ -46,18 +47,51 @@ _PART_FILL_DEFAULT = _ASSEMBLY_PALETTE[0]
 _PART_EDGE_COLOR = "#1f3a5f"  # uniform dark navy for visual consistency
 
 
-def _assembly_color_map(project: Project) -> dict[str, str]:
-    """Stable fill colour per assembly id, in TOML insertion order.
+def _gradient_shades(base_hex: str, n: int) -> list[str]:
+    """Return n hex shades, lightest first, sharing the hue/saturation of base_hex.
 
-    Cycles back through the palette if a project has more assemblies
-    than palette entries (rare for cabinetry; honest fallback if it
-    happens). Returns an empty dict when there's only one assembly,
-    so the renderer keeps the single-colour default in that case.
+    Lightness sweeps 0.93 → 0.65 so copy 0 is noticeably lighter than
+    the last copy while all shades stay readable with dark text.
     """
-    ids = list(project.assembly.keys())
-    if len(ids) <= 1:
-        return {}
-    return {aid: _ASSEMBLY_PALETTE[i % len(_ASSEMBLY_PALETTE)] for i, aid in enumerate(ids)}
+    if n <= 1:
+        return [base_hex]
+    r, g, b = int(base_hex[1:3], 16) / 255.0, int(base_hex[3:5], 16) / 255.0, int(base_hex[5:7], 16) / 255.0
+    h, _l, s = colorsys.rgb_to_hls(r, g, b)
+    shades = []
+    for i in range(n):
+        t = i / (n - 1)
+        lightness = 0.93 - t * 0.28  # 0.93 (lightest) → 0.65 (darkest)
+        nr, ng, nb = colorsys.hls_to_rgb(h, lightness, s)
+        shades.append("#{:02x}{:02x}{:02x}".format(round(nr * 255), round(ng * 255), round(nb * 255)))
+    return shades
+
+
+def _assembly_letter_map(project: Project) -> dict[str, str]:
+    """Map each assembly_id to a single uppercase letter (A, B, C …).
+
+    Used as a compact assembly identifier in part labels — short enough
+    to fit even in small rectangles. Wraps after Z (rare for cabinetry).
+    """
+    return {
+        aid: chr(ord("A") + i % 26)
+        for i, aid in enumerate(project.assembly.keys())
+    }
+
+
+def _assembly_color_map(project: Project) -> dict[tuple[str, int], str]:
+    """Map (assembly_id, assembly_index) → hex fill colour.
+
+    Each assembly gets a palette hue; each copy index gets a lightness
+    shade from light (index 0) to slightly darker (last copy). Single
+    assembly with single copy maps to the default fill so no special
+    case is needed downstream.
+    """
+    result: dict[tuple[str, int], str] = {}
+    for i, (aid, asm) in enumerate(project.assembly.items()):
+        base = _ASSEMBLY_PALETTE[i % len(_ASSEMBLY_PALETTE)]
+        for idx, shade in enumerate(_gradient_shades(base, asm.quantity)):
+            result[(aid, idx)] = shade
+    return result
 
 
 def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Path:
@@ -67,6 +101,8 @@ def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Pa
 
     kerf = project.options.kerf
     color_map = _assembly_color_map(project)
+    letter_map = _assembly_letter_map(project)
+    prototype_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
     total_sheets = len(solution.sheets)
     with PdfPages(out) as pdf:
         for sheet in solution.sheets:
@@ -77,6 +113,8 @@ def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Pa
                 sheet,
                 kerf=kerf,
                 color_map=color_map,
+                letter_map=letter_map,
+                prototype_ids=prototype_ids,
                 total_sheets=total_sheets,
             )
             pdf.savefig(fig)
@@ -87,13 +125,16 @@ def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Pa
     return out
 
 
+
 def _draw_sheet(
     fig: Figure,
     project: Project,
     sheet: Sheet,
     *,
     kerf: float = 0.0,
-    color_map: dict[str, str] | None = None,
+    color_map: dict[tuple[str, int], str] | None = None,
+    letter_map: dict[str, str] | None = None,
+    prototype_ids: frozenset[str] = frozenset(),
     total_sheets: int | None = None,
 ) -> None:
     ax = fig.add_axes(_SHEET_AXES_RECT)
@@ -168,7 +209,14 @@ def _draw_sheet(
         )
 
     for placement in sheet.placements:
-        _draw_placement(ax, placement, offset=trim, color_map=color_map)
+        _draw_placement(
+            ax, placement,
+            offset=trim,
+            color_map=color_map,
+            letter_map=letter_map,
+            prototype_ids=prototype_ids,
+            project=project,
+        )
 
     # Guillotine cuts: walk the cut tree and draw each cut as a
     # kerf-wide strip in the saw-blade color. The strip's thickness
@@ -226,16 +274,20 @@ def _draw_placement(
     placement,
     *,
     offset: float = 0.0,
-    color_map: dict[str, str] | None = None,
+    color_map: dict[tuple[str, int], str] | None = None,
+    letter_map: dict[str, str] | None = None,
+    prototype_ids: frozenset[str] = frozenset(),
+    project: Project | None = None,
 ) -> None:
     x0 = placement.x + offset
     y0 = placement.y + offset
     length = placement.length
     width = placement.width
 
+    inst = placement.instance
     fill = _PART_FILL_DEFAULT
     if color_map:
-        fill = color_map.get(placement.instance.assembly_id, fill)
+        fill = color_map.get((inst.assembly_id, inst.assembly_index), fill)
 
     ax.add_patch(
         Rectangle(
@@ -248,10 +300,12 @@ def _draw_placement(
         )
     )
 
-    inst = placement.instance
-    label = inst.part_name
+    is_proto = inst.assembly_id in prototype_ids and inst.assembly_index == 0
+    letter = (letter_map or {}).get(inst.assembly_id, "?")
     if inst.part_id is not None:
-        label = f"#{inst.part_id} {label}"
+        label = f"{'P' if is_proto else ''}{letter}{inst.part_id}"
+    else:
+        label = f"{'P' if is_proto else ''}{letter}"
 
     cx = x0 + length / 2
     cy = y0 + width / 2
@@ -292,6 +346,23 @@ def _draw_placement(
         fontsize=dim_font,
         color=dim_color,
     )
+
+    # Copy counter in the bottom-left corner: "1/5" = copy 1 of 5.
+    # Only shown when the assembly has more than one copy so single-copy
+    # projects don't get noisy "1/1" labels everywhere.
+    total_copies = project.assembly[inst.assembly_id].quantity if project else 1
+    if total_copies > 1:
+        copy_label = f"{inst.assembly_index + 1}/{total_copies}"
+        copy_font = max(3.0, dim_font - 1.0)
+        ax.text(
+            x0 + edge_inset,
+            y0 + width - edge_inset,
+            copy_label,
+            ha="left",
+            va="top",
+            fontsize=copy_font,
+            color="#666",
+        )
 
     if placement.rotated:
         ax.text(
@@ -501,23 +572,23 @@ def _draw_summary(
         fontsize=11,
     )
 
-    # Assembly colour legend — only shown when parts are tinted by
-    # assembly (i.e. the project has more than one). Renders as a
-    # column of swatch + name rows in its own axes so the cutter can
-    # scan it once and remember which colour groups belong together
-    # when stacking cut pieces for distribution.
     if color_map:
-        _draw_assembly_legend(fig, color_map)
+        _draw_assembly_legend(fig, project, color_map, _assembly_letter_map(project))
 
 
-def _draw_assembly_legend(fig: Figure, color_map: dict[str, str]) -> None:
-    """Render a colour-swatch legend mapping each assembly to its fill."""
-    n = len(color_map)
-    # Allocate a slim axes on the right side of the summary page.
-    row_h = 0.035
-    legend_h = min(0.55, max(0.08, n * row_h + 0.06))
+def _draw_assembly_legend(
+    fig: Figure,
+    project: Project,
+    color_map: dict[tuple[str, int], str],
+    letter_map: dict[str, str] | None = None,
+) -> None:
+    """Render a gradient-swatch legend: one row per assembly, one swatch per copy."""
+    assemblies = list(project.assembly.items())
+    n = len(assemblies)
+    row_h = 0.05
+    legend_h = min(0.70, max(0.08, n * row_h + 0.08))
     legend_top = 0.85
-    ax = fig.add_axes((0.62, legend_top - legend_h, 0.32, legend_h))
+    ax = fig.add_axes((0.62, legend_top - legend_h, 0.35, legend_h))
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.set_xticks([])
@@ -525,39 +596,32 @@ def _draw_assembly_legend(fig: Figure, color_map: dict[str, str]) -> None:
     for spine in ax.spines.values():
         spine.set_visible(False)
 
-    ax.text(
-        0.0,
-        1.0,
-        "Assembly colours",
-        ha="left",
-        va="top",
-        fontsize=12,
-        weight="bold",
-    )
+    ax.text(0.0, 1.0, "Assembly colours", ha="left", va="top", fontsize=12, weight="bold")
 
-    swatch_w = 0.08
-    swatch_h = 0.6 / max(n, 1)
+    swatch_h = 0.55 / max(n, 1)
     row_gap = 0.85 / max(n, 1)
-    y = 1.0 - 0.12
-    for assembly_id, color in color_map.items():
+    max_swatches = 8  # cap gradient strip width
+    swatch_strip_w = 0.28
+    y = 1.0 - 0.14
+    prototype_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
+    for aid, asm in assemblies:
         y_bot = y - swatch_h
-        ax.add_patch(
-            Rectangle(
-                (0.0, y_bot),
-                swatch_w,
-                swatch_h,
-                facecolor=color,
-                edgecolor=_PART_EDGE_COLOR,
-                linewidth=0.6,
-            )
-        )
+        qty = asm.quantity
+        n_shown = min(qty, max_swatches)
+        sw = swatch_strip_w / n_shown
+        for idx in range(n_shown):
+            shade = color_map.get((aid, idx), _PART_FILL_DEFAULT)
+            ax.add_patch(Rectangle(
+                (idx * sw, y_bot), sw, swatch_h,
+                facecolor=shade, edgecolor=_PART_EDGE_COLOR, linewidth=0.4,
+            ))
+        letter = (letter_map or {}).get(aid, "")
+        letter_prefix = f"[{letter}] " if letter else ""
+        proto_tag = " [P]" if aid in prototype_ids else ""
+        qty_tag = f"  ×{qty}" if qty > 1 else ""
         ax.text(
-            swatch_w + 0.03,
-            y_bot + swatch_h / 2,
-            assembly_id,
-            ha="left",
-            va="center",
-            fontsize=10,
-            family="monospace",
+            swatch_strip_w + 0.03, y_bot + swatch_h / 2,
+            f"{letter_prefix}{aid}{proto_tag}{qty_tag}",
+            ha="left", va="center", fontsize=9, family="monospace",
         )
         y -= row_gap

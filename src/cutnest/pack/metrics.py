@@ -433,6 +433,7 @@ def ease_rank_key(
 _RANK_KEYS: dict[Objective, RankKey] = {
     "ease": ease_rank_key,
     "yield": yield_rank_key,
+    "sequential": ease_rank_key,  # single candidate; key is a no-op tiebreaker
 }
 
 
