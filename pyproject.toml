@@ -41,8 +41,10 @@ dependencies = [
 
 # Packing engine: CutNest shells out to the PackingSolver binary
 # (fontanf/packingsolver, MIT). It is resolved from $CUTNEST_PACKINGSOLVER_BIN
-# or a binary bundled in the wheel at cutnest/_bin/ (built per-platform in CI).
-# There is no PyPI package for it, so it is not expressed as a pip extra.
+# or a binary at cutnest/_bin/packingsolver_rectangleguillotine inside the
+# installed package. There is no PyPI distribution of the binary; users build
+# it locally with the `cutnest-install-packsolver` console script, which is a
+# thin wrapper around the upstream CMake build.
 
 [project.urls]
 Homepage = "https://github.com/aleksander-ferkingstad/CutNest"
@@ -53,6 +55,7 @@ Issues = "https://github.com/aleksander-ferkingstad/CutNest/issues"
 cutnest = "cutnest.cli:main"
 cutnest-bench = "cutnest.bench:main"
 cutnest-diff = "cutnest.diff:main"
+cutnest-install-packsolver = "cutnest.install_packsolver:main"
 
 [build-system]
 requires = ["hatchling"]

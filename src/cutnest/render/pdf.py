@@ -62,7 +62,7 @@ def _gradient_shades(base_hex: str, n: int) -> list[str]:
         t = i / (n - 1)
         lightness = 0.93 - t * 0.28  # 0.93 (lightest) → 0.65 (darkest)
         nr, ng, nb = colorsys.hls_to_rgb(h, lightness, s)
-        shades.append("#{:02x}{:02x}{:02x}".format(round(nr * 255), round(ng * 255), round(nb * 255)))
+        shades.append(f"#{round(nr * 255):02x}{round(ng * 255):02x}{round(nb * 255):02x}")
     return shades
 
 

@@ -62,8 +62,7 @@ def _stat(label: str, value: str, *, value_fg: str | None = None, bold: bool = F
 def _report_param_result(project: Project, result: OptimizeResult) -> None:
     """Print the nominal-vs-optimized comparison from a param sweep."""
     click.echo(
-        _head("param optimization")
-        + _dim(f"  (grid search, {result.grid_total} combinations)")
+        _head("param optimization") + _dim(f"  (grid search, {result.grid_total} combinations)")
     )
     for name in sorted(project.param):
         nv = result.nominal.values[name]
@@ -94,9 +93,7 @@ def _optimize_project_params(
     """Grid-search the project's [param.*] dimensions and return the project
     resolved at the winning values. Exits(2) on a user-facing error."""
     raw = load_raw(project_file)
-    with tqdm(
-        total=None, desc="params searching…", unit="combo", leave=False
-    ) as bar:
+    with tqdm(total=None, desc="params searching…", unit="combo", leave=False) as bar:
 
         def _on_trial(run: int, total: int) -> None:
             bar.total = total
@@ -274,9 +271,13 @@ def main(
     strategy = pool[0]
     if strategy.name == "packsolver" and not packsolver_available():
         click.echo(
-            "error: the PackingSolver binary was not found. Set "
-            "$CUTNEST_PACKINGSOLVER_BIN, or install the bundled binary via "
-            "`uv tool install cutnest[packsolver]`.",
+            "error: the PackingSolver binary was not found. Build and install "
+            "it locally with `cutnest-install-packsolver` (requires git, cmake, "
+            "and a C++ toolchain). It installs into ~/.local/share/cutnest/bin/ "
+            "so every CutNest entry point on the machine picks it up, "
+            "regardless of which Python environment ran the install. "
+            "Alternatively, point $CUTNEST_PACKINGSOLVER_BIN at an existing "
+            "`packingsolver_rectangleguillotine` binary.",
             err=True,
         )
         sys.exit(2)
@@ -367,8 +368,7 @@ def main(
                 "largest offcut:",
                 f"{region.length:.0f} x {region.width:.0f} mm "
                 + _dim(
-                    f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, "
-                    f"{sheet.stock_id})"
+                    f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, {sheet.stock_id})"
                 ),
             )
 

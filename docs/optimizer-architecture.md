@@ -310,13 +310,16 @@ jobs: `nest` (free) is greedy, and `colgen` is two-stage so it can't reach the
   ([pack/packsolver.py](../src/cutnest/pack/packsolver.py), MIT). SOTA anytime
   tree search; its `rectangleguillotine` solver (configurable stages) closes
   all three measured gaps. CutNest shells out to the external binary (resolved
-  from `$CUTNEST_PACKINGSOLVER_BIN` or a bundled `cutnest[packsolver]` wheel),
+  from `$CUTNEST_PACKINGSOLVER_BIN`, `~/.local/share/cutnest/bin/` (where the
+  `cutnest-install-packsolver` helper writes by default), or `cutnest/_bin/`
+  inside the installed package),
   parses the placement certificate back into validated `Sheet` geometry, and
   self-checks with `validate_solution` (degrades to all-unplaced on any
   failure, so the ranker never ships a bad layout). Guillotine only; its
-  `rectangle` solver for the *free* cell is the natural follow-up. Remaining
-  packaging step: build the binary per-platform in CI and bundle it in the
-  extra's wheels so `uv tool install cutnest[packsolver]` is one command.
+  `rectangle` solver for the *free* cell is the natural follow-up. Install
+  flow today: `cutnest-install-packsolver` runs the upstream CMake build and
+  drops the binary into `cutnest/_bin/`. Per-platform prebuilt wheels in CI
+  are a future packaging step.
 - **Extend the colgen pricer to n-stage** (guillotine) — pure-Python, no new
   dep; the targeted fix for the two-stage ceiling, and the only path that keeps
   the LP "proven optimal" certificate (which PackingSolver's tree search does

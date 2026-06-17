@@ -226,9 +226,12 @@ challenge. CutNest is a TOML-driven front-end + workflow layer around it:
   parses the placement certificate back into validated geometry, and runs the
   feasibility oracle ([`pack/validate.py`](src/cutnest/pack/validate.py)) on the
   result — degrading to all-unplaced (never a bad plan) if anything fails.
-- The binary is resolved from `$CUTNEST_PACKINGSOLVER_BIN` or a binary bundled
-  in the wheel at `cutnest/_bin/` (built per-platform in CI; the
-  remaining packaging step).
+- The binary is resolved from `$CUTNEST_PACKINGSOLVER_BIN`, from
+  `~/.local/share/cutnest/bin/` (venv-independent; where
+  `cutnest-install-packsolver` writes by default), or from `cutnest/_bin/`
+  inside the installed package. Build and install it locally with
+  `cutnest-install-packsolver` (a thin wrapper around the upstream CMake
+  build; requires `git`, `cmake`, and a C++ toolchain).
 - **`--prototype`** (assemble one of each before the full cut) and
   **`--optimize-params`** (sweep soft `[param.*]` dimensions for fewest sheets)
   are the workflow features layered on top.

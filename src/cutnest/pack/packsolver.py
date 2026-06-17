@@ -11,9 +11,12 @@ parts.
 It is **opt-in and external**: CutNest shells out to the prebuilt
 ``packingsolver_rectangleguillotine`` binary (it is C++, with heavy LP-solver
 dependencies, so it is never a base install dependency). The binary is resolved
-from ``$CUTNEST_PACKINGSOLVER_BIN`` or a binary bundled in the wheel at
-``cutnest/_bin/`` (the ``cutnest[packsolver]`` extra); when neither is present
-:func:`available` is ``False`` and the CLI simply omits it from the pool.
+from ``$CUTNEST_PACKINGSOLVER_BIN``, from a venv-independent user-data
+directory (``~/.local/share/cutnest/bin``, populated by the
+``cutnest-install-packsolver`` console script), or from ``cutnest/_bin/``
+inside the installed package (reserved for future prebuilt wheels); when none
+of these resolve :func:`available` is ``False`` and the CLI omits it from the
+pool.
 
 Integration is a self-validating round-trip: per material we emit the
 items/bins CSV PackingSolver expects, run it, parse the placement certificate
@@ -33,6 +36,7 @@ import csv
 import logging
 import os
 import subprocess
+import sys
 import tempfile
 from collections import defaultdict, deque
 from importlib.resources import files
@@ -44,6 +48,9 @@ from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.validate import validate_solution
 
 logger = logging.getLogger(__name__)
+
+# Name of the upstream binary we wrap.
+BINARY_NAME = "packingsolver_rectangleguillotine"
 
 # Integer DP grid the binary runs on (it is integer-length only). 0.1 mm
 # resolution: integer-mm parts and a fractional kerf like 2.2 mm map exactly.
@@ -57,13 +64,40 @@ _DEFAULT_STAGES = 3
 _MAX_TIME_S = 10.0
 
 
+def user_bin_dir() -> Path:
+    """Return the venv-independent install directory for the PackingSolver binary.
+
+    Resolving here (rather than inside any one Python environment) lets the
+    installer and the runtime agree on the same location regardless of whether
+    ``cutnest`` was installed via ``uv tool install``, ``pip install -e .``,
+    or a project-local ``uv sync``.
+
+    macOS / Linux: ``$XDG_DATA_HOME/cutnest/bin`` (default
+    ``~/.local/share/cutnest/bin``). Windows: ``%LOCALAPPDATA%/cutnest/bin``.
+    """
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "cutnest" / "bin"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    return base / "cutnest" / "bin"
+
+
 def _binary() -> str | None:
-    """Resolve the rectangleguillotine binary, or ``None`` if unavailable."""
+    """Resolve the rectangleguillotine binary, or ``None`` if unavailable.
+
+    Search order: explicit env var, user-data dir (where ``cutnest-install-
+    packsolver`` writes by default), then a binary bundled inside the installed
+    ``cutnest`` package (reserved for future prebuilt wheels).
+    """
     env = os.environ.get("CUTNEST_PACKINGSOLVER_BIN")
     if env and Path(env).is_file():
         return env
+    user = user_bin_dir() / BINARY_NAME
+    if user.is_file():
+        return str(user)
     try:
-        bundled = files("cutnest") / "_bin" / "packingsolver_rectangleguillotine"
+        bundled = files("cutnest") / "_bin" / BINARY_NAME
         if bundled.is_file():
             return str(bundled)
     except (ModuleNotFoundError, FileNotFoundError):  # pragma: no cover
@@ -139,7 +173,8 @@ class PackSolverStrategy:
         if violations:
             logger.warning(
                 "packsolver: produced an infeasible layout (%d violations, first: %s); degrading",
-                len(violations), violations[0],
+                len(violations),
+                violations[0],
             )
             return self._degraded(plan)
         return solution
@@ -170,14 +205,32 @@ class PackSolverStrategy:
                 w = csv.writer(f)
                 w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
                 for bid, stk in enumerate(stocks):
-                    w.writerow([
-                        bid, _to_i(stk.length - 2 * trim), _to_i(stk.width - 2 * trim), stk.quantity
-                    ])
+                    w.writerow(
+                        [
+                            bid,
+                            _to_i(stk.length - 2 * trim),
+                            _to_i(stk.width - 2 * trim),
+                            stk.quantity,
+                        ]
+                    )
             cmd = [
-                binary, "--items", str(items_p), "--bins", str(bins_p),
-                "--objective", "bin-packing", "--number-of-stages", str(self._stages),
-                "--cut-thickness", str(kerf_i), "--certificate", str(cert_p),
-                "--time-limit", str(time_limit), "--verbosity-level", "0",
+                binary,
+                "--items",
+                str(items_p),
+                "--bins",
+                str(bins_p),
+                "--objective",
+                "bin-packing",
+                "--number-of-stages",
+                str(self._stages),
+                "--cut-thickness",
+                str(kerf_i),
+                "--certificate",
+                str(cert_p),
+                "--time-limit",
+                str(time_limit),
+                "--verbosity-level",
+                "0",
             ]
             if not options.allow_rotation:
                 cmd.append("--no-item-rotation")
@@ -204,10 +257,15 @@ class PackSolverStrategy:
                     plate_bin[plate] = type_id
                     plate_copies[plate] = int(row["COPIES"])
                 elif type_id >= 0:  # an item leaf
-                    items_by_plate[plate].append({
-                        "x": float(row["X"]), "y": float(row["Y"]),
-                        "w": float(row["WIDTH"]), "h": float(row["HEIGHT"]), "type": type_id,
-                    })
+                    items_by_plate[plate].append(
+                        {
+                            "x": float(row["X"]),
+                            "y": float(row["Y"]),
+                            "w": float(row["WIDTH"]),
+                            "h": float(row["HEIGHT"]),
+                            "type": type_id,
+                        }
+                    )
 
         pools = [deque(m) for m in members]  # instances still to assign, per type
         sheets: list[Sheet] = []
