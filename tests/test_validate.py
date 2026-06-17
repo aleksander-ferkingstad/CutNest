@@ -1,17 +1,20 @@
-"""Feasibility-oracle tests: every strategy must produce a buildable plan.
+"""Feasibility-oracle tests: every solver must produce a buildable plan.
 
 Two layers:
 
-* a **sweep** that runs the full constraint-appropriate strategy pool over every
-  real benchmark project plus the good fixtures and asserts each solution passes
-  :func:`cutnest.pack.validate.validate_solution`;
+* a **sweep** that runs the binary-free :class:`NaiveStrategy` over every real
+  benchmark project plus the good fixtures and asserts each solution passes
+  :func:`cutnest.pack.validate.validate_solution` -- this keeps the oracle
+  itself exercised over real geometry without needing the external binary;
 * a **fuzzer** (hypothesis) that throws random part/stock geometries -- including
-  fractional millimetres and tight stock quantities -- at the guillotine engines
-  and asserts the same.
+  fractional millimetres and tight stock quantities -- at the packers and asserts
+  the same. The naive packer is always fuzzed; the real PackingSolver engine is
+  fuzzed too whenever its binary is available (this is the important layer -- it
+  validates the actual shipped solver's output).
 
 This is the regression net for the silent part-loss / overflow / over-inventory
-bugs the deep engines used to ship: anything that drops a part, overlaps two
-parts, runs off a sheet, or exceeds stock fails here instead of ranking first.
+bugs: anything that drops a part, overlaps two parts, runs off a sheet, or
+exceeds stock fails here.
 """
 
 from __future__ import annotations
@@ -19,20 +22,17 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-pytest.importorskip("ortools")  # colgen is part of the swept pool
-
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
 from cutnest.model import Options, Stock
-from cutnest.pack.colgen import ColgenStrategy
-from cutnest.pack.cuts import CutsStrategy
+from cutnest.pack import packsolver
+from cutnest.pack.packsolver import PackSolverStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.pack.validate import assert_valid_solution, validate_solution
-from cutnest.pack.waste import WasteStrategy
+from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
@@ -47,44 +47,32 @@ SWEEP_PROJECTS = sorted((REPO_ROOT / "benchmarks" / "projects").glob("*.toml")) 
 
 
 # ---------------------------------------------------------------------------
-# Sweep: the shipped pool over every real project
+# Sweep: a valid solution over every real project, binary-free
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("project_file", SWEEP_PROJECTS, ids=lambda p: p.stem)
-def test_pool_solutions_are_feasible(project_file: Path) -> None:
+def test_naive_solutions_are_feasible(project_file: Path) -> None:
+    """Solve every real project with the binary-free naive packer and assert the
+    feasibility oracle accepts it. Exercises the oracle over real geometry
+    without depending on the external solver."""
     project = load_project(project_file)
     plan = expand(project)
     options = project.options
-    pool = list(pool_for(options.cut_method, options.objective))
-    # colgen at budget 0 is a fast no-op (cuts warm-start); the budgeted path is
-    # exercised by the fuzzer and the targeted colgen tests.
-    if options.cut_method == "guillotine":
-        pool.append(ColgenStrategy())
-    assert pool, f"no strategies for cut_method {options.cut_method!r}"
-    for strat in pool:
-        sol = strat.solve(plan, options)
-        assert_valid_solution(sol, plan, options)
+    sol = NaiveStrategy().solve(plan, options)
+    assert_valid_solution(sol, plan, options)
 
 
-def test_colgen_budgeted_is_feasible_on_benches() -> None:
-    """The budgeted column-generation path (decode + integer recovery) must
-    stay feasible on the small/medium benches -- this is where quantity,
-    discretization, and deadline-fallback bugs surface."""
-    small = ["kitchen", "multi-stock", "with-oversize", "grain-locked", "tight-kerf-fit"]
-    for stem in small:
-        pf = REPO_ROOT / "benchmarks" / "projects" / f"{stem}.toml"
-        if not pf.exists():
-            continue
-        project = load_project(pf)
-        plan = expand(project)
-        options = project.options.model_copy(update={"deep_budget": 3.0})
-        sol = ColgenStrategy().solve(plan, options)
-        assert_valid_solution(sol, plan, options)
+def test_pool_for_guillotine_is_packsolver() -> None:
+    """The shipped guillotine pool is exactly the PackingSolver strategy; free is
+    unsupported and yields an empty pool."""
+    pool = pool_for("guillotine")
+    assert [type(s) for s in pool] == [PackSolverStrategy]
+    assert pool_for("free") == ()
 
 
 # ---------------------------------------------------------------------------
-# Fuzzer: random geometry against the guillotine engines
+# Fuzzer: random geometry against the packers
 # ---------------------------------------------------------------------------
 
 
@@ -144,18 +132,20 @@ def _plan_and_options(draw: st.DrawFn) -> tuple[Plan, Options]:
 
 @settings(max_examples=120, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(_plan_and_options())
-def test_fuzz_heuristics_feasible(plan_opts: tuple[Plan, Options]) -> None:
+def test_fuzz_naive_feasible(plan_opts: tuple[Plan, Options]) -> None:
     plan, options = plan_opts
-    for strat in (CutsStrategy(), WasteStrategy()):
-        sol = strat.solve(plan, options)
-        assert not validate_solution(sol, plan, options), strat.name
+    sol = NaiveStrategy().solve(plan, options)
+    assert not validate_solution(sol, plan, options)
 
 
+@pytest.mark.skipif(not packsolver.available(), reason="PackingSolver binary not available")
 @settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(_plan_and_options())
-def test_fuzz_colgen_feasible(plan_opts: tuple[Plan, Options]) -> None:
+def test_fuzz_packsolver_feasible(plan_opts: tuple[Plan, Options]) -> None:
     plan, options = plan_opts
-    # A short budget deliberately forces some runs onto the deadline-fallback
-    # path; that path must still be feasible (no dropped parts, no over-inventory).
-    sol = ColgenStrategy().solve(plan, options.model_copy(update={"deep_budget": 0.5}))
+    # A short budget keeps each example fast; PackingSolver reaches its best in
+    # well under a second. Whatever it returns must pass the feasibility oracle
+    # (it self-validates and degrades to all-unplaced rather than ship a bad
+    # layout, so this is the contract: a feasible solution, every time).
+    sol = PackSolverStrategy().solve(plan, options.model_copy(update={"deep_budget": 0.5}))
     assert not validate_solution(sol, plan, options)

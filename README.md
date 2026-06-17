@@ -185,10 +185,9 @@ wins:
 
 ## CLI
 
-CutNest ships a single `cutnest` command (built on [click]). For each
-run, a small pool of guillotine strategies is solved and the winner is
-picked by fewest sheets, breaking ties by the secondary objective —
-cutting ease (default) or material yield (`--objective yield`).
+CutNest ships a single `cutnest` command (built on [click]). It loads the
+project, optionally sweeps `[param.*]` dimensions, solves with the packing
+engine, validates the result, and writes the plan (PDF, plus optional CSV/DXF).
 
 ```text
 cutnest [OPTIONS] PROJECT_FILE
@@ -203,13 +202,11 @@ Options:
                           (prototype run).
   --csv PATH              Also write a per-part CSV cut list.
   --dxf PATH              Also write one DXF per sheet (file or dir).
-  --objective [ease|yield]
-                          Secondary objective after sheet count: cutting
-                          ease (default) or material yield.
-  --deep-budget SECONDS   Run the colgen deep optimizer for up to N
-                          seconds (deep-optimize pass; needs the
-                          cutnest[colgen] extra). Default 0 (off).
-                          (--orsat-budget is a deprecated alias.)
+  --time-budget SECONDS   Solver time budget for PackingSolver (anytime;
+                          it reaches its best in well under a second on
+                          most jobs). (--deep-budget is a deprecated alias.)
+  --prototype             Pack one copy of each prototype assembly first.
+  --optimize-params       Grid-search [param.*] dimensions for fewest sheets.
   -v, --verbose           Show solver warnings and per-sheet statistics.
   --version               Show version and exit.
   --help                  Show this message and exit.
@@ -219,25 +216,30 @@ Options:
 
 ## Status
 
-A working end-to-end pipeline is in place: parse → expand → pack →
-render to a multi-page A4-landscape PDF. The `guillotine` cut method
-(track / table saw) ships a small pool of packing strategies:
+A working end-to-end pipeline is in place: parse → expand → pack → render to a
+multi-page A4-landscape PDF (plus CSV / DXF). The packing **engine** is
+[fontanf/PackingSolver](https://github.com/fontanf/packingsolver) (MIT) — an
+anytime tree-search solver that won the 2018 ROADEF/EURO glass-cutting
+challenge. CutNest is a TOML-driven front-end + workflow layer around it:
 
-- **`cuts`** — a beam-search decreasing-height shelf packer that
-  produces clean horizontal strips, ideal for cutting with a track
-  saw. The default winner on most jobs.
-- **`waste`** / **`rect-*`** — curated `rectpack` guillotine variants
-  kept as yield-oriented candidates that occasionally beat `cuts` on
-  sheet count (e.g. oversize-heavy jobs).
-- **`colgen`** — opt-in two-stage column-generation deep optimizer
-  (`--deep-budget SECONDS`), warm-started from the heuristics; it proves
-  a sheet-count lower bound and can only tie or improve `cuts`. Runs
-  behind a live timed progress bar. (Supersedes a retired monolithic
-  CP-SAT model; `--orsat-budget` remains as a deprecated alias.)
+- It shells out to the external `packingsolver_rectangleguillotine` binary,
+  parses the placement certificate back into validated geometry, and runs the
+  feasibility oracle ([`pack/validate.py`](src/cutnest/pack/validate.py)) on the
+  result — degrading to all-unplaced (never a bad plan) if anything fails.
+- The binary is resolved from `$CUTNEST_PACKINGSOLVER_BIN` or a binary bundled
+  in the wheel at `cutnest/_bin/` (built per-platform in CI; the
+  remaining packaging step).
+- **`--prototype`** (assemble one of each before the full cut) and
+  **`--optimize-params`** (sweep soft `[param.*]` dimensions for fewest sheets)
+  are the workflow features layered on top.
 
-The `free` cut method (CNC / water jet / laser) ships **`nest`**, a
-sheet-count-minimizing wrapper over `rectpack`'s non-guillotine
-(MaxRects/Skyline) packers.
+Earlier in-tree packers (the `cuts` beam, the `rectpack` `waste`/`rect-*` pool,
+the `nest` free packer, the `colgen` column-generation engine, and the retired
+`orsat` CP-SAT model) plus the `ease`/`sequential` objective axis were removed
+in favour of PackingSolver — see [docs/optimizer-architecture.md](docs/optimizer-architecture.md).
+
+`cut_method = "free"` (CNC / water jet / laser) is not wired yet: PackingSolver's
+`rectangle` solver is the planned engine for that cell.
 
 For each run every strategy is solved and the winner is picked by
 **fewest sheets first**, then the secondary objective: `ease` (default —

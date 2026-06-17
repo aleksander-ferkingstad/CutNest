@@ -1,0 +1,244 @@
+"""PackingSolver-backed guillotine strategy (optional, external SOTA engine).
+
+Wraps `fontanf/PackingSolver <https://github.com/fontanf/packingsolver>`_ (MIT) —
+an anytime tree-search solver that won the 2018 ROADEF/EURO glass-cutting
+challenge — as a CutNest :class:`~cutnest.pack.base.Strategy`. It is the
+strongest available engine for hard guillotine jobs: on the benchmark suite it
+matches or beats the in-tree pool on every project and reaches 3-stage layouts
+the two-stage ``colgen`` engine cannot, in well under a second even at ~1200
+parts.
+
+It is **opt-in and external**: CutNest shells out to the prebuilt
+``packingsolver_rectangleguillotine`` binary (it is C++, with heavy LP-solver
+dependencies, so it is never a base install dependency). The binary is resolved
+from ``$CUTNEST_PACKINGSOLVER_BIN`` or a binary bundled in the wheel at
+``cutnest/_bin/`` (the ``cutnest[packsolver]`` extra); when neither is present
+:func:`available` is ``False`` and the CLI simply omits it from the pool.
+
+Integration is a self-validating round-trip: per material we emit the
+items/bins CSV PackingSolver expects, run it, parse the placement certificate
+back into :class:`~cutnest.pack.base.Sheet` geometry with the *real* part
+instances, then run :func:`cutnest.pack.validate.validate_solution` on the
+result. If anything fails (binary missing, solver error, or a layout that does
+not pass the feasibility oracle) we return a degraded all-unplaced solution so
+the ranker discards it rather than ever shipping a bad plan.
+
+Guillotine only. PackingSolver also has a ``rectangle`` (free/CNC) solver; wiring
+that up is a future step (see docs/optimizer-architecture.md).
+"""
+
+from __future__ import annotations
+
+import csv
+import logging
+import os
+import subprocess
+import tempfile
+from collections import defaultdict, deque
+from importlib.resources import files
+from pathlib import Path
+
+from cutnest.expand import PartInstance, Plan
+from cutnest.model import Options
+from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.pack.validate import validate_solution
+
+logger = logging.getLogger(__name__)
+
+# Integer DP grid the binary runs on (it is integer-length only). 0.1 mm
+# resolution: integer-mm parts and a fractional kerf like 2.2 mm map exactly.
+_SCALE = 10
+# Default stage count. 3-stage is the fair headline (it reaches the deepest
+# layouts CutNest's pool wants); the binary also accepts more.
+_DEFAULT_STAGES = 3
+# Hard cap on the anytime budget. PackingSolver reaches its best in <0.1 s even
+# on the largest bench job, so there is no point letting it spin for the full
+# deep budget.
+_MAX_TIME_S = 10.0
+
+
+def _binary() -> str | None:
+    """Resolve the rectangleguillotine binary, or ``None`` if unavailable."""
+    env = os.environ.get("CUTNEST_PACKINGSOLVER_BIN")
+    if env and Path(env).is_file():
+        return env
+    try:
+        bundled = files("cutnest") / "_bin" / "packingsolver_rectangleguillotine"
+        if bundled.is_file():
+            return str(bundled)
+    except (ModuleNotFoundError, FileNotFoundError):  # pragma: no cover
+        pass
+    return None
+
+
+def available() -> bool:
+    """True iff the PackingSolver binary can be located."""
+    return _binary() is not None
+
+
+def _to_i(value: float) -> int:
+    return round(value * _SCALE)
+
+
+def _bucket(instances: list[PartInstance]) -> tuple[list[PartInstance], list[list[PartInstance]]]:
+    """Group instances by (length, width) shape, grain ignored.
+
+    Grain is dropped because the fair comparison feeds free rotation; grain-lock
+    handling would need per-item orientation columns (a future refinement). The
+    caller skips grain-locked projects. Returns the per-type representative list
+    plus, per type index, the concrete instances of that shape (for decode).
+    """
+    order: list[tuple[float, float]] = []
+    groups: dict[tuple[float, float], list[PartInstance]] = defaultdict(list)
+    for inst in instances:
+        key = (inst.length, inst.width)
+        if key not in groups:
+            order.append(key)
+        groups[key].append(inst)
+    reps = [groups[k][0] for k in order]
+    members = [groups[k] for k in order]
+    return reps, members
+
+
+class PackSolverStrategy:
+    """Guillotine packing via the external PackingSolver binary. See module docs."""
+
+    name = "packsolver"
+
+    def __init__(self, stages: int = _DEFAULT_STAGES) -> None:
+        self._stages = stages
+
+    def solve(self, plan: Plan, options: Options) -> Solution:
+        binary = _binary()
+        if binary is None or options.cut_method != "guillotine" or options.respect_grain:
+            # Unavailable / inapplicable: degrade so the ranker drops us.
+            return self._degraded(plan)
+
+        time_limit = max(1.0, min(options.deep_budget or _MAX_TIME_S, _MAX_TIME_S))
+        all_sheets: list[Sheet] = []
+        try:
+            for material, instances in plan.by_material.items():
+                stocks = plan.stocks_by_material[material]
+                all_sheets.extend(
+                    self._solve_material(binary, list(instances), stocks, options, time_limit)
+                )
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
+            logger.warning("packsolver: external solve failed (%s); degrading", e)
+            return self._degraded(plan)
+
+        reindexed = [
+            Sheet(s.stock_id, i, s.length, s.width, s.placements, s.trim_edge)
+            for i, s in enumerate(all_sheets)
+        ]
+        placed_ids = {id(p.instance) for s in reindexed for p in s.placements}
+        unplaced = tuple(i for i in plan.instances if id(i) not in placed_ids)
+        solution = Solution(strategy=self.name, sheets=tuple(reindexed), unplaced=unplaced)
+
+        # Self-check: never ship a layout the feasibility oracle rejects.
+        violations = validate_solution(solution, plan, options)
+        if violations:
+            logger.warning(
+                "packsolver: produced an infeasible layout (%d violations, first: %s); degrading",
+                len(violations), violations[0],
+            )
+            return self._degraded(plan)
+        return solution
+
+    def _degraded(self, plan: Plan) -> Solution:
+        return Solution(strategy=self.name, sheets=(), unplaced=tuple(plan.instances))
+
+    def _solve_material(
+        self,
+        binary: str,
+        instances: list[PartInstance],
+        stocks,
+        options: Options,
+        time_limit: float,
+    ) -> list[Sheet]:
+        reps, members = _bucket(instances)
+        trim = options.trim_edge
+        kerf_i = _to_i(options.kerf)
+
+        with tempfile.TemporaryDirectory() as d:
+            items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
+            with items_p.open("w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+                for tid, rep in enumerate(reps):
+                    w.writerow([tid, _to_i(rep.length), _to_i(rep.width), len(members[tid])])
+            with bins_p.open("w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+                for bid, stk in enumerate(stocks):
+                    w.writerow([
+                        bid, _to_i(stk.length - 2 * trim), _to_i(stk.width - 2 * trim), stk.quantity
+                    ])
+            cmd = [
+                binary, "--items", str(items_p), "--bins", str(bins_p),
+                "--objective", "bin-packing", "--number-of-stages", str(self._stages),
+                "--cut-thickness", str(kerf_i), "--certificate", str(cert_p),
+                "--time-limit", str(time_limit), "--verbosity-level", "0",
+            ]
+            if not options.allow_rotation:
+                cmd.append("--no-item-rotation")
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            return self._parse_certificate(cert_p, members, stocks, trim)
+
+    def _parse_certificate(self, cert_p: Path, members, stocks, trim: float) -> list[Sheet]:
+        """Decode the placement certificate into Sheets with real instances.
+
+        Certificate columns: PLATE_ID,COPIES,NODE_ID,X,Y,WIDTH,HEIGHT,TYPE,CUT,PARENT.
+        The ``CUT == 0`` row is the plate root: its ``TYPE`` is the *bin-type
+        index* (into the bins file = ``stocks``) and ``COPIES`` is how many
+        identical physical sheets that pattern stands for. Item placements are
+        the ``TYPE >= 0`` rows with ``CUT >= 1`` (TYPE = item-type id);
+        ``TYPE < 0`` rows are guillotine branch / residual-waste nodes.
+        """
+        items_by_plate: dict[int, list[dict]] = defaultdict(list)
+        plate_bin: dict[int, int] = {}
+        plate_copies: dict[int, int] = {}
+        with cert_p.open(newline="") as f:
+            for row in csv.DictReader(f):
+                plate, cut, type_id = int(row["PLATE_ID"]), int(row["CUT"]), int(row["TYPE"])
+                if cut == 0:  # plate root: bin index + physical-copy count
+                    plate_bin[plate] = type_id
+                    plate_copies[plate] = int(row["COPIES"])
+                elif type_id >= 0:  # an item leaf
+                    items_by_plate[plate].append({
+                        "x": float(row["X"]), "y": float(row["Y"]),
+                        "w": float(row["WIDTH"]), "h": float(row["HEIGHT"]), "type": type_id,
+                    })
+
+        pools = [deque(m) for m in members]  # instances still to assign, per type
+        sheets: list[Sheet] = []
+        for plate, rows in items_by_plate.items():
+            bin_idx = plate_bin.get(plate, 0)
+            stk = stocks[bin_idx] if 0 <= bin_idx < len(stocks) else stocks[0]
+            usable_l, usable_w = stk.length - 2 * trim, stk.width - 2 * trim
+            for _ in range(plate_copies.get(plate, 1)):
+                placements = []
+                for it in rows:
+                    pool = pools[it["type"]]
+                    if pool:  # else demand satisfied (over-produced pattern copy)
+                        placements.append(_placement(pool.popleft(), it))
+                if placements:
+                    sheets.append(Sheet(stk.id, 0, usable_l, usable_w, tuple(placements), trim))
+        return sheets
+
+
+def _placement(inst: PartInstance, it: dict) -> Placement:
+    """Build a Placement, taking dims from the instance (exact) and position from
+    the solver, with the rotation inferred by which orientation the solver used."""
+    placed_l = it["w"] / _SCALE  # solver WIDTH -> CutNest x-extent (length axis)
+    # rotated iff the solver's x-extent matches the part's width, not its length
+    rotated = abs(placed_l - inst.length) > abs(placed_l - inst.width)
+    length = inst.width if rotated else inst.length
+    width = inst.length if rotated else inst.width
+    return Placement(
+        instance=inst,
+        x=it["x"] / _SCALE,
+        y=it["y"] / _SCALE,
+        length=length,
+        width=width,
+        rotated=rotated,
+    )

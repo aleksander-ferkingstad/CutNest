@@ -14,9 +14,9 @@ from cutnest.expand import expand
 from cutnest.export.dxf import write_dxf
 from cutnest.loader import load_project
 from cutnest.model import Project
+from cutnest.pack import packsolver
 from cutnest.pack.base import Sheet, Solution
-from cutnest.pack.cuts import CutsStrategy
-from cutnest.pack.waste import WasteStrategy
+from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
@@ -24,7 +24,7 @@ SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
 
 def _solve() -> tuple[Solution, Project]:
     project = load_project(SAMPLE_CUTLIST)
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
     return solution, project
 
 
@@ -170,7 +170,7 @@ def test_write_dxf_no_trim_layer_geometry_when_trim_edge_zero(tmp_path: Path) ->
     structure) but carry no geometry."""
     project = load_project(SAMPLE_CUTLIST)
     project.options.trim_edge = 0
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
 
     files = write_dxf(solution, project, tmp_path / "dxf")
 
@@ -239,7 +239,7 @@ def test_write_dxf_skips_unplaced_parts(tmp_path: Path) -> None:
     for stock in project.stock.values():
         stock.quantity = 1
 
-    solution = CutsStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
     assert solution.unplaced, "test setup expected at least one unplaced part"
 
     files = write_dxf(solution, project, tmp_path / "dxf")
@@ -272,6 +272,10 @@ def test_write_dxf_handles_sheet_with_no_placements(tmp_path: Path) -> None:
     assert len(_entities_on_layer(files[0], "TRIM")) == 1
 
 
+@pytest.mark.skipif(
+    not packsolver.available(),
+    reason="CLI solve path needs the PackingSolver binary",
+)
 def test_cli_dxf_flag_writes_files(tmp_path: Path) -> None:
     runner = CliRunner()
     out_dir = tmp_path / "dxf"

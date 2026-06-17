@@ -39,15 +39,10 @@ dependencies = [
     "tqdm>=4.66",
 ]
 
-[project.optional-dependencies]
-# OR-tools backend for the optional ``colgen`` deep engine (column
-# generation + LP lower-bound certificate). Install with ``uv tool install
-# 'cutnest[colgen]'`` (or ``pip install 'cutnest[colgen]'``). The default
-# install stays lean; ``colgen`` registers only when ``ortools`` is
-# importable. ``orsat`` is a deprecated alias kept so existing installs of
-# the retired CP-SAT extra keep resolving the same dependency.
-colgen = ["ortools>=9.10"]
-orsat = ["ortools>=9.10"]
+# Packing engine: CutNest shells out to the PackingSolver binary
+# (fontanf/packingsolver, MIT). It is resolved from $CUTNEST_PACKINGSOLVER_BIN
+# or a binary bundled in the wheel at cutnest/_bin/ (built per-platform in CI).
+# There is no PyPI package for it, so it is not expressed as a pip extra.
 
 [project.urls]
 Homepage = "https://github.com/aleksander-ferkingstad/CutNest"
@@ -89,7 +84,6 @@ addopts = "-ra"
 [dependency-groups]
 dev = [
     "hypothesis>=6.155.2",
-    "ortools>=9.10",
     "pyright>=1.1.410",
     "pytest>=9.0.3",
     "ruff>=0.15.17",

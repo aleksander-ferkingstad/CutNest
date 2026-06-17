@@ -8,7 +8,6 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CutMethod = Literal["guillotine", "free"]
-Objective = Literal["ease", "yield", "sequential"]
 Grain = Literal["length", "width"]
 
 PositiveFloat = Annotated[float, Field(gt=0)]
@@ -176,12 +175,6 @@ class Options(BaseModel):
 
     kerf: NonNegativeFloat = 0.0
     cut_method: CutMethod = "guillotine"
-    # Secondary optimization objective, applied after the primary key
-    # (sheets used -> cost). ``"ease"`` breaks sheet-count ties toward
-    # faster, less error-prone cutting (fewer fence setups / cuts / saw
-    # travel); ``"yield"`` breaks them toward the most reusable leftover
-    # material. The CLI ``--objective`` flag overrides this per run.
-    objective: Objective = "ease"
     allow_rotation: bool = True
     respect_grain: bool = False
     trim_edge: NonNegativeFloat = 0.0
@@ -213,8 +206,6 @@ class Options(BaseModel):
         ``extra="forbid"`` rejects the old name.
 
         * ``min_offcut_to_track`` -> ``min_reusable_side``
-        * ``orsat_budget`` -> ``deep_budget`` (the deep engine is now
-          ``colgen``, not the retired CP-SAT ``orsat`` model)
 
         Errors out if both an old and new key are set so config drift can't
         sneak through silently.
@@ -223,7 +214,6 @@ class Options(BaseModel):
             return data
         for old, new in (
             ("min_offcut_to_track", "min_reusable_side"),
-            ("orsat_budget", "deep_budget"),
         ):
             if old not in data:
                 continue

@@ -7,9 +7,9 @@ from pathlib import Path
 from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
 from cutnest.model import Options, Stock
-from cutnest.pack.cuts import CutsStrategy
 from cutnest.pack.prototype import PrototypeFirstStrategy
 from cutnest.pack.validate import assert_valid_solution, validate_solution
+from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 KITCHEN = REPO_ROOT / "benchmarks" / "projects" / "kitchen.toml"
@@ -33,7 +33,7 @@ def test_prototype_first_on_kitchen_is_feasible() -> None:
     plan = expand(project)
     proto_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
     assert proto_ids, "kitchen.toml should declare a prototype assembly"
-    sol = PrototypeFirstStrategy(CutsStrategy(), proto_ids).solve(plan, project.options)
+    sol = PrototypeFirstStrategy(NaiveStrategy(), proto_ids).solve(plan, project.options)
     assert_valid_solution(sol, plan, project.options)
 
 
@@ -56,7 +56,7 @@ def test_prototype_stub_fill_keeps_value_equal_duplicates() -> None:
     )
     options = Options(cut_method="guillotine", allow_rotation=False)
 
-    sol = PrototypeFirstStrategy(CutsStrategy(), frozenset({"proto"})).solve(plan, options)
+    sol = PrototypeFirstStrategy(NaiveStrategy(), frozenset({"proto"})).solve(plan, options)
 
     assert not validate_solution(sol, plan, options)
     assert sol.parts_placed == len(instances)  # nothing dropped
@@ -80,7 +80,7 @@ def test_prototype_overflow_respects_stock_quantity() -> None:
     )
     options = Options(cut_method="guillotine")
 
-    sol = PrototypeFirstStrategy(CutsStrategy(), frozenset({"proto"})).solve(plan, options)
+    sol = PrototypeFirstStrategy(NaiveStrategy(), frozenset({"proto"})).solve(plan, options)
 
     assert not validate_solution(sol, plan, options)
     assert sol.sheets_used == 1  # never more than the one owned sheet
@@ -104,7 +104,7 @@ def test_prototype_stub_fill_reserves_kerf_against_prototype() -> None:
     )
     options = Options(cut_method="guillotine", allow_rotation=False, kerf=10.0)
 
-    sol = PrototypeFirstStrategy(CutsStrategy(), frozenset({"proto"})).solve(plan, options)
+    sol = PrototypeFirstStrategy(NaiveStrategy(), frozenset({"proto"})).solve(plan, options)
 
     assert not validate_solution(sol, plan, options)  # incl. no kerf-clearance violation
     assert len(sol.sheets[0].placements) > 1  # stub fill actually ran (proto + bulk)

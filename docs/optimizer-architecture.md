@@ -1,8 +1,24 @@
 # CutNest optimizer architecture (long-term anchor)
 
-> Status: **living plan**. This is the design we build toward. It supersedes the
-> ad-hoc "pool of strategies ranked by the CLI" shape. Implement incrementally,
-> phase by phase, but never in a way that contradicts the two-axis model below.
+> **Update — CutNest is now PackingSolver-native.** After the Phase-0 oracle
+> benchmark (PackingSolver matched or beat the in-tree pool on every project and
+> was faster at scale), the in-tree packing layer was retired in favour of
+> wrapping [fontanf/PackingSolver](https://github.com/fontanf/packingsolver)
+> (MIT) as the single guillotine engine ([`pack/packsolver.py`](../src/cutnest/pack/packsolver.py)).
+> **Removed:** the `cuts` beam, the `rectpack` `waste`/`rect-*` pool, the `nest`
+> free packer, the `colgen` column-generation engine + LP certificate, the
+> `orsat` CP-SAT model, and the `ease`/`sequential` objective axis (CutNest no
+> longer ranks a pool — it solves once with PackingSolver and validates the
+> result). **Kept:** the TOML model, `--prototype`, parametric `--optimize-params`,
+> the `validate.py` feasibility oracle, and the offcut/reuse reporting metrics.
+> The multi-engine, two-axis design described below is **historical context**
+> for how we got here; it no longer reflects the code. The live follow-ups are:
+> wrap PackingSolver's `rectangle` solver for the `free` cell, and bundle the
+> binary into per-platform wheels (cibuildwheel) so `uv tool install cutnest`
+> ships it.
+
+> Status (historical): **living plan** — the design we built toward before the
+> PackingSolver pivot above.
 
 ## 1. The product goal
 
@@ -275,16 +291,37 @@ machine presets that map a machine name → `cut_method` (+ per-machine cost
 params: laser kerf ≈ 0, saw kerf, etc.).
 
 ### Phase 4 — high-yield engine + deep-optimize (optional, deferred)
-The current packers are not yet commercial-grade on the tightest jobs: `nest`
-(free) is greedy, and `colgen` is two-stage so it can't reach the 3+-stage
-guillotine layouts a panel-saw optimizer (e.g. CutListEvo) uses. Closing both:
-- **Wrap [`fontanf/PackingSolver`](https://github.com/fontanf/packingsolver)** —
-  SOTA anytime tree search. Crucially it serves **both** cells: its
-  `rectangleguillotine` solver (configurable stages) lifts the *guillotine*
-  yield, and its `rectangle` solver lifts the *free* nest. Cost: a heavy C++
-  dependency to build/vendor.
+The current pure-Python packers are not yet commercial-grade on the tightest
+jobs: `nest` (free) is greedy, and `colgen` is two-stage so it can't reach the
+3+-stage guillotine layouts a panel-saw optimizer (e.g. CutListEvo) uses.
+
+> **Measured gap (Phase-0 oracle benchmark, `scripts/yield_gap.py`).** The
+> in-tree guillotine pool was benchmarked against PackingSolver and gdrr-2bp
+> over the 11 bench projects. **7 of 10 measurable jobs already tie the SOTA
+> oracle on sheet count** (including the 31-sheet kitchen). Three lose exactly
+> one sheet: `bookshelf-simple` and `huge-job` need **3-stage** layouts;
+> `cutlistevo-comparison` is a **2-stage search-quality** gap (5 vs 4). Timing:
+> PackingSolver reaches its best in <0.1 s on every job (incl. ~1200 parts),
+> where the Python pool takes 15 s and `colgen` 25 s on `huge-job`. So the
+> stronger engine is also the faster one at scale.
+
+- **Wrap [`fontanf/PackingSolver`](https://github.com/fontanf/packingsolver)** ✅
+  **shipped** as the opt-in `packsolver` strategy
+  ([pack/packsolver.py](../src/cutnest/pack/packsolver.py), MIT). SOTA anytime
+  tree search; its `rectangleguillotine` solver (configurable stages) closes
+  all three measured gaps. CutNest shells out to the external binary (resolved
+  from `$CUTNEST_PACKINGSOLVER_BIN` or a bundled `cutnest[packsolver]` wheel),
+  parses the placement certificate back into validated `Sheet` geometry, and
+  self-checks with `validate_solution` (degrades to all-unplaced on any
+  failure, so the ranker never ships a bad layout). Guillotine only; its
+  `rectangle` solver for the *free* cell is the natural follow-up. Remaining
+  packaging step: build the binary per-platform in CI and bundle it in the
+  extra's wheels so `uv tool install cutnest[packsolver]` is one command.
 - **Extend the colgen pricer to n-stage** (guillotine) — pure-Python, no new
-  dep; the targeted fix for the two-stage ceiling.
+  dep; the targeted fix for the two-stage ceiling, and the only path that keeps
+  the LP "proven optimal" certificate (which PackingSolver's tree search does
+  not provide). Cheaper near-term win: the `cutlistevo` gap is *2-stage*, so
+  strengthening colgen's pricer/column pool may close it with no new engine.
 - **LNS / compaction nester** (free) — pure-Python; the targeted fix for the
   greedy free gap.
 - `polish.py`: slicing-tree LNS/SA "spend N minutes" pass, multi-objective.

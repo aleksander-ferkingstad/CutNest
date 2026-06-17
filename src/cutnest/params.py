@@ -44,7 +44,6 @@ from pydantic import ValidationError
 from cutnest.expand import expand
 from cutnest.model import Options, Param, Project
 from cutnest.pack.base import Solution
-from cutnest.pack.metrics import free_rank_key, rank_key_for
 from cutnest.pack.registry import pool_for
 
 _PARAM_PREFIX = "param."
@@ -155,8 +154,12 @@ class Trial:
         return (self.unplaced, self.sheets, self.waste_area)
 
 
+def _waste(sol: Solution) -> float:
+    return sum(s.total_area for s in sol.sheets) - sum(s.used_area for s in sol.sheets)
+
+
 def _evaluate(raw: dict[str, Any], values: dict[str, float], options: Options) -> Trial | None:
-    """Resolve ``values`` into a project and pack it with the heuristic pool.
+    """Resolve ``values`` into a project and pack it with the engine.
 
     Returns ``None`` when the combination is infeasible (a part no longer fits
     its stock) so the search can skip it.
@@ -167,19 +170,13 @@ def _evaluate(raw: dict[str, Any], values: dict[str, float], options: Options) -
         return None
 
     plan = expand(project)
-    pool = pool_for(options.cut_method, options.objective)
+    pool = pool_for(options.cut_method)
     if not pool:
         return None
-    key_fn = (
-        rank_key_for(options.objective)
-        if options.cut_method == "guillotine"
-        else free_rank_key
-    )
+    # Placement first (a fully-placed layout beats one that drops parts), then
+    # fewest sheets, then least waste. With one engine this is just its result.
     solutions = [s.solve(plan, options) for s in pool]
-    # Prefer a fully-placed layout: the sheet-count rank key alone would rank
-    # an empty (0-sheet, all-unplaced) solution as "best", which some rectpack
-    # variants emit on boundary geometry. Placement first, then the objective.
-    solutions.sort(key=lambda sol: (len(sol.unplaced), key_fn(sol, project, options)))
+    solutions.sort(key=lambda sol: (len(sol.unplaced), sol.sheets_used, _waste(sol)))
     best = solutions[0]
 
     total_area = sum(s.total_area for s in best.sheets)
@@ -229,14 +226,11 @@ def optimize_params(
     if not params:
         raise ParamError("no [param.*] blocks defined to optimize")
 
-    # Surface an unsupported objective/cut-method cell directly rather than
-    # letting every trial silently return None and reporting the baseline as
-    # "infeasible" (e.g. objective='sequential' with cut_method='free').
-    if not pool_for(options.cut_method, options.objective):
-        raise ParamError(
-            f"objective {options.objective!r} has no strategy for "
-            f"cut_method {options.cut_method!r}"
-        )
+    # Surface an unsupported cut-method directly rather than letting every trial
+    # silently return None and reporting the baseline as "infeasible"
+    # (e.g. cut_method='free', whose engine isn't wired yet).
+    if not pool_for(options.cut_method):
+        raise ParamError(f"no strategy implemented for cut_method {options.cut_method!r}")
 
     total = grid_size(params)
     if total > max_trials:
