@@ -364,11 +364,18 @@ def main(
                 err=True,
             )
             sys.exit(2)
-        # The deep engine is skipped for the 'sequential' objective: sequential
-        # deliberately trades sheet count for a cut-then-assemble workflow, and
-        # colgen -- ranked on sheet count -- would silently win the rank and
-        # discard exactly that guarantee.
-        if effective_budget > 0 and effective_objective != "sequential":
+        # The deep engine (colgen) is a two-stage *guillotine* solver, so it is
+        # added only for guillotine jobs. On a 'free' job it would impose an
+        # unnecessary guillotine constraint and -- worse -- its guillotine LP
+        # bound would print as a "proven optimal" certificate that is false for
+        # the free optimum. It is also skipped for the 'sequential' objective,
+        # which deliberately trades sheet count for a cut-then-assemble workflow
+        # that colgen (ranked on sheet count) would silently discard.
+        if (
+            effective_budget > 0
+            and effective_objective != "sequential"
+            and options.cut_method == "guillotine"
+        ):
             try:
                 candidates.append(get_strategy("colgen"))
             except ValueError:

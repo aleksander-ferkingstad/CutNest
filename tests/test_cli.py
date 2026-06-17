@@ -366,6 +366,27 @@ def test_cli_deprecated_orsat_budget_toml_key_still_works(tmp_path: Path) -> Non
     assert "colgen:" in result.output
 
 
+def test_cli_free_cut_does_not_add_colgen_or_certificate(tmp_path: Path) -> None:
+    """--deep-budget on a free-cut job must NOT pull in the guillotine colgen
+    engine or print its (guillotine) optimality certificate as if it applied to
+    the free optimum."""
+    src = TINY_DEEP.read_text()
+    patched = src.replace('cut_method     = "guillotine"', 'cut_method     = "free"')
+    assert "free" in patched
+    proj = tmp_path / "free.toml"
+    proj.write_text(patched)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        main, ["-p", str(proj), "-o", str(tmp_path / "x.pdf"), "--deep-budget", "3"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "colgen" not in result.output
+    assert "proven optimal" not in result.output
+    assert "optimality:" not in result.output
+
+
 def test_cli_deep_budget_cli_overrides_toml(tmp_path: Path) -> None:
     """--deep-budget 0 disables the deep optimizer even if the TOML sets one."""
     src = TINY_DEEP.read_text()

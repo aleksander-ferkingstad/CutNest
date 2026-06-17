@@ -71,25 +71,29 @@ def _overlaps(a: Placement, b: Placement) -> bool:
     return not (a.y + a.width <= b.y + _EPS or b.y + b.width <= a.y + _EPS)
 
 
-def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[Violation]:
-    """Return every feasibility invariant ``solution`` breaks (``[]`` if valid).
+def _kerf_gap_violation(a: Placement, b: Placement, kerf: float) -> bool:
+    """True iff two non-overlapping parts are separated by a guillotine cut but
+    sit closer than ``kerf`` apart -- i.e. the saw has no room for its pass.
 
-    Checks, in order:
-
-    * **bounds** -- every placement lies inside its sheet's usable area;
-    * **overlap** -- no two placements on a sheet overlap (kerf-exclusive);
-    * **accounting** -- the placed and unplaced instances partition the plan's
-      instances exactly (none missing, duplicated, or invented), by identity;
-    * **inventory** -- no stock is used more times than its ``quantity``;
-    * **guillotine** -- for ``cut_method="guillotine"``, every sheet decomposes
-      into a guillotine cut tree;
-    * **bound** -- a reported ``lower_bound`` is a non-negative integer not
-      exceeding the achieved sheet count (a valid bound never claims more
-      sheets are needed than were used).
+    They are cut apart when they overlap on one axis and are adjacent on the
+    other; that adjacent gap must be at least ``kerf``. A gap of exactly ``kerf``
+    (what every packer reserves) passes; a flush (0) or sub-kerf gap fails.
     """
-    violations: list[Violation] = []
+    if kerf <= 0:
+        return False
+    x_gap = max(b.x - (a.x + a.length), a.x - (b.x + b.length))
+    y_gap = max(b.y - (a.y + a.width), a.y - (b.y + b.width))
+    x_overlap = x_gap < -_EPS
+    y_overlap = y_gap < -_EPS
+    if x_overlap and -_EPS <= y_gap < kerf - _EPS:
+        return True
+    return bool(y_overlap and -_EPS <= x_gap < kerf - _EPS)
 
-    # --- bounds + overlap (per sheet) --------------------------------------
+
+def _check_sheets(solution: Solution, options: Options) -> list[Violation]:
+    """Per-sheet geometry: bounds, recorded-footprint, overlap, kerf clearance."""
+    out: list[Violation] = []
+    guillotine = options.cut_method == "guillotine"
     for sheet in solution.sheets:
         where = f"{sheet.stock_id}#{sheet.index}"
         for p in sheet.placements:
@@ -99,7 +103,7 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
                 or p.x + p.length > sheet.length + _EPS
                 or p.y + p.width > sheet.width + _EPS
             ):
-                violations.append(
+                out.append(
                     Violation(
                         "bounds",
                         where,
@@ -111,11 +115,8 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
             # The recorded footprint must equal the part's true size for its
             # rotation flag, re-derived from the instance -- a strategy that
             # shrank or transposed a part would otherwise validate clean.
-            if (
-                abs(p.length - p.part_length) > _EPS
-                or abs(p.width - p.part_width) > _EPS
-            ):
-                violations.append(
+            if abs(p.length - p.part_length) > _EPS or abs(p.width - p.part_width) > _EPS:
+                out.append(
                     Violation(
                         "geometry",
                         where,
@@ -127,9 +128,9 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
         placements = sheet.placements
         for i in range(len(placements)):
             for j in range(i + 1, len(placements)):
-                if _overlaps(placements[i], placements[j]):
-                    a, b = placements[i], placements[j]
-                    violations.append(
+                a, b = placements[i], placements[j]
+                if _overlaps(a, b):
+                    out.append(
                         Violation(
                             "overlap",
                             where,
@@ -137,95 +138,124 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
                             f"{b.instance.part_name!r} at ({b.x:.3f},{b.y:.3f})",
                         )
                     )
+                elif guillotine and _kerf_gap_violation(a, b, options.kerf):
+                    out.append(
+                        Violation(
+                            "kerf",
+                            where,
+                            f"{a.instance.part_name!r} at ({a.x:.3f},{a.y:.3f}) and "
+                            f"{b.instance.part_name!r} at ({b.x:.3f},{b.y:.3f}) are closer "
+                            f"than kerf {options.kerf:.3f} where a cut must pass",
+                        )
+                    )
+    return out
 
-    # --- accounting (by identity) ------------------------------------------
+
+def _check_accounting(solution: Solution, plan: Plan) -> list[Violation]:
+    """Placed + unplaced must partition the plan's instances exactly (by identity)."""
+    out: list[Violation] = []
     all_ids = {id(inst) for inst in plan.instances}
-    placed_counts = Counter(id(p.instance) for s in solution.sheets for p in s.placements)
-    unplaced_counts = Counter(id(u) for u in solution.unplaced)
+    placed = Counter(id(p.instance) for s in solution.sheets for p in s.placements)
+    unplaced = Counter(id(u) for u in solution.unplaced)
 
-    duplicated = [pid for pid, n in placed_counts.items() if n > 1]
-    if duplicated:
-        violations.append(
-            Violation("accounting", None, f"{len(duplicated)} instance(s) placed more than once")
-        )
-    dup_unplaced = [pid for pid, n in unplaced_counts.items() if n > 1]
+    def note(msg: str) -> None:
+        out.append(Violation("accounting", None, msg))
+
+    dup_placed = sum(1 for n in placed.values() if n > 1)
+    if dup_placed:
+        note(f"{dup_placed} instance(s) placed more than once")
+    dup_unplaced = sum(1 for n in unplaced.values() if n > 1)
     if dup_unplaced:
-        violations.append(
-            Violation(
-                "accounting",
-                None,
-                f"{len(dup_unplaced)} instance(s) reported unplaced more than once",
-            )
-        )
-    both = set(placed_counts) & set(unplaced_counts)
+        note(f"{dup_unplaced} instance(s) reported unplaced more than once")
+    both = set(placed) & set(unplaced)
     if both:
-        violations.append(
-            Violation("accounting", None, f"{len(both)} instance(s) both placed and unplaced")
-        )
-    accounted = set(placed_counts) | set(unplaced_counts)
+        note(f"{len(both)} instance(s) both placed and unplaced")
+    accounted = set(placed) | set(unplaced)
     missing = all_ids - accounted
     if missing:
-        violations.append(
-            Violation(
-                "accounting",
-                None,
-                f"{len(missing)} instance(s) neither placed nor reported unplaced "
-                "(silently dropped)",
-            )
-        )
+        note(f"{len(missing)} instance(s) neither placed nor reported unplaced (silently dropped)")
     invented = accounted - all_ids
     if invented:
-        violations.append(
-            Violation(
-                "accounting",
-                None,
-                f"{len(invented)} placed/unplaced instance(s) are not from this plan",
-            )
-        )
+        note(f"{len(invented)} placed/unplaced instance(s) are not from this plan")
+    return out
 
-    # --- inventory ---------------------------------------------------------
-    used = Counter(s.stock_id for s in solution.sheets)
-    for stock_id, n in used.items():
+
+def _check_inventory(solution: Solution, plan: Plan) -> list[Violation]:
+    """No stock used more times than its ``quantity``; no unknown stock id."""
+    out: list[Violation] = []
+    for stock_id, n in Counter(s.stock_id for s in solution.sheets).items():
         stock = plan.stocks.get(stock_id)
         if stock is None:
-            violations.append(
-                Violation("inventory", None, f"sheet uses unknown stock id {stock_id!r}")
-            )
+            out.append(Violation("inventory", None, f"sheet uses unknown stock id {stock_id!r}"))
         elif n > stock.quantity:
-            violations.append(
+            out.append(
                 Violation(
                     "inventory",
                     None,
                     f"stock {stock_id!r} used {n} times but only {stock.quantity} available",
                 )
             )
+    return out
 
-    # --- guillotine decomposability ----------------------------------------
-    if options.cut_method == "guillotine":
-        for sheet in solution.sheets:
-            try:
-                build_cut_tree(sheet)
-            except NonGuillotinableError as e:
-                violations.append(
-                    Violation("guillotine", f"{sheet.stock_id}#{sheet.index}", str(e))
-                )
 
-    # --- lower-bound soundness ---------------------------------------------
+def _check_guillotine(solution: Solution, options: Options) -> list[Violation]:
+    """For ``cut_method="guillotine"``, every sheet must decompose into a cut tree."""
+    if options.cut_method != "guillotine":
+        return []
+    out: list[Violation] = []
+    for sheet in solution.sheets:
+        try:
+            build_cut_tree(sheet)
+        except NonGuillotinableError as e:
+            out.append(Violation("guillotine", f"{sheet.stock_id}#{sheet.index}", str(e)))
+    return out
+
+
+def _check_lower_bound(solution: Solution) -> list[Violation]:
+    """A reported bound must be a non-negative int not exceeding the sheet count."""
     lb = solution.lower_bound
-    if lb is not None:
-        if lb < 0:
-            violations.append(Violation("bound", None, f"negative lower_bound {lb}"))
-        elif lb > solution.sheets_used:
-            violations.append(
-                Violation(
-                    "bound",
-                    None,
-                    f"lower_bound {lb} exceeds achieved sheet count {solution.sheets_used} "
-                    "(an unsound bound that would falsely report a gap or worse)",
-                )
+    if lb is None:
+        return []
+    if lb < 0:
+        return [Violation("bound", None, f"negative lower_bound {lb}")]
+    if lb > solution.sheets_used:
+        return [
+            Violation(
+                "bound",
+                None,
+                f"lower_bound {lb} exceeds achieved sheet count {solution.sheets_used} "
+                "(an unsound bound that would falsely report a gap or worse)",
             )
+        ]
+    return []
 
-    return violations
+
+def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[Violation]:
+    """Return every feasibility invariant ``solution`` breaks (``[]`` if valid).
+
+    Checks:
+
+    * **bounds** -- every placement lies inside its sheet's usable area;
+    * **geometry** -- the recorded footprint matches the part's true size for
+      its rotation flag (re-derived from the instance);
+    * **overlap** -- no two placements on a sheet overlap;
+    * **kerf** -- adjacent guillotine parts are at least ``kerf`` apart where a
+      cut must pass;
+    * **accounting** -- placed and unplaced instances partition the plan's
+      instances exactly (none missing, duplicated, or invented), by identity;
+    * **inventory** -- no stock is used more times than its ``quantity``;
+    * **guillotine** -- for ``cut_method="guillotine"``, every sheet decomposes
+      into a guillotine cut tree;
+    * **bound** -- a reported ``lower_bound`` is a non-negative integer not
+      exceeding the achieved sheet count.
+    """
+    return [
+        *_check_sheets(solution, options),
+        *_check_accounting(solution, plan),
+        *_check_inventory(solution, plan),
+        *_check_guillotine(solution, options),
+        *_check_lower_bound(solution),
+    ]
 
 
 def assert_valid_solution(solution: Solution, plan: Plan, options: Options) -> None:

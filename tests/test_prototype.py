@@ -85,3 +85,26 @@ def test_prototype_overflow_respects_stock_quantity() -> None:
     assert not validate_solution(sol, plan, options)
     assert sol.sheets_used == 1  # never more than the one owned sheet
     assert len(sol.unplaced) == 1  # the overflow part is surfaced, not dropped
+
+
+def test_prototype_stub_fill_reserves_kerf_against_prototype() -> None:
+    # kerf=10: bulk parts dropped into the stub below the prototype part must
+    # keep a full kerf gap from it -- the offcut region is inset on the side it
+    # shares with the proto part. Without the inset they land flush (a cut with
+    # no room), which the kerf-clearance oracle check now flags.
+    stock = Stock(id="s", material="m", length=1000.0, width=1000.0, thickness=18.0, quantity=5)
+    proto = [_inst("proto", 0, "p", 1000.0, 100.0)]  # full-width top strip
+    bulk = [_inst("bulk", 0, "b", 300.0, 300.0) for _ in range(6)]
+    instances = tuple(proto + bulk)
+    plan = Plan(
+        instances=instances,
+        stocks={"s": stock},
+        by_material={"m": instances},
+        stocks_by_material={"m": [stock]},
+    )
+    options = Options(cut_method="guillotine", allow_rotation=False, kerf=10.0)
+
+    sol = PrototypeFirstStrategy(CutsStrategy(), frozenset({"proto"})).solve(plan, options)
+
+    assert not validate_solution(sol, plan, options)  # incl. no kerf-clearance violation
+    assert len(sol.sheets[0].placements) > 1  # stub fill actually ran (proto + bulk)

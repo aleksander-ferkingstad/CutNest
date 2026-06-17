@@ -29,7 +29,36 @@ from dataclasses import replace
 from cutnest.expand import PartInstance, Plan
 from cutnest.model import Options, Stock
 from cutnest.pack.base import Placement, Sheet, Solution, Strategy
-from cutnest.pack.cut_tree import NonGuillotinableError, largest_offcut_per_sheet
+from cutnest.pack.cut_tree import NonGuillotinableError, Region, largest_offcut_per_sheet
+
+_EPS = 1e-6
+
+
+def _kerf_inset(region: Region, sheet: Sheet, kerf: float) -> Region | None:
+    """Shrink an offcut region by ``kerf`` on each side that borders an internal
+    cut face (a placed part), leaving sides at the sheet's usable edge un-inset.
+
+    The cut tree recovers an offcut flush against the prototype part it abuts
+    (placements carry no kerf), so packing a bulk part at the raw region origin
+    leaves a zero gap where the saw needs a full kerf pass. Insetting reserves
+    that gap on the part-facing sides only -- sheet edges need none. Returns
+    ``None`` if the region degenerates to nothing.
+    """
+    if kerf <= 0:
+        return region
+    x0, y0 = region.x, region.y
+    x1, y1 = region.x + region.length, region.y + region.width
+    if x0 > _EPS:  # left side abuts a part, not the sheet edge
+        x0 += kerf
+    if y0 > _EPS:  # bottom side abuts a part
+        y0 += kerf
+    if x1 < sheet.length - _EPS:  # right side abuts a part
+        x1 -= kerf
+    if y1 < sheet.width - _EPS:  # top side abuts a part
+        y1 -= kerf
+    if x1 - x0 <= _EPS or y1 - y0 <= _EPS:
+        return None
+    return Region(x0, y0, x1 - x0, y1 - y0)
 
 
 def _sub_plan(
@@ -104,6 +133,12 @@ def _fill_stubs(
         if not remaining:
             break
 
+        # Reserve a kerf gap on the sides where the offcut abuts the prototype
+        # part, so bulk parts don't land flush against it (un-cuttable).
+        inset = _kerf_inset(region, stub_sheet, options.kerf)
+        if inset is None:
+            continue
+
         original_stock = stocks[stub_sheet.stock_id]
         stub_material = original_stock.material
         matching = [inst for inst in remaining if inst.material == stub_material]
@@ -115,8 +150,8 @@ def _fill_stubs(
         stub_stock = Stock.model_validate({
             "id": stub_id,
             "material": stub_id,  # unique key so inner packer routes only to this stub
-            "length": region.length,
-            "width": region.width,
+            "length": inset.length,
+            "width": inset.width,
             "thickness": original_stock.thickness,
             "quantity": 1,
             # Preserve the real stock's grain so grain-locked parts dropped into
@@ -146,8 +181,8 @@ def _fill_stubs(
         new_placements = tuple(
             Placement(
                 instance=remap.get(id(p.instance), p.instance),
-                x=region.x + p.x,
-                y=region.y + p.y,
+                x=inset.x + p.x,
+                y=inset.y + p.y,
                 length=p.length,
                 width=p.width,
                 rotated=p.rotated,
