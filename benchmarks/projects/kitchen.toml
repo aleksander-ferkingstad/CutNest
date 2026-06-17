@@ -38,11 +38,11 @@ id = "A"
 quantity = 5
 prototype = true
 parts = [
-    { id = 1, name = "top brace",     length = 100, width = "param.cabinet-depth", quantity = 2 },
-    { id = 2, name = "bottom panel",  length = "param.cabinet-depth", width = "param.cabinet-depth", quantity = 1 },
-    { id = 3, name = "side panel",    length = 780, width = "param.cabinet-depth", quantity = 2 },
-    { id = 4, name = "back brace",    length = 100, width = "param.cabinet-depth", quantity = 2, stock = "plywood-12mm" },
-    { id = 5, name = "back panel",    length = 780, width = "param.cabinet-depth", quantity = 1, stock = "plywood-12mm" },
+    { id = 1, name = "top brace", length = 100, width = "param.cabinet-depth", quantity = 2 },
+    { id = 2, name = "bottom panel", length = "param.cabinet-depth", width = "param.cabinet-depth", quantity = 1 },
+    { id = 3, name = "side panel", length = 780, width = "param.cabinet-depth", quantity = 2 },
+    { id = 4, name = "back brace", length = 100, width = "param.cabinet-depth", quantity = 2, stock = "plywood-12mm" },
+    { id = 5, name = "back panel", length = 780, width = "param.cabinet-depth", quantity = 1, stock = "plywood-12mm" },
 ]
 
 [assembly.80cm-cabinet]
@@ -50,11 +50,11 @@ stock = "plywood-18mm"
 id = "B"
 quantity = 3
 parts = [
-    { id = 1, name = "top brace",     length = 100, width = 800, quantity = 2 },
-    { id = 2, name = "bottom panel",  length = "param.cabinet-depth", width = 800, quantity = 1 },
-    { id = 3, name = "side panel",    length = 780, width = 800, quantity = 2 },
-    { id = 4, name = "back brace",    length = 100, width = 800, quantity = 2, stock = "plywood-12mm" },
-    { id = 5, name = "back panel",    length = 780, width = 800, quantity = 1, stock = "plywood-12mm" },
+    { id = 1, name = "top brace", length = 100, width = 800, quantity = 2 },
+    { id = 2, name = "bottom panel", length = "param.cabinet-depth", width = 800, quantity = 1 },
+    { id = 3, name = "side panel", length = 780, width = 800, quantity = 2 },
+    { id = 4, name = "back brace", length = 100, width = 800, quantity = 2, stock = "plywood-12mm" },
+    { id = 5, name = "back panel", length = 780, width = 800, quantity = 1, stock = "plywood-12mm" },
 ]
 
 [assembly.60cm-pantry]
@@ -62,12 +62,12 @@ stock = "plywood-18mm"
 id = "C"
 quantity = 4
 parts = [
-    { id = 1, name = "side panel",    length = 2200, width = "param.cabinet-depth", quantity = 2 },
-    { id = 2, name = "top panel",     length =  "param.cabinet-depth", width = "param.cabinet-depth", quantity = 1 },
-    { id = 3, name = "bottom panel",  length =  "param.cabinet-depth", width = "param.cabinet-depth", quantity = 1 },
-    { id = 4, name = "shelf",         length =  "param.cabinet-depth", width = "param.cabinet-depth", quantity = 4 },
-    { id = 5, name = "back brace",    length =  100, width = "param.cabinet-depth", quantity = 3, stock = "plywood-12mm" },
-    { id = 6, name = "back",          length = 2200, width = "param.cabinet-depth", quantity = 1, stock = "plywood-12mm" },
+    { id = 1, name = "side panel", length = 2200, width = "param.cabinet-depth", quantity = 2 },
+    { id = 2, name = "top panel", length =  "param.cabinet-depth", width = "param.cabinet-depth", quantity = 1 },
+    { id = 3, name = "bottom panel", length =  "param.cabinet-depth", width = "param.cabinet-depth", quantity = 1 },
+    { id = 4, name = "shelf", length =  "param.cabinet-depth", width = "param.cabinet-depth", quantity = 4 },
+    { id = 5, name = "back brace", length =  100, width = "param.cabinet-depth", quantity = 3, stock = "plywood-12mm" },
+    { id = 6, name = "back", length = 2200, width = "param.cabinet-depth", quantity = 1, stock = "plywood-12mm" },
 ]
 
 # [assembly.small-drawer-60cm]

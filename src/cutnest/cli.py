@@ -50,26 +50,64 @@ from cutnest.render.pdf import render_pdf
 _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "orsat"})
 
 
+# --- output styling ---------------------------------------------------------
+# click.echo strips these ANSI codes automatically when stdout is not a TTY
+# (piped to a file or captured by tests), so redirected output stays plain.
+def _dim(s: str) -> str:
+    return click.style(s, dim=True)
+
+
+def _good(s: str) -> str:
+    return click.style(s, fg="green")
+
+
+def _warn(s: str) -> str:
+    return click.style(s, fg="yellow")
+
+
+def _head(s: str) -> str:
+    return click.style(s, fg="cyan", bold=True)
+
+
+def _stat(label: str, value: str, *, value_fg: str | None = None, bold: bool = False) -> None:
+    """Print an aligned ``  label   value`` line with a dim label.
+
+    The label (with its trailing pad) is dimmed; the value optionally coloured.
+    Padding matches the historical 16-column label width so existing string
+    assertions and shop-floor muscle memory hold.
+    """
+    padded = _dim(label.ljust(16))
+    styled = click.style(value, fg=value_fg, bold=bold) if (value_fg or bold) else value
+    click.echo(f"  {padded}{styled}")
+
+
 def _report_param_result(project: Project, result: OptimizeResult) -> None:
     """Print the nominal-vs-optimized comparison from a param sweep."""
-    click.echo(f"param optimization (grid search, {result.grid_total} combinations):")
+    click.echo(
+        _head("param optimization")
+        + _dim(f"  (grid search, {result.grid_total} combinations)")
+    )
     for name in sorted(project.param):
         nv = result.nominal.values[name]
         bv = result.best.values[name]
-        change = f"{nv:g} -> {bv:g}" if abs(nv - bv) > 1e-9 else f"{nv:g} (unchanged)"
-        click.echo(f"    {name}: {change} mm")
+        if abs(nv - bv) > 1e-9:
+            change = _good(f"{nv:g} -> {bv:g} mm")
+        else:
+            change = _dim(f"{nv:g} mm (unchanged)")
+        click.echo(f"    {_dim(name + ':')} {change}")
     ny = result.nominal.solution.stats()["total_yield"] * 100
     by = result.best.solution.stats()["total_yield"] * 100
-    click.echo(f"  baseline:  {result.nominal.sheets} sheets, {ny:.1f}% yield")
+    _stat("baseline:", f"{result.nominal.sheets} sheets, {ny:.1f}% yield")
     if result.improved:
         saved = result.nominal.sheets - result.best.sheets
         if saved > 0:
             note = f"  (saved {saved} sheet{'s' if saved != 1 else ''})"
         else:
             note = "  (same sheets, less waste)"
-        click.echo(f"  optimized: {result.best.sheets} sheets, {by:.1f}% yield{note}")
+        _stat("optimized:", f"{result.best.sheets} sheets, {by:.1f}% yield{note}", value_fg="green")
     else:
-        click.echo("  no improvement: nominal dimensions already best (baseline kept)")
+        click.echo("  " + _dim("no improvement: nominal dimensions already best (baseline kept)"))
+    click.echo()
 
 
 def _optimize_project_params(
@@ -427,10 +465,9 @@ def main(
 
         if result[0] is not None:
             ranked.append((orsat_candidate, result[0]))
-            # Placement first: a layout that places every part must beat one that
-    # drops parts, even though the latter may use fewer sheets (an empty
-    # 0-sheet solution would otherwise win the sheet-count key outright).
-    ranked.sort(key=lambda pair: (len(pair[1].unplaced), key_fn(pair[1], project, options)))
+            ranked.sort(
+                key=lambda pair: (len(pair[1].unplaced), key_fn(pair[1], project, options))
+            )
     _, solution = ranked[0]
 
     out_path = output if output is not None else resolved_project_file.with_suffix(".pdf")
@@ -462,9 +499,11 @@ def main(
             click.echo(f"wrote {loser_path}")
 
     stats = solution.stats(stocks=project.stock)
-    click.echo(f"wrote {out_path}")
-    click.echo(f"  strategy:       {stats['strategy']}")
-    click.echo(f"  sheets used:    {stats['sheets_used']}")
+    click.echo(_dim("wrote ") + str(out_path))
+    click.echo()
+    click.echo(_head("result"))
+    _stat("strategy:", str(stats["strategy"]), value_fg="green", bold=True)
+    _stat("sheets used:", str(stats["sheets_used"]), bold=True)
     # Sheet-count certificate from the column-generation engine (when it
     # ran): the LP lower bound proves how few sheets are possible. If the
     # chosen layout matches it, the plan is provably sheet-optimal; if not,
@@ -476,24 +515,33 @@ def main(
     if bounds:
         best_lb = max(bounds)
         if stats["sheets_used"] <= best_lb:
-            click.echo(f"  optimality:     proven optimal ({best_lb} sheets)")
+            _stat("optimality:", f"proven optimal ({best_lb} sheets)", value_fg="green")
         else:
             gap = stats["sheets_used"] - best_lb
-            click.echo(f"  optimality:     lower bound {best_lb} (gap {gap})")
+            _stat("optimality:", f"lower bound {best_lb} (gap {gap})", value_fg="yellow")
             click.echo(
-                f"                  {stats['sheets_used']} sheets found; "
-                f"{best_lb} not proven reachable by this engine "
-                "(needs branch-and-price, not more time)"
+                _dim(
+                    f"                  {stats['sheets_used']} sheets found; "
+                    f"{best_lb} not proven reachable by this engine "
+                    "(needs branch-and-price, not more time)"
+                )
             )
-    click.echo(f"  parts placed:   {stats['parts_placed']}")
-    click.echo(f"  parts unplaced: {stats['parts_unplaced']}")
-    click.echo(f"  overall yield:  {stats['total_yield'] * 100:.1f}%")
+    _stat("parts placed:", str(stats["parts_placed"]))
+    _stat(
+        "parts unplaced:",
+        str(stats["parts_unplaced"]),
+        value_fg="red" if stats["parts_unplaced"] else None,
+    )
+    _stat("overall yield:", f"{stats['total_yield'] * 100:.1f}%")
     if stats.get("total_cost") is not None:
         buy_cost = stats["total_cost"]
-        click.echo(f"  buy cost:       {buy_cost:.2f}")
+        _stat("buy cost:", f"{buy_cost:.2f}")
         savings = reusable_cost_savings(solution, project.stock, project.options)
         if savings is not None:
-            click.echo(f"  effective cost: {buy_cost - savings:.2f}  (after reusable offcuts)")
+            _stat(
+                "effective cost:",
+                _good(f"{buy_cost - savings:.2f}") + _dim("  (after reusable offcuts)"),
+            )
 
     # The remaining metrics are read off the guillotine cut tree, which a
     # free (non-guillotine / CNC) layout has no equivalent of -- so they're
@@ -507,7 +555,7 @@ def main(
         cuts_total = sum(
             c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf)
         )
-        click.echo(f"  total cuts:     {cuts_total}")
+        _stat("total cuts:", str(cuts_total))
 
         # Largest recoverable offcut across the whole solution. Complements
         # the yield % with a usable-piece signal: same yield + bigger offcut
@@ -524,10 +572,13 @@ def main(
         )
         if best is not None:
             sheet, region = best
-            click.echo(
-                f"  largest offcut: {region.length:.0f} x {region.width:.0f} mm "
-                f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, "
-                f"{sheet.stock_id})"
+            _stat(
+                "largest offcut:",
+                f"{region.length:.0f} x {region.width:.0f} mm "
+                + _dim(
+                    f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, "
+                    f"{sheet.stock_id})"
+                ),
             )
 
         # Reusable scrap roll-up across the whole solution. Two layouts with
@@ -548,10 +599,10 @@ def main(
             bounds = (
                 f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
             )
-            click.echo(
-                f"  reusable scrap: {len(reusable)} piece(s), "
-                f"{total_area_m2:.2f} m^2 total "
-                f"(short side {bounds} mm)"
+            _stat(
+                "reusable scrap:",
+                f"{len(reusable)} piece(s), {total_area_m2:.2f} m^2 total "
+                + _dim(f"(short side {bounds} mm)"),
             )
 
             # Companion shape-fit signal: how many of the project's part
@@ -559,7 +610,7 @@ def main(
             # area roll-up above -- at the 0 default the count would be
             # dominated by kerf-sliver noise and tell the user nothing.
             fit = part_fit_count(solution, project, project.options)
-            click.echo(f"  part fit count: {fit}  (templates x recoverable offcuts)")
+            _stat("part fit count:", f"{fit}" + _dim("  (templates x recoverable offcuts)"))
 
     # If more than one strategy ran, expose the full ranking so the
     # user can see how close the runner-up came and why this one won.
@@ -568,45 +619,52 @@ def main(
     # signals actually in use sit just after sheet count.
     if len(ranked) > 1:
         winner_strategy = ranked[0][0]
+
+        def _rank_row(marker: str, name: str, metrics: str, *, won: bool) -> None:
+            text = f"   {marker} {name}: {metrics}"
+            click.echo(click.style(text, fg="green", bold=True) if won else _dim(text))
+
+        click.echo()
         if not is_guillotine:
             # Free layouts: no cut-tree metrics, so rank on sheets only.
-            click.echo("  strategy ranking by sheets:")
+            click.echo(_head("  strategy ranking by sheets:"))
             for strat, sol in ranked:
                 marker = "*" if strat is winner_strategy else " "
-                click.echo(f"   {marker} {strat.name}: {sol.sheets_used}")
+                _rank_row(marker, strat.name, str(sol.sheets_used), won=strat is winner_strategy)
         else:
             # Both objectives lead with sheets then the consolidation keys
             # (reusability-weighted offcut value, then largest single
             # offcut); they differ only in the tail.
             if effective_objective == "yield":
                 click.echo(
-                    "  strategy ranking by yield (sheets / reuse_value / largest_reusable / fit):"
+                    _head("  strategy ranking by yield")
+                    + _dim(" (sheets / reuse_value / largest_reusable / fit):")
                 )
             else:
                 click.echo(
-                    "  strategy ranking by ease "
-                    "(sheets / reuse_value / largest_reusable / operations / cuts / cut_len):"
+                    _head("  strategy ranking by ease")
+                    + _dim(
+                        " (sheets / reuse_value / largest_reusable / operations / cuts / cut_len):"
+                    )
                 )
             for strat, sol in ranked:
                 sheets_n = sol.sheets_used
                 value = reusable_value(sol, project.options)
                 area = largest_reusable_offcut_area(sol, project.options)
                 marker = "*" if strat is winner_strategy else " "
+                won = strat is winner_strategy
                 if effective_objective == "yield":
                     fit = part_fit_count(sol, project, project.options)
-                    click.echo(
-                        f"   {marker} {strat.name}: "
-                        f"{sheets_n} / {value:.0f} / {area:.0f} mm^2 / {fit}"
-                    )
+                    metrics = f"{sheets_n} / {value:.0f} / {area:.0f} mm^2 / {fit}"
                 else:
                     ops = total_operations_count(sol, project.options)
                     cuts = total_cuts_count(sol, project.options)
                     length = total_cut_length_mm(sol, project.options)
-                    click.echo(
-                        f"   {marker} {strat.name}: "
+                    metrics = (
                         f"{sheets_n} / {value:.0f} / {area:.0f} mm^2 / "
                         f"{ops} / {cuts} / {length:.0f} mm"
                     )
+                _rank_row(marker, strat.name, metrics, won=won)
 
     if verbose:
         for sheet in solution.sheets:
@@ -617,7 +675,13 @@ def main(
             )
 
     if solution.unplaced:
-        click.echo(f"warning: {len(solution.unplaced)} part(s) could not be placed", err=True)
+        click.echo(
+            click.style(
+                f"warning: {len(solution.unplaced)} part(s) could not be placed",
+                fg="red",
+            ),
+            err=True,
+        )
         sys.exit(1)
 
 
