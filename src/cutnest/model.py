@@ -197,37 +197,45 @@ class Options(BaseModel):
     #   = no upper bound.
     min_reusable_side: NonNegativeFloat = 100.0
     max_reusable_side: PositiveFloat | None = None
-    # CP-SAT (orsat) time budget in seconds, per stock. Default 0 means
-    # orsat doesn't run at all; the lex-rank then ranks only the
-    # heuristic strategies (cuts, waste). Set a positive value to add
-    # orsat to the candidate list with that solver budget; orsat is
-    # warm-started from cuts by default and can only tie or improve on
-    # the warm-start. Requires the ``cutnest[orsat]`` extra to be
-    # installed (i.e. the ``ortools`` package).
-    orsat_budget: NonNegativeFloat = 0.0
+    # Deep-optimizer (column generation, ``colgen``) time budget in
+    # seconds. Default 0 means the deep engine doesn't run; the lex-rank
+    # then considers only the fast heuristics (cuts, waste, rect-*). Set
+    # a positive value to add ``colgen`` to the candidate list with that
+    # solver budget; it is warm-started from the heuristics and can only
+    # tie or improve on them. Requires the ``cutnest[colgen]`` extra to
+    # be installed (i.e. the ``ortools`` package).
+    deep_budget: NonNegativeFloat = 0.0
 
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_keys(cls, data: Any) -> Any:
-        """Accept the deprecated ``min_offcut_to_track`` alias for one release.
+        """Accept deprecated option aliases, translating them before pydantic's
+        ``extra="forbid"`` rejects the old name.
 
-        Translates the old key to ``min_reusable_side`` before pydantic's
-        ``extra="forbid"`` rejects it. Errors out if both are set so
-        config drift can't sneak through silently.
+        * ``min_offcut_to_track`` -> ``min_reusable_side``
+        * ``orsat_budget`` -> ``deep_budget`` (the deep engine is now
+          ``colgen``, not the retired CP-SAT ``orsat`` model)
+
+        Errors out if both an old and new key are set so config drift can't
+        sneak through silently.
         """
-        if isinstance(data, dict) and "min_offcut_to_track" in data:
-            if "min_reusable_side" in data:
-                raise ValueError(
-                    "set either 'min_reusable_side' or the deprecated "
-                    "'min_offcut_to_track', not both"
-                )
+        if not isinstance(data, dict):
+            return data
+        for old, new in (
+            ("min_offcut_to_track", "min_reusable_side"),
+            ("orsat_budget", "deep_budget"),
+        ):
+            if old not in data:
+                continue
+            if new in data:
+                raise ValueError(f"set either {new!r} or the deprecated {old!r}, not both")
             warnings.warn(
-                "[options].min_offcut_to_track is deprecated; rename it to 'min_reusable_side'",
+                f"[options].{old} is deprecated; rename it to {new!r}",
                 DeprecationWarning,
                 stacklevel=2,
             )
-            data = {**data, "min_reusable_side": data["min_offcut_to_track"]}
-            data.pop("min_offcut_to_track")
+            data = {**data, new: data[old]}
+            data.pop(old)
         return data
 
     @model_validator(mode="after")
@@ -241,12 +249,12 @@ class Options(BaseModel):
 
 
 def _validate_part_fits(
-    p: "Part",
+    p: Part,
     aid: str,
     primary: str,
-    stocks: dict[str, "Stock"],
+    stocks: dict[str, Stock],
     trim: float,
-    options: "Options",
+    options: Options,
 ) -> None:
     pool = [s for s in stocks.values() if s.material == primary]
     final_l = p.length + (p.oversize.length * 2 if p.oversize else 0.0)

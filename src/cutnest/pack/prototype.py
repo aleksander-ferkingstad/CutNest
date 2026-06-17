@@ -23,7 +23,7 @@ guarantee prototype sheets appear first.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 
 from cutnest.expand import PartInstance, Plan
@@ -119,14 +119,21 @@ def _fill_stubs(
             "width": region.width,
             "thickness": original_stock.thickness,
             "quantity": 1,
+            # Preserve the real stock's grain so grain-locked parts dropped into
+            # the stub are oriented the same way they would be on a full sheet.
+            "grain": original_stock.grain,
         })
 
-        # Remap material so the inner packer routes instances to the stub stock
-        remap: dict[PartInstance, PartInstance] = {}
+        # Remap material so the inner packer routes instances to the stub stock.
+        # Key the back-map by object identity: two physically distinct bulk
+        # parts of the same shape are value-equal (PartInstance is a frozen
+        # dataclass), so a value-keyed map would collapse them and a placed
+        # part would evict its unplaced sibling from `remaining` too.
+        remap: dict[int, PartInstance] = {}
         remapped: list[PartInstance] = []
         for inst in matching:
             r = replace(inst, material=stub_id)
-            remap[r] = inst
+            remap[id(r)] = inst
             remapped.append(r)
 
         stub_plan = _sub_plan(remapped, {stub_id: stub_stock})
@@ -138,7 +145,7 @@ def _fill_stubs(
         filled = stub_sol.sheets[0]
         new_placements = tuple(
             Placement(
-                instance=remap.get(p.instance, p.instance),
+                instance=remap.get(id(p.instance), p.instance),
                 x=region.x + p.x,
                 y=region.y + p.y,
                 length=p.length,
@@ -159,8 +166,8 @@ def _fill_stubs(
             trim_edge=current.trim_edge,
         )
 
-        placed_originals = {remap.get(p.instance, p.instance) for p in filled.placements}
-        remaining = [inst for inst in remaining if inst not in placed_originals]
+        placed_ids = {id(remap.get(id(p.instance), p.instance)) for p in filled.placements}
+        remaining = [inst for inst in remaining if id(inst) not in placed_ids]
 
     updated = [sheet_map.get((s.stock_id, s.index), s) for s in proto_sol.sheets]
     return updated, remaining
@@ -192,7 +199,9 @@ class PrototypeFirstStrategy:
         if not proto_insts:
             return self._inner.solve(plan, options)
 
-        proto_sol = self._inner.solve(_sub_plan(proto_insts, plan.stocks, plan.stocks_by_material), options)
+        proto_sol = self._inner.solve(
+            _sub_plan(proto_insts, plan.stocks, plan.stocks_by_material), options
+        )
 
         # Fill remaining space on proto sheets with bulk parts
         proto_sheets, remaining_bulk = _fill_stubs(
@@ -211,7 +220,25 @@ class PrototypeFirstStrategy:
         for sheet in proto_sheets:
             offsets[sheet.stock_id] = max(offsets[sheet.stock_id], sheet.index + 1)
 
-        bulk_sol = self._inner.solve(_sub_plan(remaining_bulk, plan.stocks, plan.stocks_by_material), options)
+        # The proto phase already consumed sheets of these stocks; the overflow
+        # solve must see the *remaining* inventory, or it would re-open each
+        # stock up to its full quantity again and emit more sheets than the shop
+        # owns. Stocks fully consumed by the proto phase are dropped, so their
+        # overflow parts strand as unplaced rather than over-allocating.
+        proto_used = Counter(s.stock_id for s in proto_sheets)
+        reduced_stocks = {
+            sid: stk.model_copy(update={"quantity": stk.quantity - proto_used.get(sid, 0)})
+            for sid, stk in plan.stocks.items()
+            if stk.quantity - proto_used.get(sid, 0) > 0
+        }
+        reduced_sbm = {
+            mat: [reduced_stocks[s.id] for s in stocks if s.id in reduced_stocks]
+            for mat, stocks in plan.stocks_by_material.items()
+        }
+
+        bulk_sol = self._inner.solve(
+            _sub_plan(remaining_bulk, reduced_stocks, reduced_sbm), options
+        )
         overflow_sheets = _offset_sheets(bulk_sol.sheets, offsets)
         all_unplaced = list(proto_sol.unplaced) + list(bulk_sol.unplaced)
 

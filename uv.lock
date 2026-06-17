@@ -145,6 +145,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+colgen = [
+    { name = "ortools" },
+]
 orsat = [
     { name = "ortools" },
 ]
@@ -163,12 +166,13 @@ requires-dist = [
     { name = "click", specifier = ">=8.1" },
     { name = "ezdxf", specifier = ">=1.3" },
     { name = "matplotlib", specifier = ">=3.11.0" },
+    { name = "ortools", marker = "extra == 'colgen'", specifier = ">=9.10" },
     { name = "ortools", marker = "extra == 'orsat'", specifier = ">=9.10" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "rectpack", specifier = ">=0.2.2" },
     { name = "tqdm", specifier = ">=4.66" },
 ]
-provides-extras = ["orsat"]
+provides-extras = ["colgen", "orsat"]
 
 [package.metadata.requires-dev]
 dev = [

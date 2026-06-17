@@ -172,6 +172,18 @@ def test_optimize_no_params_raises() -> None:
         optimize_params(raw, project.param, project.options, max_trials=2000)
 
 
+def test_optimize_unsupported_objective_cut_method_raises_clear_error() -> None:
+    # objective='sequential' has no strategy for cut_method='free' (empty pool).
+    # The sweep must say so explicitly, not mislabel the baseline as infeasible.
+    project = load_project(PARAM_SAMPLE)
+    raw = load_raw(PARAM_SAMPLE)
+    options = project.options.model_copy(
+        update={"cut_method": "free", "objective": "sequential"}
+    )
+    with pytest.raises(ParamError, match="no strategy for cut_method"):
+        optimize_params(raw, project.param, options, max_trials=2000)
+
+
 def test_optimize_progress_callback_fires_per_trial() -> None:
     project = load_project(PARAM_SAMPLE)
     raw = load_raw(PARAM_SAMPLE)

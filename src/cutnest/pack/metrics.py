@@ -129,10 +129,13 @@ def _template_fits(
             rotated_ok = False
         else:
             # Template's grain runs along its own width; only a rotated
-            # placement aligns it with the stock's length.
+            # placement aligns it with the stock's length. Grain lock
+            # overrides ``allow_rotation`` here -- the packer always rotates
+            # to honour grain (see ``base.lock_rotation`` / ``cuts._orientations``)
+            # -- so the fit check must allow rotation too, else it would
+            # under-count offcuts the saw could actually use.
             upright_ok = False
-            if not options.allow_rotation:
-                return False
+            rotated_ok = True
     if upright_ok and tmpl.length <= offcut_length and tmpl.width <= offcut_width:
         return True
     return rotated_ok and tmpl.width <= offcut_length and tmpl.length <= offcut_width
@@ -308,12 +311,31 @@ def reusable_value(solution: Solution, options: Options) -> float:
     return total
 
 
+def _primary_cost_or_sheets(solution: Solution, project: Project) -> float:
+    """Primary rank value: total cost when stock is priced, else sheet count.
+
+    Per the architecture (docs/optimizer-architecture.md §4.4), sheet count is
+    primary *unless* every stock is priced, in which case **cost** is the true
+    objective -- a plan with more cheap sheets can be strictly cheaper than one
+    with fewer expensive sheets, and ranking on sheets alone would pick the
+    pricier plan. The choice is derived from the project's stock table, so it is
+    identical for every candidate in a run and the rank tuples stay comparable
+    (all-cost or all-sheets, never mixed).
+    """
+    if project.stock and all(s.cost is not None for s in project.stock.values()):
+        cost = solution.total_cost(project.stock)
+        if cost is not None:
+            return cost
+    return float(solution.sheets_used)
+
+
 def yield_rank_key(
     solution: Solution, project: Project, options: Options
-) -> tuple[int, float, float, float]:
+) -> tuple[float, ...]:
     """Yield-objective rank key for ``sorted()``: smaller is better.
 
-    Tuple is ``(sheets_used, -reuse_value, -largest_reusable, -fit)``
+    Tuple is ``(primary, -reuse_value, -largest_reusable, -fit)`` where
+    ``primary`` is total cost when stock is priced, else sheet count
     -- the trailing terms negated so a single ascending sort puts the
     best candidate first. Sheet count stays primary (at equal sheets the
     placed area is identical, so material "yield" can only differ in the
@@ -325,17 +347,17 @@ def yield_rank_key(
     order under Python's stable sort.
 
     Selected by ``objective="yield"`` / ``--objective yield``. Crash-safe:
-    a non-reconstructable layout sorts last among same-sheet candidates
+    a non-reconstructable layout sorts last among same-primary candidates
     (see module docstring).
     """
-    sheets = solution.sheets_used
+    primary = _primary_cost_or_sheets(solution, project)
     try:
         value = reusable_value(solution, options)
         area = largest_reusable_offcut_area(solution, options)
         fit = part_fit_count(solution, project, options)
     except NonGuillotinableError:
-        return (sheets, math.inf, math.inf, math.inf)
-    return (sheets, -value, -area, -fit)
+        return (primary, math.inf, math.inf, math.inf)
+    return (primary, -value, -area, -fit)
 
 
 def total_cuts_count(solution: Solution, options: Options) -> int:
@@ -386,15 +408,16 @@ def total_cut_length_mm(solution: Solution, options: Options) -> float:
 
 def ease_rank_key(
     solution: Solution, project: Project, options: Options
-) -> tuple[int, float, float, float, float, float]:
+) -> tuple[float, ...]:
     """Default rank key: consolidate waste, then prefer easy cutting.
 
     Tuple is
-    ``(sheets_used, -reuse_value, -largest_reusable_area, total_operations,
-       total_cuts, total_cut_length_mm)`` -- smaller is better.
+    ``(primary, -reuse_value, -largest_reusable_area, total_operations,
+       total_cuts, total_cut_length_mm)`` -- smaller is better, where
+    ``primary`` is total cost when stock is priced, else sheet count.
 
-    Sheet count stays the primary key: this never trades a sheet for any
-    secondary gain. The next two keys are the consolidation signals shared
+    The primary key is never traded for any secondary gain. The next two keys
+    are the consolidation signals shared
     with :func:`yield_rank_key` -- the reusability-weighted offcut value
     (:func:`reusable_value`), then the single largest piece as a tiebreaker
     -- because recovering usable material is worth far more than the
@@ -410,10 +433,10 @@ def ease_rank_key(
     Use case: the default objective for a track-saw shop that cares about
     both reclaiming material and keeping the job quick at the saw. Pass
     ``--objective yield`` to push reusable-scrap signals harder instead.
-    Crash-safe: a non-reconstructable layout sorts last among same-sheet
+    Crash-safe: a non-reconstructable layout sorts last among same-primary
     candidates.
     """
-    sheets = solution.sheets_used
+    primary = _primary_cost_or_sheets(solution, project)
     try:
         value = reusable_value(solution, options)
         area = largest_reusable_offcut_area(solution, options)
@@ -421,8 +444,8 @@ def ease_rank_key(
         cuts = total_cuts_count(solution, options)
         length = total_cut_length_mm(solution, options)
     except NonGuillotinableError:
-        return (sheets, math.inf, math.inf, math.inf, math.inf, math.inf)
-    return (sheets, -value, -area, ops, cuts, length)
+        return (primary, math.inf, math.inf, math.inf, math.inf, math.inf)
+    return (primary, -value, -area, ops, cuts, length)
 
 
 # Maps the secondary optimization objective to its rank key. Sheet count
@@ -443,13 +466,13 @@ def rank_key_for(objective: Objective) -> RankKey:
 
 
 def free_rank_key(solution: Solution, project: Project, options: Options) -> tuple[float, ...]:
-    """Rank key for ``free`` (non-guillotine / CNC) layouts: sheets only.
+    """Rank key for ``free`` (non-guillotine / CNC) layouts: the primary only.
 
     The ease and yield secondary metrics are built on the guillotine cut tree,
     which a free nest has no equivalent of, so for ``cut_method="free"`` the
-    only meaningful key is the primary one -- fewest sheets. (A free-specific
-    secondary, e.g. largest maximal empty rectangle, is a future refinement;
-    see docs/optimizer-architecture.md.)
+    only meaningful key is the primary one -- total cost when stock is priced,
+    else fewest sheets. (A free-specific secondary, e.g. largest maximal empty
+    rectangle, is a future refinement; see docs/optimizer-architecture.md.)
     """
-    del project, options
-    return (float(solution.sheets_used),)
+    del options
+    return (_primary_cost_or_sheets(solution, project),)

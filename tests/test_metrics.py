@@ -180,6 +180,28 @@ def test_part_fit_count_respect_grain_locks_orientation() -> None:
     assert part_fit_count(_solution(sheet), project, project.options) == 2
 
 
+def test_part_fit_count_grain_lock_overrides_allow_rotation() -> None:
+    # Same as above but allow_rotation=False. A grain lock rotates the part
+    # regardless of allow_rotation (base.lock_rotation / cuts._orientations
+    # rotate unconditionally to honour grain), so the fit check must too: the
+    # width-grained "wide" template still fits rotated (+1) and the
+    # length-grained "narrow" fits upright (+1) -> 2. (Regression: the metric
+    # used to return False for the rotated case when allow_rotation was off,
+    # undercounting offcuts the packer would actually use.)
+    project = _project(
+        [
+            {"name": "wide", "length": 500.0, "width": 400.0, "quantity": 1, "grain": "width"},
+            {"name": "narrow", "length": 200.0, "width": 100.0, "quantity": 1, "grain": "length"},
+        ],
+        stock_grain="length",
+        stock_length=1000.0,
+        stock_width=500.0,
+        options={"min_reusable_side": 50.0, "allow_rotation": False, "respect_grain": True},
+    )
+    sheet = _sheet([_placement(0.0, 0.0, 600.0, 500.0)], length=1000.0, width=500.0)
+    assert part_fit_count(_solution(sheet), project, project.options) == 2
+
+
 def test_part_fit_count_oversize_inflates_template() -> None:
     # Template nominally 690x100 fits a 700x600 offcut upright with
     # 10 mm slack on the length axis. Add oversize=10 per side
@@ -537,3 +559,87 @@ def test_ease_rank_key_prefers_bigger_offcut_over_fewer_operations() -> None:
     assert key_big[0] == key_perfect[0]  # sheets tie
     assert key_big[1] < key_perfect[1]  # higher reuse_value wins at index 1
     assert key_big < key_perfect  # ...and overall, despite having more operations
+
+
+# ---------------------------------------------------------------------------
+# cost as the primary key when stock is priced
+# ---------------------------------------------------------------------------
+
+
+def _sheet_on(stock_id: str, index: int = 0) -> Sheet:
+    inst = PartInstance(
+        assembly_id="a",
+        assembly_index=0,
+        target_index=0,
+        part_id=0,
+        part_name="x",
+        material="s",
+        length=100.0,
+        width=50.0,
+    )
+    p = Placement(instance=inst, x=0.0, y=0.0, length=100.0, width=50.0, rotated=False)
+    return Sheet(stock_id=stock_id, index=index, length=1000.0, width=600.0, placements=(p,))
+
+
+def test_cost_is_primary_when_every_stock_is_priced() -> None:
+    # Two priced stocks: a 2-sheet plan on the cheap stock (cost 20) must beat a
+    # 1-sheet plan on the pricey stock (cost 100), even though it uses MORE
+    # sheets. Ranking on sheet count alone would pick the strictly costlier plan.
+    project = Project.model_validate(
+        {
+            "project": {"name": "t", "units": "mm"},
+            "stock": {
+                "cheap": {
+                    "material": "s", "length": 1000.0, "width": 600.0,
+                    "thickness": 18.0, "quantity": 5, "cost": 10.0,
+                },
+                "pricey": {
+                    "material": "s", "length": 1000.0, "width": 600.0,
+                    "thickness": 18.0, "quantity": 5, "cost": 100.0,
+                },
+            },
+            "assembly": {"a": {"stock": "s", "parts": [
+                {"name": "p", "length": 100.0, "width": 50.0, "quantity": 1}
+            ]}},
+            "options": {},
+        }
+    )
+    opts = project.options
+    two_cheap = Solution(
+        strategy="t", sheets=(_sheet_on("cheap", 0), _sheet_on("cheap", 1)), unplaced=()
+    )
+    one_pricey = Solution(strategy="t", sheets=(_sheet_on("pricey", 0),), unplaced=())
+
+    assert two_cheap.sheets_used > one_pricey.sheets_used  # the cheap plan has MORE sheets
+    for key_fn in (ease_rank_key, yield_rank_key):
+        assert key_fn(two_cheap, project, opts) < key_fn(one_pricey, project, opts)
+
+
+def test_sheets_stay_primary_when_any_stock_is_unpriced() -> None:
+    # With a mixed (partly unpriced) stock table, cost is not well defined, so
+    # the primary falls back to sheet count: fewer sheets wins.
+    project = Project.model_validate(
+        {
+            "project": {"name": "t", "units": "mm"},
+            "stock": {
+                "priced": {
+                    "material": "s", "length": 1000.0, "width": 600.0,
+                    "thickness": 18.0, "quantity": 5, "cost": 10.0,
+                },
+                "free": {
+                    "material": "s", "length": 1000.0, "width": 600.0,
+                    "thickness": 18.0, "quantity": 5,
+                },
+            },
+            "assembly": {"a": {"stock": "s", "parts": [
+                {"name": "p", "length": 100.0, "width": 50.0, "quantity": 1}
+            ]}},
+            "options": {},
+        }
+    )
+    opts = project.options
+    one_sheet = Solution(strategy="t", sheets=(_sheet_on("priced", 0),), unplaced=())
+    two_sheets = Solution(
+        strategy="t", sheets=(_sheet_on("priced", 0), _sheet_on("free", 1)), unplaced=()
+    )
+    assert ease_rank_key(one_sheet, project, opts) < ease_rank_key(two_sheets, project, opts)

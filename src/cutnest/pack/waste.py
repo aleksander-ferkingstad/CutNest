@@ -117,6 +117,21 @@ class WasteStrategy(RectpackStrategy):
         super().__init__(GuillotineBssfSas, _order_native, "waste")
 
 
+def grain_lock_disables_rotation(instances: list[PartInstance], options: Options) -> bool:
+    """True iff a grain-locked part forces the rectpack packer to pin rotation.
+
+    rectpack only exposes rotation as a global flag, so a single grain-locked
+    part disables rotation for the whole bucket. Exposed so the free nester --
+    which calls :func:`_pack_stock` many times per stock -- can emit the
+    user-facing warning exactly once per stock instead of per attempt.
+    """
+    return (
+        options.respect_grain
+        and options.allow_rotation
+        and any(inst.grain is not None for inst in instances)
+    )
+
+
 def _pack_stock(
     stock_id: str,
     sheet_length: float,
@@ -127,6 +142,7 @@ def _pack_stock(
     *,
     pack_algo: type[Any],
     stock_grain: Grain | None = None,
+    warn_on_grain_lock: bool = True,
 ) -> tuple[list[Sheet], list[PartInstance]]:
     if not instances:
         return [], []
@@ -146,7 +162,7 @@ def _pack_stock(
         for inst in instances
     ]
     has_lock = any(lock is not None for lock in locks)
-    if has_lock and options.allow_rotation:
+    if has_lock and options.allow_rotation and warn_on_grain_lock:
         logger.warning(
             "respect_grain disabled rotation in the rectpack packer for stock %r; "
             "non-grain-locked parts in this bucket are also pinned.",

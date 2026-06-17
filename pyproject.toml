@@ -40,10 +40,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# OR-tools / CP-SAT backend for the optional ``orsat`` strategy.
-# Install with ``uv tool install 'cutnest[orsat]'`` (or ``pip install
-# 'cutnest[orsat]'``). The default install stays lean; orsat registers
-# only when ``ortools`` is importable.
+# OR-tools backend for the optional ``colgen`` deep engine (column
+# generation + LP lower-bound certificate). Install with ``uv tool install
+# 'cutnest[colgen]'`` (or ``pip install 'cutnest[colgen]'``). The default
+# install stays lean; ``colgen`` registers only when ``ortools`` is
+# importable. ``orsat`` is a deprecated alias kept so existing installs of
+# the retired CP-SAT extra keep resolving the same dependency.
+colgen = ["ortools>=9.10"]
 orsat = ["ortools>=9.10"]
 
 [project.urls]

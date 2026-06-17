@@ -20,6 +20,7 @@ documented future step (see ``docs/optimizer-architecture.md``).
 
 from __future__ import annotations
 
+import logging
 import math
 
 from rectpack import (  # type: ignore[import-untyped]
@@ -34,7 +35,9 @@ from rectpack import (  # type: ignore[import-untyped]
 from cutnest.expand import PartInstance, Plan
 from cutnest.model import Options
 from cutnest.pack.base import Sheet, Solution
-from cutnest.pack.waste import INPUT_ORDERS, _pack_stock
+from cutnest.pack.waste import INPUT_ORDERS, _pack_stock, grain_lock_disables_rotation
+
+logger = logging.getLogger(__name__)
 
 # Non-guillotine packers tried at each candidate sheet count. MaxRects is the
 # strongest general free packer; Skyline adds cheap diversity. More variants =
@@ -106,6 +109,16 @@ def _nest_stock(
     if not instances:
         return [], []
 
+    # The nester tries dozens of (algo, order, sheet-count) combinations per
+    # stock, each of which would otherwise re-log the grain-lock warning. Emit
+    # it once here and suppress it in the inner packs.
+    if grain_lock_disables_rotation(instances, options):
+        logger.warning(
+            "respect_grain disabled rotation in the free nester for stock %r; "
+            "non-grain-locked parts in this bucket are also pinned.",
+            stock_id,
+        )
+
     usable_area = (sheet_length - 2 * trim) * (sheet_width - 2 * trim)
     part_area = sum(p.length * p.width for p in instances)
     k0 = max(1, math.ceil(part_area / usable_area)) if usable_area > 0 else 1
@@ -133,6 +146,7 @@ def _nest_stock(
                 options,
                 pack_algo=algo,
                 stock_grain=stock_grain,
+                warn_on_grain_lock=False,
             )
             if best is None or len(unplaced) < len(best[1]):
                 best = (sheets, unplaced)
@@ -162,6 +176,7 @@ def _best_fit_into(
                 options,
                 pack_algo=algo,
                 stock_grain=stock_grain,
+                warn_on_grain_lock=False,
             )
             if not unplaced and (best is None or len(sheets) < len(best)):
                 best = sheets

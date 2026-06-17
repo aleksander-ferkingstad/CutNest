@@ -47,7 +47,7 @@ from cutnest.render.pdf import render_pdf
 # are the hand-written / opt-in strategies whose relative performance
 # the user usually wants to compare visually; the rect-* variants are
 # a diverse ranking pool, not "canonical" choices.
-_CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "orsat"})
+_CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen"})
 
 
 # --- output styling ---------------------------------------------------------
@@ -193,17 +193,18 @@ def _optimize_project_params(
     ),
 )
 @click.option(
+    "--deep-budget",
     "--orsat-budget",
-    "orsat_budget_cli",
+    "deep_budget_cli",
     type=click.FloatRange(min=0),
     default=None,
     help=(
-        "Run the column-generation deep optimizer for up to this many "
-        "seconds per stock, warm-started from the cuts layout, and add its "
+        "Run the column-generation deep optimizer (colgen) for up to this "
+        "many seconds, warm-started from the heuristic layouts, and add its "
         "result (plus a proven sheet-count lower bound) to the ranking. A "
         "deep-optimize pass: minutes are fine for a hard job. Default 0 "
-        "(off). Requires the cutnest[orsat] extra. Overrides "
-        "[options].orsat_budget when set."
+        "(off). Requires the cutnest[colgen] extra. Overrides "
+        "[options].deep_budget when set. (--orsat-budget is a deprecated alias.)"
     ),
 )
 @click.option(
@@ -243,9 +244,9 @@ def _optimize_project_params(
         "Grid-search the [param.*] dimensions for the layout that uses the "
         "fewest sheets (ties broken by least waste), then solve at those "
         "values. Each trial uses only the fast heuristic strategies, so the "
-        "sweep stays quick regardless of --orsat-budget; orsat (if set) runs "
-        "once on the winning dimensions. No-op-with-error if no [param.*] "
-        "blocks are defined."
+        "sweep stays quick regardless of --deep-budget; colgen (if a deep "
+        "budget is set) runs once on the winning dimensions. No-op-with-error "
+        "if no [param.*] blocks are defined."
     ),
 )
 @click.option(
@@ -287,7 +288,7 @@ def main(
     csv_path: Path | None,
     dxf_path: Path | None,
     force_strategy: str | None,
-    orsat_budget_cli: float | None,
+    deep_budget_cli: float | None,
     objective_cli: str | None,
     prototype_first: bool,
     optimize_params_flag: bool,
@@ -312,13 +313,13 @@ def main(
     # Resolve the run options: CLI flags win over [options], then inject
     # back so the strategies and rank key see the effective values.
     effective_budget = (
-        orsat_budget_cli if orsat_budget_cli is not None else project.options.orsat_budget
+        deep_budget_cli if deep_budget_cli is not None else project.options.deep_budget
     )
     effective_objective: Objective = (
         cast("Objective", objective_cli) if objective_cli is not None else project.options.objective
     )
     options = project.options.model_copy(
-        update={"orsat_budget": effective_budget, "objective": effective_objective}
+        update={"deep_budget": effective_budget, "objective": effective_objective}
     )
 
     # Parametric sweep (opt-in): pick the [param.*] dimensions that pack into
@@ -346,8 +347,9 @@ def main(
     # Decide which strategies to run. A ``--force-strategy`` flag skips
     # the ranking and pins a single named strategy (benchmarking only);
     # otherwise we run every strategy implemented for the project's
-    # ``cut_method`` and rank the resulting solutions. Orsat is added on
-    # top of the heuristic candidates only when its budget is positive.
+    # ``cut_method`` and rank the resulting solutions. The colgen deep
+    # engine is added on top of the heuristic candidates only when its
+    # budget is positive (and the objective isn't sequential).
     if force_strategy is not None:
         try:
             candidates: list[Strategy] = [get_strategy(force_strategy)]
@@ -362,14 +364,17 @@ def main(
                 err=True,
             )
             sys.exit(2)
-        if effective_budget > 0:
+        # The deep engine is skipped for the 'sequential' objective: sequential
+        # deliberately trades sheet count for a cut-then-assemble workflow, and
+        # colgen -- ranked on sheet count -- would silently win the rank and
+        # discard exactly that guarantee.
+        if effective_budget > 0 and effective_objective != "sequential":
             try:
                 candidates.append(get_strategy("colgen"))
-                candidates.append(get_strategy("orsat"))
             except ValueError:
                 click.echo(
-                    "error: --orsat-budget requires the ortools extra "
-                    "(install with `uv tool install cutnest[orsat]`).",
+                    "error: --deep-budget requires the ortools extra "
+                    "(install with `uv tool install cutnest[colgen]`).",
                     err=True,
                 )
                 sys.exit(2)
@@ -398,15 +403,18 @@ def main(
     # cut-ease/scrap metrics don't apply -- rank them on sheets alone.
     is_guillotine = options.cut_method == "guillotine"
     key_fn = rank_key_for(effective_objective) if is_guillotine else free_rank_key
-    # Run heuristics first (all fast), then orsat with the best result
-    # as its warm-start.  Orsat gets a real timed progress bar: a
-    # background thread updates the bar every 0.25 s while CP-SAT runs
-    # in the foreground; the solution callback updates the description
-    # whenever a new incumbent is found.
-    from cutnest.pack.orsat import OrsatStrategy
+    # Run the fast heuristics first; then, if the colgen deep engine is in the
+    # pool with a positive budget, run it in a background thread behind a timed
+    # progress bar (it can run for seconds-to-minutes, so the main thread polls
+    # the clock and redraws the bar every 0.25 s). colgen is warm-started from
+    # the heuristic layouts and carries an LP lower-bound certificate. The
+    # engine is detected by name so a prototype-wrapped colgen is still routed
+    # to the timed bar rather than blocking the heuristic loop silently.
+    def _is_deep(s: Strategy) -> bool:
+        return effective_budget > 0 and s.name == "colgen"
 
-    heuristic_candidates = [s for s in candidates if not isinstance(s, OrsatStrategy)]
-    orsat_candidate = next((s for s in candidates if isinstance(s, OrsatStrategy)), None)
+    heuristic_candidates = [s for s in candidates if not _is_deep(s)]
+    deep_candidate = next((s for s in candidates if _is_deep(s)), None)
 
     ranked: list[tuple[Strategy, Solution]] = []
     with tqdm(
@@ -426,48 +434,53 @@ def main(
     # 0-sheet solution would otherwise win the sheet-count key outright).
     ranked.sort(key=lambda pair: (len(pair[1].unplaced), key_fn(pair[1], project, options)))
 
-    if orsat_candidate is not None:
-        # Each stock gets its own CP-SAT run of ``effective_budget`` seconds.
-        num_stocks = max(1, sum(
-            len(plan.stocks_by_material.get(m, []))
-            for m in plan.by_material
-        ))
-        total_orsat_time = int(effective_budget * num_stocks)
+    if deep_candidate is not None:
+        total = max(1, round(effective_budget))
         bar: tqdm = tqdm(  # type: ignore[type-arg]
-            total=total_orsat_time,
-            desc="orsat  searching…",
+            total=total,
+            desc=f"{deep_candidate.name}  searching…",
             unit="s",
             bar_format="{desc}  {bar} {n:.0f}/{total}s",
             leave=False,
         )
-
-        def _on_improvement(stock_id: str, sheets: int, elapsed: float) -> None:
-            bar.set_description(f"orsat  [{stock_id}] {sheets} sheets")
-
         result: list[Solution | None] = [None]
+        error: list[Exception | None] = [None]
 
         def _run() -> None:
-            result[0] = orsat_candidate.solve(
-                plan, options, on_improvement=_on_improvement
-            )
+            # Solver failures (a missing extra, an ortools build error) must not
+            # die unobserved in the worker thread; stash and surface after join.
+            try:
+                result[0] = deep_candidate.solve(plan, options)
+            except Exception as exc:
+                error[0] = exc
 
         t = threading.Thread(target=_run, daemon=True)
         t.start()
         t0 = time.monotonic()
         while t.is_alive():
-            bar.n = min(time.monotonic() - t0, total_orsat_time)
+            bar.n = min(time.monotonic() - t0, total)
             bar.refresh()
             time.sleep(0.25)
         t.join()
-        bar.n = total_orsat_time
+        bar.n = total
         bar.refresh()
         bar.close()
 
+        if error[0] is not None:
+            click.echo(
+                f"error: deep optimizer ({deep_candidate.name}) failed: {error[0]}",
+                err=True,
+            )
+            sys.exit(2)
         if result[0] is not None:
-            ranked.append((orsat_candidate, result[0]))
+            ranked.append((deep_candidate, result[0]))
             ranked.sort(
                 key=lambda pair: (len(pair[1].unplaced), key_fn(pair[1], project, options))
             )
+
+    if not ranked:
+        click.echo("error: no strategy produced a solution", err=True)
+        sys.exit(2)
     _, solution = ranked[0]
 
     out_path = output if output is not None else resolved_project_file.with_suffix(".pdf")
@@ -485,7 +498,7 @@ def main(
     # Debug fan-out: render the losing canonical candidates next to
     # the winner so they can be diffed visually. Naturally a no-op
     # when only one candidate ran (pinned), since ``ranked[1:]`` is
-    # empty. Limited to the canonical set (cuts/waste/orsat) because
+    # empty. Limited to the canonical set (cuts/waste/colgen) because
     # the rectpack family contributes ~90 losers, which would
     # explode debug-pdf output without much added insight. Suffix
     # keeps the winner at the user-requested path so non-debug
@@ -511,8 +524,13 @@ def main(
     # only because column generation already converged (no improving
     # pattern exists) -- closing it needs branch-and-price, not more time,
     # so we say so rather than let the line look like a premature stop.
+    # Only certify when the winning layout places every part: the bound counts
+    # sheets needed to place ALL parts, so it cannot certify a layout that drops
+    # some (its sheet count would spuriously fall at or below the bound). colgen
+    # withholds the bound for multi-stock-size materials, so a present bound is
+    # already a valid global lower bound on sheet count.
     bounds = [sol.lower_bound for _, sol in ranked if sol.lower_bound is not None]
-    if bounds:
+    if bounds and not solution.unplaced:
         best_lb = max(bounds)
         if stats["sheets_used"] <= best_lb:
             _stat("optimality:", f"proven optimal ({best_lb} sheets)", value_fg="green")

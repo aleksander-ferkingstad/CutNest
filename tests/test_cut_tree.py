@@ -484,6 +484,18 @@ def test_count_cuts_kerf_default_matches_raw_node_count() -> None:
     assert count_cuts(tree, kerf=2.2) == 1
 
 
+def test_count_cuts_keeps_thin_edge_offcut_against_sheet_boundary() -> None:
+    # A 97x50 part on a 100x50 sheet leaves a 3 mm waste strip at the RIGHT
+    # *sheet edge*. Even when kerf >= 3 that strip must still be ripped off --
+    # there is no neighbour whose separating cut already removed it -- so it
+    # counts as a real cut. (Regression: the kerf discount used to swallow any
+    # <= kerf empty peel, including genuine boundary offcuts, reporting 0.)
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 97.0, 50.0)], length=100.0, width=50.0)
+    tree = build_cut_tree(sheet)
+    assert count_cuts(tree) == 1
+    assert count_cuts(tree, kerf=3.0) == 1
+
+
 # ---------------------------------------------------------------------------
 # total_cut_length
 # ---------------------------------------------------------------------------

@@ -154,7 +154,7 @@ for a full annotated example.
 | `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
 | `[assembly.<id>]`  | A named group of parts that belong together. `stock` is the default stock for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
 | `[[targets]]`      | What to actually produce: an `assembly` name and a `quantity`. |
-| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `orsat_budget`. The runner always picks a strategy automatically (sheets first, then cutting ease); use `--force-strategy` to pin one for benchmarking. |
+| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. The runner always picks a strategy automatically (sheets first, then cutting ease); use `--force-strategy` to pin one for benchmarking. |
 
 ### Validation rules
 
@@ -206,9 +206,10 @@ Options:
   --objective [ease|yield]
                           Secondary objective after sheet count: cutting
                           ease (default) or material yield.
-  --orsat-budget SECONDS  Run the CP-SAT exact solver for up to N
+  --deep-budget SECONDS   Run the colgen deep optimizer for up to N
                           seconds (deep-optimize pass; needs the
-                          cutnest[orsat] extra). Default 0 (off).
+                          cutnest[colgen] extra). Default 0 (off).
+                          (--orsat-budget is a deprecated alias.)
   -v, --verbose           Show solver warnings and per-sheet statistics.
   --version               Show version and exit.
   --help                  Show this message and exit.
@@ -229,10 +230,10 @@ render to a multi-page A4-landscape PDF. The `guillotine` cut method
   kept as yield-oriented candidates that occasionally beat `cuts` on
   sheet count (e.g. oversize-heavy jobs).
 - **`colgen`** — opt-in two-stage column-generation deep optimizer
-  (`--orsat-budget SECONDS`), warm-started from `cuts`; it proves a
-  sheet-count lower bound and can only tie or improve `cuts`. Shows a
-  live progress bar. (`orsat`, the legacy CP-SAT model, is still
-  reachable via `--force-strategy orsat` for comparison.)
+  (`--deep-budget SECONDS`), warm-started from the heuristics; it proves
+  a sheet-count lower bound and can only tie or improve `cuts`. Runs
+  behind a live timed progress bar. (Supersedes a retired monolithic
+  CP-SAT model; `--orsat-budget` remains as a deprecated alias.)
 
 The `free` cut method (CNC / water jet / laser) ships **`nest`**, a
 sheet-count-minimizing wrapper over `rectpack`'s non-guillotine

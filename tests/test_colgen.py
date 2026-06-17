@@ -26,7 +26,7 @@ FULL_SAMPLE = FIXTURES / "full_sample.toml"
 
 
 def _budget(options, seconds: float):
-    return options.model_copy(update={"orsat_budget": seconds})
+    return options.model_copy(update={"deep_budget": seconds})
 
 
 def _overlaps(a, b) -> bool:
@@ -191,6 +191,31 @@ def test_colgen_proves_optimal_on_tiny() -> None:
     plan = expand(project)
     cg = ColgenStrategy().solve(plan, _budget(project.options, 5.0))
     assert cg.sheets_used == cg.lower_bound
+
+
+def test_colgen_never_places_fewer_than_cuts_when_inventory_binds() -> None:
+    # 12 parts of 300x300 on a single 1000x1000 stock (9 fit per sheet) with
+    # quantity=1: colgen's min-sheet recovery wants 2 balanced sheets, but only
+    # one is available. After capping it must still place as many parts as the
+    # greedy cuts warm-start (9), never the thinner balanced sheet (6).
+    # (Regression guard for the quantity-cap-below-warm-start defect.)
+    from cutnest.expand import Plan
+    from cutnest.model import Options, Stock
+
+    stock = Stock(id="s", material="m", length=1000.0, width=1000.0, thickness=18.0, quantity=1)
+    parts = tuple(_inst(f"p{i}", 300.0, 300.0) for i in range(12))
+    plan = Plan(
+        instances=parts,
+        stocks={"s": stock},
+        by_material={"m": parts},
+        stocks_by_material={"m": [stock]},
+    )
+    options = Options(cut_method="guillotine")
+
+    cuts = CutsStrategy().solve(plan, options)
+    cg = ColgenStrategy().solve(plan, options.model_copy(update={"deep_budget": 3.0}))
+    assert cg.sheets_used <= stock.quantity  # inventory respected
+    assert cg.parts_placed >= cuts.parts_placed  # never worse than the warm-start
 
 
 def test_colgen_solution_is_guillotine() -> None:

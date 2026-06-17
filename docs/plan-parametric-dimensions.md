@@ -62,11 +62,11 @@ Decision — grid, not Optuna/TPE:
   genuine 4+ param case appears; the grid is the right default.
 
 **Speed — the key design point.** Each trial is scored with the *heuristic*
-pool only (`cuts`/`waste`/`rect-*`), never orsat. So a trial is sub-second
-regardless of `--orsat-budget`, and a 169-point sweep stays well under a
-minute. orsat (if configured) runs **once**, on the winning dimensions, in the
-normal solve after the sweep. This is what makes param search cheap where a
-2-minute orsat-per-trial sweep would be unusable. Ranking inside a trial is
+pool only (`cuts`/`waste`/`rect-*`), never the deep engine. So a trial is
+sub-second regardless of `--deep-budget`, and a 169-point sweep stays well under
+a minute. colgen (if a deep budget is configured) runs **once**, on the winning
+dimensions, in the normal solve after the sweep. This is what makes param search
+cheap where a 2-minute deep-solve-per-trial sweep would be unusable. Ranking inside a trial is
 *placement-first* (`unplaced`, then the objective key) so a degenerate
 all-unplaced layout never wins.
 
@@ -82,10 +82,10 @@ A normal run (no flag) uses nominal values only — fully opt-in.
 
 ## When to reach for it
 
-Most useful on **low-yield** jobs. When yield is already high, orsat finds the
-last good arrangement and param search adds little. When yield is poor, the
-parts simply don't tile at their current dimensions — orsat only reshuffles a
-bad fit, while nudging one dimension a few mm can collapse a whole sheet. The
+Most useful on **low-yield** jobs. When yield is already high, the packers find
+the last good arrangement and param search adds little. When yield is poor, the
+parts simply don't tile at their current dimensions — the packers only reshuffle
+a bad fit, while nudging one dimension a few mm can collapse a whole sheet. The
 two tools target different root causes of waste and compose cleanly.
 
 ## Scope

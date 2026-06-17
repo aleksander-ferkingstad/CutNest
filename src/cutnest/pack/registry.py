@@ -71,22 +71,20 @@ for _algo, _short in _CURATED_RECTPACK:
 _IMPLEMENTED["nest"] = NestStrategy
 
 
-# Optional: the exact-ish engines register only when ``ortools`` is
-# importable (the ``cutnest[orsat]`` extra). The default install stays
-# lean; both are invisible unless the dep is present.
+# Optional: the deep engine registers only when ``ortools`` is importable
+# (the ``cutnest[colgen]`` extra). The default install stays lean; ``colgen``
+# is invisible unless the dep is present.
 #
-# ``colgen`` is the current (guillotine, yield) engine -- two-stage
-# column generation (see docs/optimizer-architecture.md). ``orsat`` is
-# the legacy monolithic CP-SAT model, kept available for comparison via
-# ``--force-strategy orsat`` but no longer the auto-added deep engine.
+# ``colgen`` is the (guillotine, yield) deep engine -- two-stage column
+# generation with an LP lower-bound certificate (see
+# docs/optimizer-architecture.md). It superseded a monolithic CP-SAT model
+# (``orsat``), now retired.
 try:
     from cutnest.pack.colgen import ColgenStrategy
-    from cutnest.pack.orsat import OrsatStrategy
 except ImportError:  # pragma: no cover - exercised by the optional-extra path
     pass
 else:
     _IMPLEMENTED["colgen"] = ColgenStrategy
-    _IMPLEMENTED["orsat"] = OrsatStrategy
 
 # The optimizer is organized around two axes (see
 # docs/optimizer-architecture.md): the CUT CONSTRAINT (cut_method:
@@ -99,9 +97,9 @@ else:
 #
 # Order is preserved when the orchestrator iterates candidates (insertion
 # order survives the stable rank sort on ties), so list the preferred
-# option first. ``orsat`` is deliberately NOT in this list -- it's opt-in
-# via ``--orsat-budget`` (or ``--force-strategy orsat``) because it can
-# take seconds-to-minutes per stock vs microseconds for the heuristics.
+# option first. ``colgen`` is deliberately NOT in this list -- it's opt-in
+# via ``--deep-budget`` (or ``--force-strategy colgen``) because it can
+# take seconds-to-minutes vs microseconds for the heuristics.
 _GUILLOTINE_NAMES: tuple[str, ...] = tuple(
     name for name in _IMPLEMENTED if name == "cuts" or name == "waste" or name.startswith("rect-")
 )
@@ -137,9 +135,11 @@ def pool_for(cut_method: CutMethod, objective: Objective = "ease") -> tuple[Stra
     does not filter the pool, because every guillotine solver produces a
     valid layout for both objectives and the objective only selects the
     rank key (see :func:`cutnest.pack.metrics.rank_key_for`). Returns
-    fresh instances; an empty tuple when no solver serves the cell yet
-    (today: ``cut_method="free"``), which the caller surfaces as a
-    user-facing error rather than silently substituting.
+    fresh instances. ``cut_method="guillotine"`` yields the shelf/rectpack
+    pool; ``cut_method="free"`` yields the MaxRects/Skyline nester
+    (:class:`~cutnest.pack.nest.NestStrategy`). An empty tuple means no
+    solver serves the cell -- which the caller surfaces as a user-facing
+    error rather than silently substituting.
 
     Exception: ``objective="sequential"`` returns only
     :class:`~cutnest.pack.sequential.SequentialStrategy` for guillotine
@@ -159,12 +159,9 @@ def strategies_for(cut_method: CutMethod) -> tuple[Strategy, ...]:
 def benchmark_strategies() -> tuple[str, ...]:
     """Headline strategies the bench harness times by default.
 
-    The ``rect-*`` curated variants are ranking-pool candidates rather
-    than standalone headline benchmarks, so the bench reports the two
-    hand-written strategies (``cuts``, ``waste``) plus ``orsat`` when
-    the optional dep is present.
+    The ``rect-*`` curated variants are ranking-pool candidates rather than
+    standalone headline benchmarks, and ``colgen`` is opt-in (needs a time
+    budget), so the bench reports the two hand-written strategies (``cuts``,
+    ``waste``) by default.
     """
-    names: list[str] = ["cuts", "waste"]
-    if "orsat" in _IMPLEMENTED:
-        names.append("orsat")
-    return tuple(names)
+    return ("cuts", "waste")

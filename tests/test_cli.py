@@ -290,28 +290,29 @@ def test_cli_omits_total_cost_when_unpriced(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# orsat opt-in
+# colgen deep engine opt-in (--deep-budget; --orsat-budget is a legacy alias)
 # ---------------------------------------------------------------------------
 
-TINY_ORSAT = FIXTURES / "tiny_orsat.toml"
+TINY_DEEP = FIXTURES / "tiny_orsat.toml"
 
 
-def test_cli_default_does_not_run_orsat(tmp_path: Path) -> None:
-    """orsat is opt-in via --orsat-budget; the default rank only runs cuts + waste."""
+def test_cli_default_does_not_run_deep_engine(tmp_path: Path) -> None:
+    """The deep engine is opt-in via --deep-budget; the default rank runs only
+    the fast heuristics."""
     runner = CliRunner()
-    result = runner.invoke(main, ["-p", str(TINY_ORSAT), "-o", str(tmp_path / "x.pdf")])
+    result = runner.invoke(main, ["-p", str(TINY_DEEP), "-o", str(tmp_path / "x.pdf")])
 
     assert result.exit_code == 0, result.output
     assert "strategy ranking" in result.output
-    assert "orsat:" not in result.output
+    assert "colgen:" not in result.output
 
 
-def test_cli_orsat_budget_adds_colgen_to_ranking(tmp_path: Path) -> None:
-    """--orsat-budget N adds the colgen deep optimizer to the candidate list."""
+def test_cli_deep_budget_adds_colgen_to_ranking(tmp_path: Path) -> None:
+    """--deep-budget N adds the colgen deep optimizer to the candidate list."""
     runner = CliRunner()
     result = runner.invoke(
         main,
-        ["-p", str(TINY_ORSAT), "-o", str(tmp_path / "x.pdf"), "--orsat-budget", "3"],
+        ["-p", str(TINY_DEEP), "-o", str(tmp_path / "x.pdf"), "--deep-budget", "3"],
     )
 
     assert result.exit_code == 0, result.output
@@ -319,29 +320,24 @@ def test_cli_orsat_budget_adds_colgen_to_ranking(tmp_path: Path) -> None:
     assert "colgen:" in result.output
 
 
-def test_cli_force_strategy_orsat_with_zero_budget_returns_warm_start(
-    tmp_path: Path,
-) -> None:
-    """Pinning orsat with budget=0 is a fast no-op: returns the warm-start as
-    the orsat solution. Useful for debugging the warm-start path."""
+def test_cli_deprecated_orsat_budget_flag_still_adds_colgen(tmp_path: Path) -> None:
+    """The deprecated --orsat-budget alias keeps working (maps to --deep-budget)."""
     runner = CliRunner()
     result = runner.invoke(
         main,
-        ["-p", str(TINY_ORSAT), "-o", str(tmp_path / "x.pdf"), "--force-strategy", "orsat"],
+        ["-p", str(TINY_DEEP), "-o", str(tmp_path / "x.pdf"), "--orsat-budget", "3"],
     )
 
     assert result.exit_code == 0, result.output
-    assert "strategy:       orsat" in result.output
-    # No ranking when pinned.
-    assert "strategy ranking" not in result.output
+    assert "colgen:" in result.output
 
 
-def test_cli_orsat_budget_in_toml_is_respected(tmp_path: Path) -> None:
-    """[options].orsat_budget activates the deep optimizer without a CLI flag."""
-    src = TINY_ORSAT.read_text()
+def test_cli_deep_budget_in_toml_is_respected(tmp_path: Path) -> None:
+    """[options].deep_budget activates the deep optimizer without a CLI flag."""
+    src = TINY_DEEP.read_text()
     patched = src.replace(
         "allow_rotation = true",
-        "allow_rotation = true\norsat_budget   = 3",
+        "allow_rotation = true\ndeep_budget    = 3",
     )
     proj = tmp_path / "with-budget.toml"
     proj.write_text(patched)
@@ -353,12 +349,29 @@ def test_cli_orsat_budget_in_toml_is_respected(tmp_path: Path) -> None:
     assert "colgen:" in result.output
 
 
-def test_cli_orsat_budget_cli_overrides_toml(tmp_path: Path) -> None:
-    """--orsat-budget 0 disables the deep optimizer even if the TOML sets one."""
-    src = TINY_ORSAT.read_text()
+def test_cli_deprecated_orsat_budget_toml_key_still_works(tmp_path: Path) -> None:
+    """The deprecated [options].orsat_budget key is migrated to deep_budget."""
+    src = TINY_DEEP.read_text()
     patched = src.replace(
         "allow_rotation = true",
         "allow_rotation = true\norsat_budget   = 3",
+    )
+    proj = tmp_path / "legacy-budget.toml"
+    proj.write_text(patched)
+
+    runner = CliRunner()
+    result = runner.invoke(main, ["-p", str(proj), "-o", str(tmp_path / "x.pdf")])
+
+    assert result.exit_code == 0, result.output
+    assert "colgen:" in result.output
+
+
+def test_cli_deep_budget_cli_overrides_toml(tmp_path: Path) -> None:
+    """--deep-budget 0 disables the deep optimizer even if the TOML sets one."""
+    src = TINY_DEEP.read_text()
+    patched = src.replace(
+        "allow_rotation = true",
+        "allow_rotation = true\ndeep_budget    = 3",
     )
     proj = tmp_path / "with-budget.toml"
     proj.write_text(patched)
@@ -366,7 +379,7 @@ def test_cli_orsat_budget_cli_overrides_toml(tmp_path: Path) -> None:
     runner = CliRunner()
     result = runner.invoke(
         main,
-        ["-p", str(proj), "-o", str(tmp_path / "x.pdf"), "--orsat-budget", "0"],
+        ["-p", str(proj), "-o", str(tmp_path / "x.pdf"), "--deep-budget", "0"],
     )
 
     assert result.exit_code == 0, result.output

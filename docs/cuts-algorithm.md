@@ -296,7 +296,7 @@ solve(plan: Plan, options: Options) -> Solution
 ## How `cuts` interacts with the CLI orchestrator
 
 The CLI runs every strategy in the guillotine pool (`cuts`, `waste`,
-and a few curated `rect-*` variants, plus opt-in `orsat`) and ranks
+and a few curated `rect-*` variants, plus opt-in `colgen`) and ranks
 the resulting `Solution`s by sheet count first, breaking ties by the
 secondary objective: cutting ease (`ease_rank_key`, the default) or
 material yield (`yield_rank_key`, `--objective yield`). See

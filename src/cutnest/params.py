@@ -25,10 +25,11 @@ relationships automatically.
 
 Engine: exhaustive grid search. For the realistic 1-3 param case this is
 exact, deterministic (reproducible runs), and dependency-free. Each trial is
-evaluated with the *heuristic* strategy pool only (no orsat) so a trial stays
-sub-second; the caller re-runs the full pool — including orsat if configured —
-once on the winning dimensions. The grid size is capped (``max_trials``); a
-larger grid is a hard error with guidance rather than a silent truncation.
+evaluated with the *heuristic* strategy pool only (no deep engine) so a trial
+stays sub-second; the caller re-runs the full pool — including colgen if a
+deep budget is configured — once on the winning dimensions. The grid size is
+capped (``max_trials``); a larger grid is a hard error with guidance rather
+than a silent truncation.
 """
 
 from __future__ import annotations
@@ -227,6 +228,15 @@ def optimize_params(
     """
     if not params:
         raise ParamError("no [param.*] blocks defined to optimize")
+
+    # Surface an unsupported objective/cut-method cell directly rather than
+    # letting every trial silently return None and reporting the baseline as
+    # "infeasible" (e.g. objective='sequential' with cut_method='free').
+    if not pool_for(options.cut_method, options.objective):
+        raise ParamError(
+            f"objective {options.objective!r} has no strategy for "
+            f"cut_method {options.cut_method!r}"
+        )
 
     total = grid_size(params)
     if total > max_trials:

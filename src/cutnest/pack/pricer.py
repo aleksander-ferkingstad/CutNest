@@ -18,24 +18,37 @@ construction*, so it is track-saw friendly exactly like
 :mod:`cutnest.pack.cuts`; the engine cannot emit a deep guillotine layout.
 
 Geometry is discretized to whole millimetres (``_SCALE``). Kerf is reserved
-after every part and every strip (one trailing kerf is allowed back, matching
-:mod:`cutnest.pack.orsat`'s capacity accounting). At 1 mm resolution the DP is
-fast and well within saw precision; dimensions in real projects are already
-integer millimetres.
+after every part and every strip (one trailing kerf is allowed back). The
+discretization is **conservative**: part/strip extents and the kerf round
+*up* (:func:`_ceil_i`) and sheet capacities round *down* (:func:`_floor_i`),
+so any pattern the DP certifies as fitting also fits when laid out with the
+parts' true (possibly fractional) dimensions in
+:func:`cutnest.pack.colgen._pattern_to_column`. A naive round-to-nearest would
+let a part whose extent rounds down overflow the sheet, or two strips whose
+heights round down overlap vertically. Inputs are integer millimetres in
+practice, where ceil/floor are exact no-ops.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from cutnest.model import Grain
 from cutnest.pack.types import PartType
 
 _SCALE = 1  # millimetre DP resolution
+_EPS = 1e-9
 
 
-def _to_int(value: float) -> int:
-    return round(value * _SCALE)
+def _ceil_i(value: float) -> int:
+    """Round an item extent / kerf *up* to the DP grid (never under-reserve)."""
+    return math.ceil(value * _SCALE - _EPS)
+
+
+def _floor_i(value: float) -> int:
+    """Round a sheet capacity *down* to the DP grid (never over-promise)."""
+    return math.floor(value * _SCALE + _EPS)
 
 
 @dataclass(frozen=True)
@@ -161,9 +174,9 @@ def price(
     the parts the pattern cuts. The caller (column generation) compares it to
     the sheet cost: a column improves the master iff ``value > cost``.
     """
-    kerf_i = _to_int(kerf)
-    cap_x = _to_int(usable_l) + kerf_i  # one trailing kerf allowed back
-    cap_y = _to_int(usable_w) + kerf_i
+    kerf_i = _ceil_i(kerf)
+    cap_x = _floor_i(usable_l) + kerf_i  # one trailing kerf allowed back
+    cap_y = _floor_i(usable_w) + kerf_i
 
     # All candidate strip heights = the distinct y-extents any type can present.
     oriented: dict[int, list[_Orientation]] = {
@@ -178,8 +191,8 @@ def price(
     height_set: set[int] = set()
     for t in types:
         for ax, ay, _ in oriented[t.index]:
-            if _to_int(ax) + kerf_i <= cap_x and _to_int(ay) + kerf_i <= cap_y:
-                height_set.add(_to_int(ay))
+            if _ceil_i(ax) + kerf_i <= cap_x and _ceil_i(ay) + kerf_i <= cap_y:
+                height_set.add(_ceil_i(ay))
     if not height_set:
         return 0.0, Pattern(strips=())
 
@@ -194,7 +207,7 @@ def price(
             best_xcost: int | None = None
             best_or: _Orientation | None = None
             for ax, ay, rot in oriented[t.index]:
-                ax_i, ay_i = _to_int(ax), _to_int(ay)
+                ax_i, ay_i = _ceil_i(ax), _ceil_i(ay)
                 if ay_i <= h and ax_i + kerf_i <= cap_x:
                     xc = ax_i + kerf_i
                     if best_xcost is None or xc < best_xcost:

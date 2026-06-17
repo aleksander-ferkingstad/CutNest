@@ -1,10 +1,9 @@
 """Column-generation engine for two-stage guillotine cutting (the yield column).
 
 This is the strong optimizer for the ``(guillotine, yield)`` cell of the
-architecture matrix (see ``docs/optimizer-architecture.md``). It replaces the
-monolithic CP-SAT model in :mod:`cutnest.pack.orsat`, whose position-based LP
-relaxation could not close the gap. Here the formulation is Gilmore-Gomory set
-covering:
+architecture matrix (see ``docs/optimizer-architecture.md``). It replaces a
+retired monolithic CP-SAT model whose position-based LP relaxation could not
+close the gap. Here the formulation is Gilmore-Gomory set covering:
 
 * one variable per *cutting pattern* (a full two-stage sheet layout);
 * a restricted-master LP (ortools GLOP) minimizes the number of sheets subject
@@ -106,12 +105,12 @@ class ColgenStrategy:
     name = "colgen"
 
     def solve(self, plan: Plan, options: Options) -> Solution:
-        budget = options.orsat_budget
+        budget = options.deep_budget
         seeds = [strat.solve(plan, options) for strat in _seed_strategies()]
         cuts_sol = seeds[0]  # CutsStrategy is first; the budget-0 fallback.
         if budget <= 0:
             # No solver time: behave like the cuts warm-start (relabeled), so
-            # the opt-in contract matches orsat's budget-0 no-op.
+            # the opt-in contract is a fast no-op at budget 0.
             return Solution(strategy=self.name, sheets=cuts_sol.sheets, unplaced=cuts_sol.unplaced)
 
         seed_by_stock: dict[str, list[Sheet]] = {}
@@ -121,17 +120,22 @@ class ColgenStrategy:
 
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
-        # The lower bound is the sum of per-stock bounds, but only valid if
-        # every stock's column generation converged (the pricer proved no
-        # improving column). A stock cut off by the deadline yields no bound,
-        # so the whole certificate is withheld (None) -- never claim optimality
-        # we didn't prove.
-        bounds: list[int | None] = []
+        # The reported lower bound is the sum of per-material bounds. A material
+        # contributes a *sound* bound only when (a) it has a single stock size --
+        # with several sizes the smallest-area-first greedy partition is not a
+        # valid global relaxation -- (b) every part was placed within inventory
+        # (nothing spilled or unplaceable), and (c) the one solve converged (the
+        # pricer proved no improving column, which is what makes the restricted
+        # LP value a true lower bound). Anything else withholds the whole
+        # certificate (None) -- we never claim optimality we didn't prove.
+        material_bounds: list[int | None] = []
         deadline = time.monotonic() + budget
         for material, instances in plan.by_material.items():
             pool = sorted(plan.stocks_by_material[material], key=lambda s: s.length * s.width)
+            single_size = len(pool) == 1
             remaining = list(instances)
-            for stock in pool:
+            first_lb: int | None = None
+            for i, stock in enumerate(pool):
                 if not remaining:
                     break
                 sheets, remaining, lb = _solve_stock(
@@ -143,11 +147,16 @@ class ColgenStrategy:
                     deadline=deadline,
                 )
                 all_sheets.extend(sheets)
-                bounds.append(lb)
+                if i == 0:  # smallest stock; its bound is the material's bound when single-size
+                    first_lb = lb
             all_unplaced.extend(remaining)
+            if single_size and not remaining and first_lb is not None:
+                material_bounds.append(first_lb)
+            else:
+                material_bounds.append(None)
         total_lb: int | None = (
-            sum(b for b in bounds if b is not None)
-            if bounds and all(b is not None for b in bounds)
+            sum(b for b in material_bounds if b is not None)
+            if material_bounds and all(b is not None for b in material_bounds)
             else None
         )
 
@@ -195,7 +204,7 @@ def _solve_stock(
     kerf = options.kerf
 
     # Parts that can't fit the sheet in any orientation are unplaceable; keep
-    # them out of the model and report them unplaced (matches cuts/orsat).
+    # them out of the model and report them unplaced (matches cuts).
     placeable, unplaceable = _split_placeable(instances, usable_l, usable_w, options, stock.grain)
     if not placeable:
         return [], list(unplaceable), 0
@@ -230,11 +239,15 @@ def _solve_stock(
 
     for sheet in seed_sheets:
         add(_sheet_to_column(sheet, shape_to_index))
+    # A guaranteed single-part column per type. This makes the master always
+    # feasible -- each type's demand can be covered by repeating its singleton --
+    # regardless of what the pricer's conservative DP admits, so no placeable
+    # type is ever dropped for want of a covering column (and the deadline
+    # fallback in the integer recovery has something safe to fall back to).
     for t in types:
-        duals = [0.0] * len(types)
-        duals[t.index] = 1.0
-        _, pat = make_pattern_value(duals)
-        add(_pattern_to_column(pat, kerf))
+        col = _singleton_column(t, usable_l, usable_w, options, stock.grain)
+        if col:
+            add(col)
 
     demand = [t.demand for t in types]
 
@@ -257,15 +270,46 @@ def _solve_stock(
             converged = True  # pricer re-proposed an existing column: nothing new
             break
 
-    lower_bound = _ceil_eps(lp_value) if converged else None
+    # The 1 mm discretization is exact only for integer-mm geometry; for
+    # fractional inputs the conservative pricer rounds parts up / sheets down,
+    # so the discretized optimum can exceed the true (sub-mm) optimum. Withhold
+    # the certificate there rather than over-claim optimality.
+    lower_bound = (
+        _ceil_eps(lp_value)
+        if converged and _is_integral(usable_l, usable_w, kerf, types)
+        else None
+    )
+    singleton_cols = _singleton_columns(counts_cache)
     # Cut-ease per column: among min-sheet solutions, integer recovery prefers
     # layouts that are simpler at the saw (fewer fence-setup operations), so a
     # colgen win is also clean to cut. Geometry-only, so reuse one instance.
     placeholder = next(insts[0] for insts in by_index.values() if insts)
     ops = [_column_operations(col, placeholder, kerf, usable_l, usable_w) for col in columns]
-    usage = _solve_master_int(counts_cache, demand, ops, len(placeable), deadline)
-    sheets = _decode(usage, columns, types, by_index, stock_id, usable_l, usable_w, trim)
-    return sheets, list(unplaceable), lower_bound
+    usage = _solve_master_int(
+        counts_cache, demand, ops, len(placeable), singleton_cols, deadline
+    )
+    sheets, undecoded = _decode(
+        usage, columns, types, by_index, stock_id, usable_l, usable_w, trim
+    )
+
+    # Respect inventory: keep at most ``stock.quantity`` sheets (the fullest),
+    # spilling the parts on any sheet beyond that to the next (larger) stock.
+    # Any instance the integer recovery failed to cover (e.g. on the deadline
+    # fallback) is returned too, so nothing is ever silently dropped.
+    kept, spilled = _apply_quantity_cap(sheets, stock.quantity)
+    leftover = list(unplaceable) + spilled + undecoded
+    if spilled or undecoded:
+        lower_bound = None  # not a full, proven solution on this stock size
+        # Inventory binds (or the recovery left a gap): the min-sheet integer
+        # recovery can spread parts thin across balanced sheets, so the capped
+        # subset may place fewer parts than the greedy cuts warm-start would on
+        # the same stock. Never finish worse than that warm-start -- the module's
+        # stated "integer recovery is never worse than the best heuristic"
+        # invariant -- by falling back to the cuts layout when it places more.
+        floor_sheets, floor_leftover = _cuts_floor(instances, stock, options)
+        if _placed_count(floor_sheets) > _placed_count(kept):
+            return floor_sheets, floor_leftover, None
+    return kept, leftover, lower_bound
 
 
 # --- master LP / IP --------------------------------------------------------
@@ -298,6 +342,7 @@ def _solve_master_int(
     demand: list[int],
     ops: list[int],
     max_sheets: int,
+    singleton_cols: dict[int, int],
     deadline: float,
 ) -> list[int]:
     """Integer recovery over the generated columns; return uses per column.
@@ -306,7 +351,17 @@ def _solve_master_int(
     operations. A single weighted sum encodes the lexicography -- ``big`` is
     larger than any achievable total operation count, so one fewer sheet always
     beats any operations difference (sheet count is never traded for ease).
+
+    Robust on the deadline path: the CP-SAT status is checked before any value
+    is read (reading values on an ``UNKNOWN`` result returns an uninitialized
+    buffer -- huge garbage counts that hang the decode). If no feasible
+    solution was found in the remaining budget, fall back to covering each
+    type's demand with its guaranteed singleton column -- always feasible,
+    never drops a part.
     """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.0:
+        return _fallback_usage(len(counts), demand, singleton_cols)
     model = cp_model.CpModel()
     ub = max(demand) if demand else 1
     x = [model.new_int_var(0, ub, f"x{p}") for p in range(len(counts))]
@@ -317,10 +372,29 @@ def _solve_master_int(
     big = (max(ops, default=0) + 1) * (max_sheets + 1)
     model.minimize(sum((big + ops[p]) * x[p] for p in range(len(counts))))
     solver = cp_model.CpSolver()
-    remaining = deadline - time.monotonic()
-    solver.parameters.max_time_in_seconds = max(1.0, remaining)
-    solver.solve(model)
-    return [int(solver.value(var)) for var in x]
+    solver.parameters.max_time_in_seconds = remaining
+    status = solver.solve(model)
+    if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return [int(solver.value(var)) for var in x]
+    return _fallback_usage(len(counts), demand, singleton_cols)
+
+
+def _fallback_usage(
+    n_cols: int, demand: list[int], singleton_cols: dict[int, int]
+) -> list[int]:
+    """Cover every type's demand with its singleton column. Always feasible.
+
+    Used only when the integer recovery found no solution within the deadline.
+    A type without a singleton column (should not happen for placeable types)
+    is simply left uncovered here -- :func:`_decode` then returns its instances
+    as undecoded, so they surface as unplaced rather than vanish.
+    """
+    usage = [0] * n_cols
+    for t_idx, d in enumerate(demand):
+        col = singleton_cols.get(t_idx)
+        if col is not None:
+            usage[col] += d
+    return usage
 
 
 def _column_operations(
@@ -372,6 +446,107 @@ def _split_placeable(
         else:
             unplaceable.append(inst)
     return placeable, unplaceable
+
+
+def _singleton_column(
+    t: PartType,
+    usable_l: float,
+    usable_w: float,
+    options: Options,
+    stock_grain: Grain | None,
+) -> _Column:
+    """A one-slot column placing a single ``t`` at the sheet origin.
+
+    Uses the first orientation that physically fits (float comparison, the same
+    test as :func:`_split_placeable`), so a placeable type always yields a
+    non-empty column even when the conservative DP pricer would reject a
+    tight-fitting pattern. Returns ``[]`` only if no orientation fits (the type
+    is not placeable on this stock, which the caller has already filtered out).
+    """
+    for ax, ay, rot in orientations(
+        t,
+        allow_rotation=options.allow_rotation,
+        respect_grain=options.respect_grain,
+        stock_grain=stock_grain,
+    ):
+        if ax <= usable_l + _EPS and ay <= usable_w + _EPS:
+            return [_PlacedSlot(t.index, 0.0, 0.0, ax, ay, rot)]
+    return []
+
+
+def _singleton_columns(counts_cache: list[dict[int, int]]) -> dict[int, int]:
+    """Map each type index to a column that cuts exactly one of it.
+
+    Used by the integer-recovery deadline fallback. A type's singleton may be a
+    dedicated single-part column or a seed sheet that happened to hold exactly
+    one part of that type (same ``{t: 1}`` signature); the first match wins.
+    """
+    out: dict[int, int] = {}
+    for p, cnt in enumerate(counts_cache):
+        if len(cnt) == 1:
+            (t_idx, n), = cnt.items()
+            if n == 1 and t_idx not in out:
+                out[t_idx] = p
+    return out
+
+
+def _apply_quantity_cap(
+    sheets: list[Sheet], quantity: int
+) -> tuple[list[Sheet], list[PartInstance]]:
+    """Keep at most ``quantity`` sheets (the fullest); spill the rest's parts.
+
+    colgen generates patterns without an inventory limit, so a tight stock can
+    end up over-allocated. We keep the ``quantity`` sheets that place the most
+    parts and return the instances on the dropped sheets, which the caller
+    spills to the next (larger) stock or reports unplaced -- mirroring how the
+    heuristic packers respect ``stock.quantity``.
+    """
+    if len(sheets) <= quantity:
+        return sheets, []
+    ordered = sorted(sheets, key=lambda s: len(s.placements), reverse=True)
+    kept = ordered[:quantity]
+    spilled = [p.instance for s in ordered[quantity:] for p in s.placements]
+    return kept, spilled
+
+
+def _placed_count(sheets: list[Sheet]) -> int:
+    return sum(len(s.placements) for s in sheets)
+
+
+def _cuts_floor(
+    instances: list[PartInstance], stock: Stock, options: Options
+) -> tuple[list[Sheet], list[PartInstance]]:
+    """Greedy cuts packing of ``instances`` on this one stock as a placement floor.
+
+    ``CutsStrategy`` fills each sheet greedily and respects ``stock.quantity``,
+    so its placed count is a lower bound colgen must not finish below when
+    inventory binds. Returns ``(sheets, leftover)``; ``leftover`` is every
+    instance cuts could not place (by identity).
+    """
+    sub = Plan(
+        instances=tuple(instances),
+        stocks={stock.id: stock},
+        by_material={stock.material: tuple(instances)},
+        stocks_by_material={stock.material: [stock]},
+    )
+    sol = CutsStrategy().solve(sub, options)
+    placed = {id(p.instance) for s in sol.sheets for p in s.placements}
+    leftover = [inst for inst in instances if id(inst) not in placed]
+    return list(sol.sheets), leftover
+
+
+def _is_integral(usable_l: float, usable_w: float, kerf: float, types: list[PartType]) -> bool:
+    """True iff every geometric input is an integer millimetre.
+
+    The 1 mm pricer is exact only here; for fractional geometry the conservative
+    rounding can inflate the discretized optimum above the true optimum, so the
+    lower-bound certificate must be withheld (see :func:`_solve_stock`).
+    """
+    vals = [usable_l, usable_w, kerf]
+    for t in types:
+        vals.append(t.length)
+        vals.append(t.width)
+    return all(abs(v - round(v)) <= _EPS for v in vals)
 
 
 def _counts(col: _Column) -> dict[int, int]:
@@ -449,7 +624,7 @@ def _decode(
     usable_l: float,
     usable_w: float,
     trim: float,
-) -> list[Sheet]:
+) -> tuple[list[Sheet], list[PartInstance]]:
     """Materialize the integer column usage into concrete Sheets.
 
     Each used column becomes one sheet; its slots are filled with real instances
@@ -457,6 +632,11 @@ def _decode(
     over-producing column -- become offcut). Sheets that place nothing are
     dropped. Slot coordinates are absolute, so the decoded layout matches the
     column's original valid geometry exactly.
+
+    Returns ``(sheets, undecoded)`` where ``undecoded`` is every instance the
+    usage failed to place (a deadline-fallback gap, or a type the recovery
+    under-covered). The caller spills these to the next stock / unplaced so
+    nothing is ever silently dropped.
     """
     remaining: dict[int, deque[PartInstance]] = {t.index: deque(by_index[t.index]) for t in types}
     sheets: list[Sheet] = []
@@ -477,7 +657,8 @@ def _decode(
                 )
             )
             index += 1
-    return sheets
+    undecoded = [inst for bucket in remaining.values() for inst in bucket]
+    return sheets, undecoded
 
 
 def _decode_one(col: _Column, remaining: dict[int, deque[PartInstance]]) -> list[Placement]:

@@ -52,6 +52,12 @@ from cutnest.pack.base import Placement, Sheet
 
 _EPS = 1e-6
 
+# The four sides of a region that, at the sheet's outer boundary, are true saw
+# edges. As the recovery splits the sheet, a side that lands on an internal cut
+# face is dropped from this set for the relevant child -- so a thin empty margin
+# can be told apart from a between-parts kerf sliver (see ``_is_kerf_sliver_peel``).
+_ALL_EDGES: frozenset[str] = frozenset({"left", "right", "top", "bottom"})
+
 
 class NonGuillotinableError(RuntimeError):
     """Raised when a sheet's placements can't be separated by guillotine cuts."""
@@ -116,6 +122,10 @@ class CutBranch:
     position: float  # offset from region origin along `axis`
     first: CutNode
     second: CutNode
+    # True when this branch peels an empty margin lying against a *true sheet
+    # edge* (rather than an internal cut face). Such a peel is always a real saw
+    # pass, so it is never discounted as a kerf sliver even when it is thin.
+    boundary_peel: bool = False
 
 
 CutNode = CutBranch | PartLeaf | EmptyLeaf
@@ -124,7 +134,7 @@ CutNode = CutBranch | PartLeaf | EmptyLeaf
 def build_cut_tree(sheet: Sheet) -> CutNode:
     """Recover the guillotine cut tree for a single packed sheet."""
     root = Region(0.0, 0.0, sheet.length, sheet.width)
-    return _build(root, list(sheet.placements))
+    return _build(root, list(sheet.placements), _ALL_EDGES)
 
 
 def iter_leaves(node: CutNode) -> Iterator[CutNode]:
@@ -400,12 +410,16 @@ def _count_operations(tree: CutNode, *, parent_axis: Literal["x", "y"] | None, k
 
 
 def _is_kerf_sliver_peel(branch: CutBranch, kerf: float) -> bool:
-    """True iff the branch just isolates a kerf-thin empty sliver.
+    """True iff the branch just isolates a kerf-thin empty sliver *between parts*.
 
-    Such a branch represents the trailing-side kerf strip after a
-    separating cut, not a fresh saw pass — the parent cut's own blade
-    removed that material.
+    Such a branch represents the trailing-side kerf strip after a separating
+    cut, not a fresh saw pass — the parent cut's own blade removed that
+    material. A thin empty margin against a true *sheet edge* is excluded: with
+    no neighbour on the far side, isolating it is a genuine rip, so
+    ``boundary_peel`` branches are never discounted no matter how thin.
     """
+    if branch.boundary_peel:
+        return False
     threshold = kerf + _EPS
     for child in (branch.first, branch.second):
         if not isinstance(child, EmptyLeaf):
@@ -416,7 +430,7 @@ def _is_kerf_sliver_peel(branch: CutBranch, kerf: float) -> bool:
     return False
 
 
-def _build(region: Region, placements: list[Placement]) -> CutNode:
+def _build(region: Region, placements: list[Placement], edges: frozenset[str]) -> CutNode:
     if not placements:
         return EmptyLeaf(region)
 
@@ -466,24 +480,33 @@ def _build(region: Region, placements: list[Placement]) -> CutNode:
         # deterministic across runs (and easy to reason about in tests).
         candidates.sort(key=lambda t: (-t[2], t[0]))
         side, amount, _ = candidates[0]
+        # A margin against a true sheet edge is a genuine offcut peel (real saw
+        # pass). A margin against an internal cut face is the trailing kerf of a
+        # prior separating cut. The kept sub-region's peeled side becomes an
+        # internal face for its own recursion.
+        at_edge = side in edges
         if side == "left":
             empty = EmptyLeaf(Region(region.x, region.y, amount, region.width))
             rest = Region(region.x + amount, region.y, region.length - amount, region.width)
-            return CutBranch(region, "x", amount, empty, _build(rest, placements))
+            child = _build(rest, placements, edges - {"left"})
+            return CutBranch(region, "x", amount, empty, child, boundary_peel=at_edge)
         if side == "right":
             keep = region.length - amount
             kept = Region(region.x, region.y, keep, region.width)
             empty = EmptyLeaf(Region(region.x + keep, region.y, amount, region.width))
-            return CutBranch(region, "x", keep, _build(kept, placements), empty)
+            child = _build(kept, placements, edges - {"right"})
+            return CutBranch(region, "x", keep, child, empty, boundary_peel=at_edge)
         if side == "top":
             empty = EmptyLeaf(Region(region.x, region.y, region.length, amount))
             rest = Region(region.x, region.y + amount, region.length, region.width - amount)
-            return CutBranch(region, "y", amount, empty, _build(rest, placements))
+            child = _build(rest, placements, edges - {"top"})
+            return CutBranch(region, "y", amount, empty, child, boundary_peel=at_edge)
         # side == "bottom"
         keep = region.width - amount
         kept = Region(region.x, region.y, region.length, keep)
         empty = EmptyLeaf(Region(region.x, region.y + keep, region.length, amount))
-        return CutBranch(region, "y", keep, _build(kept, placements), empty)
+        child = _build(kept, placements, edges - {"bottom"})
+        return CutBranch(region, "y", keep, child, empty, boundary_peel=at_edge)
 
     # No margins left. Either we're down to a single part that exactly
     # fills the region, or we need to split between several adjacent
@@ -491,7 +514,7 @@ def _build(region: Region, placements: list[Placement]) -> CutNode:
     if len(placements) == 1:
         return PartLeaf(region, placements[0])
 
-    branch = _best_separating_cut(region, placements)
+    branch = _best_separating_cut(region, placements, edges)
     if branch is not None:
         return branch
     raise NonGuillotinableError(
@@ -499,7 +522,9 @@ def _build(region: Region, placements: list[Placement]) -> CutNode:
     )
 
 
-def _best_separating_cut(region: Region, placements: list[Placement]) -> CutBranch | None:
+def _best_separating_cut(
+    region: Region, placements: list[Placement], edges: frozenset[str]
+) -> CutBranch | None:
     """Pick the separating cut whose sub-regions allow the biggest next peel.
 
     Enumerates every valid guillotine cut on both axes, scores each by
@@ -528,12 +553,18 @@ def _best_separating_cut(region: Region, placements: list[Placement]) -> CutBran
         return None
     candidates.sort(key=lambda c: (c[0], c[1], c[2]))
     plan = candidates[0][3]
+    # The cut face is internal: the first (left/top) sub-region's far side and
+    # the second (right/bottom) sub-region's near side are no longer sheet edges.
+    if plan.axis == "x":
+        first_edges, second_edges = edges - {"right"}, edges - {"left"}
+    else:
+        first_edges, second_edges = edges - {"bottom"}, edges - {"top"}
     return CutBranch(
         region,
         plan.axis,
         plan.local,
-        _build(plan.first_region, plan.first_side),
-        _build(plan.second_region, plan.second_side),
+        _build(plan.first_region, plan.first_side, first_edges),
+        _build(plan.second_region, plan.second_side, second_edges),
     )
 
 

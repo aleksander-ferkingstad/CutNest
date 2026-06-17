@@ -207,8 +207,9 @@ Make the axes first-class and serve `guillotine + ease` cleanly.
   layouts decode back to their exact valid geometry — no re-flow. This is what
   lets the seeds come from any packer safely.
 - Registered as the opt-in `colgen` engine (gated on the `ortools` extra);
-  `--orsat-budget SECONDS` now adds **colgen** to the ranking. `orsat`
-  (monolithic CP-SAT) stays reachable via `--force-strategy orsat`.
+  `--deep-budget SECONDS` adds **colgen** to the ranking (`--orsat-budget`
+  remains as a deprecated alias). The monolithic CP-SAT `orsat` engine has
+  since been **removed** outright — colgen supersedes it.
 - CLI prints the certificate: *"optimality: proven optimal (N sheets)"* or
   *"lower bound M (gap …)"*.
 - **Verified** (all 11 bench projects, valid guillotine geometry, all parts
@@ -228,11 +229,9 @@ than a shelf packer like `cuts`, which leaves a near-full recovered sheet.
 Result: colgen now wins the rank only when it actually **saves a sheet** (e.g.
 huge-job 96 < 97), not when it merely shaves saw setups at the cost of
 fragmenting a 4K-NOK panel. On the cutlistevo demo (5 sheets either way) `cuts`
-correctly wins both objectives. The `--orsat-budget` run no longer shows a
-progress bar: colgen terminates on convergence well inside its budget on real
-jobs, so the bar only flickered; the wall-clock CP-SAT time bar was removed too
-(it was unreachable on the colgen path). A long unconverged run could warrant a
-real per-iteration log later.
+correctly wins both objectives. The `--deep-budget` run shows a timed
+elapsed/total progress bar while colgen runs in a background thread; colgen
+usually converges well inside its budget on real jobs.
 
 Deferred from Phase 2: the pricer is **two-stage**, so colgen only *generates*
 two-stage columns (it uses n-stage seeds but can't search deeper itself).
@@ -301,10 +300,21 @@ guillotine layouts a panel-saw optimizer (e.g. CutListEvo) uses. Closing both:
 | --- | --- |
 | `cuts.py` (beam shelf) | **Keep.** The `(guillotine, ease)` default and the CG warm-start/column seed. |
 | `waste.py` + curated `rect-*` | Keep as the interim `(guillotine, yield)` pool until Phase 2; then warm-start/fallback for CG. |
-| `orsat.py` (monolithic CP-SAT) | **Retire the engine** in Phase 2; CP-SAT survives only as an optional single-sheet pricer. Opt-in placeholder until then. |
-| `metrics.py` ease/reuse keys | Reframed as the `ease` / `yield` secondary keys. |
-| `cut_tree.py` | Keep; the guillotine ease-metric + (later) pattern-ease source. |
+| `orsat.py` (monolithic CP-SAT) | **Removed.** colgen superseded it; the budget flag is now `--deep-budget` (`--orsat-budget` kept as a deprecated alias). |
+| `metrics.py` ease/reuse keys | Reframed as the `ease` / `yield` secondary keys; primary switches to **total cost** when every stock is priced. |
+| `cut_tree.py` | Keep; the guillotine ease-metric + (later) pattern-ease source. Kerf-sliver discount is boundary-aware (a thin offcut at a sheet edge still counts as a cut). |
 | `--tiebreak` flag | Renamed `--objective` (ease\|yield). |
+
+> **Soundness note (post-review hardening).** colgen now: respects
+> `stock.quantity` (spills overflow to the next stock, never emits more sheets
+> than owned); never silently drops a part (uncovered/over-capacity parts are
+> returned unplaced); checks the CP-SAT status before reading the integer
+> recovery (a deadline cutoff falls back to a feasible singleton cover instead
+> of garbage); and reports the LP lower bound **only** for single-stock-size
+> materials with integer-mm geometry that were fully placed — so the *"proven
+> optimal"* certificate can no longer be spuriously claimed. A
+> `pack/validate.py` oracle enforces all of these (geometry, accounting,
+> inventory, guillotine, bound) over every strategy in the test suite + a fuzzer.
 
 ## 7. Risks & open decisions
 
