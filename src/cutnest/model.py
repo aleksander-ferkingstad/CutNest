@@ -72,6 +72,18 @@ class Part(BaseModel):
             return {"length": float(v), "width": float(v)}
         return v
 
+    @property
+    def primary_material(self) -> str | None:
+        if self.stock is None:
+            return None
+        return self.stock.split("|")[0].strip()
+
+    @property
+    def compatible_materials(self) -> list[str]:
+        if self.stock is None:
+            return []
+        return [m.strip() for m in self.stock.split("|") if m.strip()]
+
 
 class Assembly(BaseModel):
     """A logical group of parts that belong together (e.g. one cabinet)."""
@@ -90,6 +102,18 @@ class Assembly(BaseModel):
         if not v:
             raise ValueError("assembly must contain at least one part")
         return v
+
+    @property
+    def primary_material(self) -> str | None:
+        if self.stock is None:
+            return None
+        return self.stock.split("|")[0].strip()
+
+    @property
+    def compatible_materials(self) -> list[str]:
+        if self.stock is None:
+            return []
+        return [m.strip() for m in self.stock.split("|") if m.strip()]
 
 
 class Target(BaseModel):
@@ -172,6 +196,43 @@ class Options(BaseModel):
         return self
 
 
+def _validate_part_fits(
+    p: "Part",
+    aid: str,
+    primary: str,
+    stocks: dict[str, "Stock"],
+    trim: float,
+    options: "Options",
+) -> None:
+    pool = [s for s in stocks.values() if s.material == primary]
+    final_l = p.length + (p.oversize.length * 2 if p.oversize else 0.0)
+    final_w = p.width + (p.oversize.width * 2 if p.oversize else 0.0)
+    fits = any(
+        (final_l <= stk.length - 2 * trim and final_w <= stk.width - 2 * trim)
+        or (
+            options.allow_rotation
+            and final_l <= stk.width - 2 * trim
+            and final_w <= stk.length - 2 * trim
+        )
+        for stk in pool
+    )
+    if not fits:
+        best = max(pool, key=lambda s: s.length * s.width, default=None)
+        if best is None:
+            raise ValueError(
+                f"part {p.name!r} in assembly {aid!r} references unknown material {primary!r}"
+            )
+        usable_l = best.length - 2 * trim
+        usable_w = best.width - 2 * trim
+        raise ValueError(
+            f"part {p.name!r} in assembly {aid!r} "
+            f"({final_l}x{final_w}) does not fit on stock "
+            f"with material {primary!r} "
+            f"(largest: {best.length}x{best.width}, "
+            f"usable {usable_l}x{usable_w} after trim_edge={trim})"
+        )
+
+
 class Project(BaseModel):
     """Full parsed `cutlist.toml`."""
 
@@ -210,41 +271,40 @@ class Project(BaseModel):
                     f"({stk.length}x{stk.width})"
                 )
 
+        known_materials = {s.material for s in self.stock.values()}
+
         for aid, asm in self.assembly.items():
             for p in asm.parts:
-                stock_id = p.stock or asm.stock
-                if stock_id is None:
+                primary = p.primary_material or asm.primary_material
+                if primary is None:
                     raise ValueError(
                         f"part {p.name!r} in assembly {aid!r} has no stock "
                         f"(no per-part stock and no assembly default)"
                     )
-                if stock_id not in self.stock:
-                    raise ValueError(
-                        f"part {p.name!r} in assembly {aid!r} references unknown stock {stock_id!r}"
-                    )
-                stk = self.stock[stock_id]
-                usable_l = stk.length - 2 * trim
-                usable_w = stk.width - 2 * trim
-                final_l = p.length + (p.oversize.length * 2 if p.oversize else 0.0)
-                final_w = p.width + (p.oversize.width * 2 if p.oversize else 0.0)
-                fits = (final_l <= usable_l and final_w <= usable_w) or (
-                    self.options.allow_rotation and final_l <= usable_w and final_w <= usable_l
-                )
-                if not fits:
-                    raise ValueError(
-                        f"part {p.name!r} in assembly {aid!r} "
-                        f"({final_l}x{final_w}) does not fit on stock "
-                        f"{stock_id!r} ({stk.length}x{stk.width}, "
-                        f"usable {usable_l}x{usable_w} after trim_edge={trim})"
-                    )
+                mats = p.compatible_materials if p.stock else asm.compatible_materials
+                for mat in mats:
+                    if mat not in known_materials:
+                        raise ValueError(
+                            f"part {p.name!r} in assembly {aid!r} references "
+                            f"unknown material {mat!r}"
+                        )
+                _validate_part_fits(p, aid, primary, self.stock, trim, self.options)
         return self
 
-    def resolved_stock_for(self, assembly_id: str, part: Part) -> Stock:
-        """Return the `Stock` a part will actually be cut from."""
+    def stocks_for_material(self, material: str) -> list[Stock]:
+        """All stock entries whose `material` field equals `material`."""
+        return [s for s in self.stock.values() if s.material == material]
+
+    def stocks_for(self, assembly_id: str, part: Part) -> list[Stock]:
+        """Stock pool for a part (all entries sharing the part's primary material)."""
         asm = self.assembly[assembly_id]
-        stock_id = part.stock or asm.stock
-        assert stock_id is not None, "guaranteed by validator"
-        return self.stock[stock_id]
+        primary = part.primary_material or asm.primary_material
+        assert primary is not None, "guaranteed by validator"
+        return self.stocks_for_material(primary)
+
+    def resolved_stock_for(self, assembly_id: str, part: Part) -> Stock:
+        """Return the first stock in the material pool for this part."""
+        return self.stocks_for(assembly_id, part)[0]
 
     @property
     def targets(self) -> list[Target]:

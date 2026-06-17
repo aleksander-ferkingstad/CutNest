@@ -32,14 +32,24 @@ from cutnest.pack.base import Placement, Sheet, Solution, Strategy
 from cutnest.pack.cut_tree import NonGuillotinableError, largest_offcut_per_sheet
 
 
-def _sub_plan(instances: list[PartInstance], stocks: dict) -> Plan:
-    by_stock: dict[str, list[PartInstance]] = defaultdict(list)
+def _sub_plan(
+    instances: list[PartInstance],
+    stocks: dict,
+    stocks_by_material: dict | None = None,
+) -> Plan:
+    by_material: dict[str, list[PartInstance]] = defaultdict(list)
     for inst in instances:
-        by_stock[inst.stock_id].append(inst)
+        by_material[inst.material].append(inst)
+    if stocks_by_material is None:
+        sbm: dict = defaultdict(list)
+        for stk in stocks.values():
+            sbm[stk.material].append(stk)
+        stocks_by_material = dict(sbm)
     return Plan(
         instances=tuple(instances),
         stocks=stocks,
-        by_stock={sid: tuple(parts) for sid, parts in by_stock.items()},
+        by_material={mat: tuple(parts) for mat, parts in by_material.items()},
+        stocks_by_material=stocks_by_material,
     )
 
 
@@ -94,27 +104,28 @@ def _fill_stubs(
         if not remaining:
             break
 
-        matching = [inst for inst in remaining if inst.stock_id == stub_sheet.stock_id]
+        original_stock = stocks[stub_sheet.stock_id]
+        stub_material = original_stock.material
+        matching = [inst for inst in remaining if inst.material == stub_material]
         if not matching:
             continue
 
-        original_stock = stocks[stub_sheet.stock_id]
         stub_id = f"__stub_{stub_sheet.stock_id}_{stub_sheet.index}"
 
         stub_stock = Stock.model_validate({
             "id": stub_id,
-            "material": original_stock.material,
+            "material": stub_id,  # unique key so inner packer routes only to this stub
             "length": region.length,
             "width": region.width,
             "thickness": original_stock.thickness,
             "quantity": 1,
         })
 
-        # Remap stock_id so the packer routes instances to the stub stock
+        # Remap material so the inner packer routes instances to the stub stock
         remap: dict[PartInstance, PartInstance] = {}
         remapped: list[PartInstance] = []
         for inst in matching:
-            r = replace(inst, stock_id=stub_id)
+            r = replace(inst, material=stub_id)
             remap[r] = inst
             remapped.append(r)
 
@@ -181,7 +192,7 @@ class PrototypeFirstStrategy:
         if not proto_insts:
             return self._inner.solve(plan, options)
 
-        proto_sol = self._inner.solve(_sub_plan(proto_insts, plan.stocks), options)
+        proto_sol = self._inner.solve(_sub_plan(proto_insts, plan.stocks, plan.stocks_by_material), options)
 
         # Fill remaining space on proto sheets with bulk parts
         proto_sheets, remaining_bulk = _fill_stubs(
@@ -200,7 +211,7 @@ class PrototypeFirstStrategy:
         for sheet in proto_sheets:
             offsets[sheet.stock_id] = max(offsets[sheet.stock_id], sheet.index + 1)
 
-        bulk_sol = self._inner.solve(_sub_plan(remaining_bulk, plan.stocks), options)
+        bulk_sol = self._inner.solve(_sub_plan(remaining_bulk, plan.stocks, plan.stocks_by_material), options)
         overflow_sheets = _offset_sheets(bulk_sol.sheets, offsets)
         all_unplaced = list(proto_sol.unplaced) + list(bulk_sol.unplaced)
 

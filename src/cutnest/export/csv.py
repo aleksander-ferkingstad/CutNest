@@ -127,7 +127,7 @@ def _iter_unplaced_rows(solution: Solution) -> Iterator[tuple[str, ...]]:
         assembly, copy, part_id, part_name, native_l, native_w, grain = _instance_tail(inst)
         yield (
             "unplaced",
-            inst.stock_id,
+            inst.material,
             assembly,
             copy,
             part_id,

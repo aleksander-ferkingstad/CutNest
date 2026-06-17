@@ -44,7 +44,7 @@ def _inst(idx: int, length: float, width: float) -> PartInstance:
         target_index=idx,
         part_id=idx,
         part_name=f"p{idx}",
-        stock_id=_STOCK.id,
+        material=_STOCK.material,
         length=length,
         width=width,
     )
@@ -249,7 +249,8 @@ def _build_plan_with(instances: tuple[PartInstance, ...], stock: Stock) -> Plan:
     return Plan(
         instances=instances,
         stocks={stock.id: stock},
-        by_stock={stock.id: instances},
+        by_material={stock.material: instances},
+        stocks_by_material={stock.material: [stock]},
     )
 
 

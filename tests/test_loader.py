@@ -49,7 +49,7 @@ def test_oversize_int_normalizes_to_pair() -> None:
 def test_per_part_stock_override() -> None:
     project = load_project(FULL_SAMPLE)
     back = next(p for p in project.assembly["60cm-cabinet"].parts if p.name == "back")
-    assert back.stock == "hardboard-6mm"
+    assert back.stock == "hardboard"
     resolved = project.resolved_stock_for("60cm-cabinet", back)
     assert resolved.id == "hardboard-6mm"
 
@@ -65,7 +65,7 @@ def test_default_stock_used_when_part_has_none() -> None:
 @pytest.mark.parametrize(
     ("fixture", "needle"),
     [
-        ("missing_stock.toml", "unknown stock"),
+        ("missing_stock.toml", "unknown material"),
         ("part_too_big.toml", "does not fit"),
         ("no_resolvable_stock.toml", "no stock"),
         ("zero_quantity.toml", "greater than 0"),

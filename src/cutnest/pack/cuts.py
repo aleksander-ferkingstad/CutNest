@@ -141,19 +141,23 @@ class CutsStrategy:
         _warn_unsupported(options)
         sheets_combined: list[Sheet] = []
         unplaced_combined: list[PartInstance] = []
-        for stock_id, instances in plan.by_stock.items():
-            stock = plan.stocks[stock_id]
-            sheets, leftover = _shelf_pack_stock(
-                stock_id=stock_id,
-                sheet_length=stock.length,
-                sheet_width=stock.width,
-                available=stock.quantity,
-                instances=list(instances),
-                options=options,
-                stock_grain=stock.grain,
-            )
-            sheets_combined.extend(sheets)
-            unplaced_combined.extend(leftover)
+        for material, instances in plan.by_material.items():
+            pool = sorted(plan.stocks_by_material[material], key=lambda s: s.length * s.width)
+            remaining = list(instances)
+            for stock in pool:
+                if not remaining:
+                    break
+                sheets, remaining = _shelf_pack_stock(
+                    stock_id=stock.id,
+                    sheet_length=stock.length,
+                    sheet_width=stock.width,
+                    available=stock.quantity,
+                    instances=remaining,
+                    options=options,
+                    stock_grain=stock.grain,
+                )
+                sheets_combined.extend(sheets)
+            unplaced_combined.extend(remaining)
         return Solution(
             strategy=self.name,
             sheets=tuple(sheets_combined),

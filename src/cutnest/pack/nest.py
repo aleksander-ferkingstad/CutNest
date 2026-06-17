@@ -58,20 +58,24 @@ class NestStrategy:
     def solve(self, plan: Plan, options: Options) -> Solution:
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
-        for stock_id, instances in plan.by_stock.items():
-            stock = plan.stocks[stock_id]
-            sheets, unplaced = _nest_stock(
-                stock_id=stock_id,
-                sheet_length=stock.length,
-                sheet_width=stock.width,
-                quantity=stock.quantity,
-                trim=options.trim_edge,
-                instances=list(instances),
-                options=options,
-                stock_grain=stock.grain,
-            )
-            all_sheets.extend(sheets)
-            all_unplaced.extend(unplaced)
+        for material, instances in plan.by_material.items():
+            pool = sorted(plan.stocks_by_material[material], key=lambda s: s.length * s.width)
+            remaining = list(instances)
+            for stock in pool:
+                if not remaining:
+                    break
+                sheets, remaining = _nest_stock(
+                    stock_id=stock.id,
+                    sheet_length=stock.length,
+                    sheet_width=stock.width,
+                    quantity=stock.quantity,
+                    trim=options.trim_edge,
+                    instances=remaining,
+                    options=options,
+                    stock_grain=stock.grain,
+                )
+                all_sheets.extend(sheets)
+            all_unplaced.extend(remaining)
 
         reindexed = [
             Sheet(

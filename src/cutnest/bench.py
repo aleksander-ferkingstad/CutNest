@@ -184,10 +184,10 @@ def _run_strategy(
 
 
 def _project_parts_total(project_path: Path) -> int:
-    """How many `PartInstance`s the project expands to (sum across stocks)."""
+    """How many `PartInstance`s the project expands to (sum across materials)."""
     project = load_project(project_path)
     plan = expand(project)
-    return sum(len(parts) for parts in plan.by_stock.values())
+    return sum(len(parts) for parts in plan.by_material.values())
 
 
 def run_benchmarks(

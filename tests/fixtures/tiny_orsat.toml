@@ -10,7 +10,7 @@ thickness = 18
 quantity  = 2
 
 [assembly.box]
-stock = "sheet"
+stock = "plywood"
 quantity = 1
 parts = [
     { name = "side",   length = 700, width = 600, quantity = 4 },

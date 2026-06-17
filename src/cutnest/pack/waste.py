@@ -43,7 +43,7 @@ _InputOrder = Callable[[list[PartInstance]], list[PartInstance]]
 
 
 def _order_native(instances: list[PartInstance]) -> list[PartInstance]:
-    """Preserve the caller's order (i.e. ``Plan.by_stock`` iteration order)."""
+    """Preserve the caller's order (i.e. ``Plan.by_material`` iteration order)."""
     return list(instances)
 
 
@@ -77,21 +77,24 @@ class RectpackStrategy:
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
 
-        for stock_id, instances in plan.by_stock.items():
-            stock = plan.stocks[stock_id]
-            ordered = self.input_order(list(instances))
-            sheets, unplaced = _pack_stock(
-                stock_id,
-                stock.length,
-                stock.width,
-                stock.quantity,
-                ordered,
-                options,
-                pack_algo=self.pack_algo,
-                stock_grain=stock.grain,
-            )
-            all_sheets.extend(sheets)
-            all_unplaced.extend(unplaced)
+        for material, instances in plan.by_material.items():
+            pool = sorted(plan.stocks_by_material[material], key=lambda s: s.length * s.width)
+            remaining = self.input_order(list(instances))
+            for stock in pool:
+                if not remaining:
+                    break
+                sheets, remaining = _pack_stock(
+                    stock.id,
+                    stock.length,
+                    stock.width,
+                    stock.quantity,
+                    remaining,
+                    options,
+                    pack_algo=self.pack_algo,
+                    stock_grain=stock.grain,
+                )
+                all_sheets.extend(sheets)
+            all_unplaced.extend(remaining)
 
         return Solution(
             strategy=self.name,

@@ -7,7 +7,7 @@ units = "mm"
 # 96 parts, 6 unique sizes, single 2440x2000 stock at qty 5.
 
 [stock.sheet]
-material  = "plywood"
+material  = "sheet"
 length    = 2440
 width     = 2000
 thickness = 18

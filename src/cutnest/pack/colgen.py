@@ -127,19 +127,24 @@ class ColgenStrategy:
         # so the whole certificate is withheld (None) -- never claim optimality
         # we didn't prove.
         bounds: list[int | None] = []
-        for stock_id, instances in plan.by_stock.items():
-            stock = plan.stocks[stock_id]
-            sheets, unplaced, lb = _solve_stock(
-                stock_id=stock_id,
-                stock=stock,
-                instances=list(instances),
-                options=options,
-                seed_sheets=seed_by_stock.get(stock_id, []),
-                deadline=time.monotonic() + budget,
-            )
-            all_sheets.extend(sheets)
-            all_unplaced.extend(unplaced)
-            bounds.append(lb)
+        deadline = time.monotonic() + budget
+        for material, instances in plan.by_material.items():
+            pool = sorted(plan.stocks_by_material[material], key=lambda s: s.length * s.width)
+            remaining = list(instances)
+            for stock in pool:
+                if not remaining:
+                    break
+                sheets, remaining, lb = _solve_stock(
+                    stock_id=stock.id,
+                    stock=stock,
+                    instances=remaining,
+                    options=options,
+                    seed_sheets=seed_by_stock.get(stock.id, []),
+                    deadline=deadline,
+                )
+                all_sheets.extend(sheets)
+                bounds.append(lb)
+            all_unplaced.extend(remaining)
         total_lb: int | None = (
             sum(b for b in bounds if b is not None)
             if bounds and all(b is not None for b in bounds)

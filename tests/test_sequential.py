@@ -16,7 +16,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def _project(assemblies: dict[str, Any], options: dict[str, Any] | None = None) -> Project:
-    stock = {"s": {"material": "ply", "length": 2440, "width": 1220, "thickness": 18, "quantity": 20}}
+    stock = {"s": {"material": "s", "length": 2440, "width": 1220, "thickness": 18, "quantity": 20}}
     return Project.model_validate({
         "project": {"name": "t", "units": "mm"},
         "stock": stock,

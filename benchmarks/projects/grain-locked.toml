@@ -11,7 +11,7 @@ units = "mm"
 # packer pre-rotates locked parts and disables global rectpack rotation.
 
 [stock.oak-18mm]
-material  = "oak"
+material  = "oak-18mm"
 length    = 2440
 width     = 1220
 thickness = 18

@@ -16,7 +16,7 @@ def _project(
     return Project.model_validate(
         {
             "project": {"name": "t", "units": "mm"},
-            "stock": {"s": {"material": "ply", "thickness": 18.0, **stock}},
+            "stock": {"s": {"material": "s", "thickness": 18.0, **stock}},
             "assembly": {"a": {"stock": "s", "parts": parts}},
             "options": {"cut_method": "free", **options},
         }

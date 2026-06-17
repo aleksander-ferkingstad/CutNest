@@ -34,7 +34,7 @@ units = "mm"
 # against it. Fixing the waste kerf model is tracked in Phase 0.
 
 [stock.exact-fit-stock]
-material  = "mdf"
+material  = "exact-fit-stock"
 length    = 1004
 width     = 1004
 thickness = 18

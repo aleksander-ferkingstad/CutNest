@@ -279,7 +279,7 @@ def test_cli_dxf_flag_writes_files(tmp_path: Path) -> None:
 
     result = runner.invoke(
         main,
-        [str(SAMPLE_CUTLIST), "-o", str(pdf), "--dxf", str(out_dir)],
+        ["-p", str(SAMPLE_CUTLIST), "-o", str(pdf), "--dxf", str(out_dir)],
     )
 
     assert result.exit_code == 0, result.output

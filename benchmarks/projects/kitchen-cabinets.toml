@@ -10,7 +10,7 @@ units = "mm"            # only "mm" is supported for now; other units will
 # Use a separate block per material/thickness (e.g. "stock.birch-12mm").
 
 [stock.plywood-18mm]
-material  = "plywood"
+material  = "plywood-18mm"
 length    = 2420
 width     = 1200
 thickness = 18
@@ -19,7 +19,7 @@ quantity  = 10
 # cost    = 450         # optional: per-sheet cost, surfaced in CLI summary
 
 [stock.hardboard-6mm]
-material  = "hardboard"
+material  = "hardboard-6mm"
 length    = 2440
 width     = 1220
 thickness = 6

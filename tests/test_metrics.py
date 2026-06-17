@@ -38,7 +38,7 @@ def _project(
 ) -> Project:
     """Minimal one-stock / one-assembly / one-target Project."""
     stock_spec: dict[str, Any] = {
-        "material": "ply",
+        "material": "s",
         "length": stock_length,
         "width": stock_width,
         "thickness": 18.0,
@@ -63,7 +63,7 @@ def _placement(x: float, y: float, length: float, width: float) -> Placement:
         target_index=0,
         part_id=0,
         part_name="x",
-        stock_id="s",
+        material="s",
         length=length,
         width=width,
     )

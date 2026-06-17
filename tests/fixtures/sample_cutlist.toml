@@ -47,7 +47,7 @@ quantity  = 6        # 3 drawer bottoms per cabinet need more sheets than
 # a single number (applied to both axes) or { length = N, width = N }.
 
 [assembly.60cm-cabinet]
-stock = "plywood-18mm"
+stock = "plywood"
 quantity = 5
 # Carcass: 600 W x 720 H x 600 D (external).
 # Drawer stack: small (100) + medium (180) + large (280) = 560 mm of drawer
@@ -63,21 +63,21 @@ parts = [
     # --- drawers: small (top), medium (middle), large (bottom) ---
     { id =  5, name = "small drawer side", length = 550, width = 100, quantity = 2 },
     { id =  6, name = "small drawer F/B",  length = 484, width = 100, quantity = 2 },
-    { id =  7, name = "small drawer btm",  length = 550, width = 520, quantity = 1, stock = "hardboard-6mm" },
+    { id =  7, name = "small drawer btm",  length = 550, width = 520, quantity = 1, stock = "hardboard" },
     { id =  8, name = "small drawer face", length = 596, width = 118, quantity = 1 },
     { id =  9, name = "med drawer side",   length = 550, width = 180, quantity = 2 },
     { id = 10, name = "med drawer F/B",    length = 484, width = 180, quantity = 2 },
-    { id = 11, name = "med drawer btm",    length = 550, width = 520, quantity = 1, stock = "hardboard-6mm" },
+    { id = 11, name = "med drawer btm",    length = 550, width = 520, quantity = 1, stock = "hardboard" },
     { id = 12, name = "med drawer face",   length = 596, width = 198, quantity = 1 },
     { id = 13, name = "large drawer side", length = 550, width = 280, quantity = 2 },
     { id = 14, name = "large drawer F/B",  length = 484, width = 280, quantity = 2 },
-    { id = 15, name = "large drawer btm",  length = 550, width = 520, quantity = 1, stock = "hardboard-6mm" },
+    { id = 15, name = "large drawer btm",  length = 550, width = 520, quantity = 1, stock = "hardboard" },
     { id = 16, name = "large drawer face", length = 596, width = 298, quantity = 1 },
-    #{ id = 17, name = "back",              length = 720, width = 600, quantity = 1, stock = "hardboard-6mm" },
+    #{ id = 17, name = "back",              length = 720, width = 600, quantity = 1, stock = "hardboard" },
 ]
 
 [assembly.80cm-cabinet]
-stock = "plywood-18mm"
+stock = "plywood"
 quantity = 3
 # Carcass: 800 W x 720 H x 600 D. Drawer box: 720 W x 550 D (~22 mm
 # runner clearance each side), inner F/B = 720 - 36 = 684. Face is
@@ -90,23 +90,23 @@ parts = [
     # --- drawers: small (top), medium (middle), large (bottom) ---
     { id =  5, name = "small drawer side", length = 550, width = 100, quantity = 2 },
     { id =  6, name = "small drawer F/B",  length = 684, width = 100, quantity = 2 },
-    { id =  7, name = "small drawer btm",  length = 720, width = 550, quantity = 1, stock = "hardboard-6mm" },
+    { id =  7, name = "small drawer btm",  length = 720, width = 550, quantity = 1, stock = "hardboard" },
     { id =  8, name = "small drawer face", length = 796, width = 118, quantity = 1 },
     { id =  9, name = "med drawer side",   length = 550, width = 180, quantity = 2 },
     { id = 10, name = "med drawer F/B",    length = 684, width = 180, quantity = 2 },
-    { id = 11, name = "med drawer btm",    length = 720, width = 550, quantity = 1, stock = "hardboard-6mm" },
+    { id = 11, name = "med drawer btm",    length = 720, width = 550, quantity = 1, stock = "hardboard" },
     { id = 12, name = "med drawer face",   length = 796, width = 198, quantity = 1 },
     { id = 13, name = "large drawer side", length = 550, width = 280, quantity = 2 },
     { id = 14, name = "large drawer F/B",  length = 684, width = 280, quantity = 2 },
-    { id = 15, name = "large drawer btm",  length = 720, width = 550, quantity = 1, stock = "hardboard-6mm" },
+    { id = 15, name = "large drawer btm",  length = 720, width = 550, quantity = 1, stock = "hardboard" },
     { id = 16, name = "large drawer face", length = 796, width = 298, quantity = 1 },
-    #{ id = 17, name = "back",              length = 720, width = 800, quantity = 1, stock = "hardboard-6mm" },
+    #{ id = 17, name = "back",              length = 720, width = 800, quantity = 1, stock = "hardboard" },
     # example of an oversize cut (2 mm extra all round, trimmed flush later):
     #{ id = 18, name = "door",              length = 720, width = 396, quantity = 1, oversize = 2 },
 ]
 
 [assembly.60cm-tall-cabinet]
-stock = "plywood-18mm"
+stock = "plywood"
 quantity = 4
 # Floor-to-ceiling pantry/larder: 600 W x 2380 H x 600 D (external).
 # 2380 mm tall side panels are near the limit of a 2420 mm plywood
@@ -119,7 +119,7 @@ parts = [
     { id =  3, name = "bottom panel", length =  600, width = 574, quantity = 1 },
     { id =  4, name = "shelf",        length =  600, width = 574, quantity = 4 },
     { id =  5, name = "back brace",   length =  100, width = 564, quantity = 3 },
-    #{ id =  6, name = "back",        length = 2380, width = 600, quantity = 1, stock = "hardboard-6mm" },
+    #{ id =  6, name = "back",        length = 2380, width = 600, quantity = 1, stock = "hardboard" },
 ]
 
 

@@ -96,7 +96,7 @@ def test_respect_grain_locks_orientation_in_cuts() -> None:
         target_index=0,
         part_id=1,
         part_name="locked",
-        stock_id=stock.id,
+        material=stock.material,
         length=300.0,
         width=600.0,
         grain="width",
@@ -108,7 +108,7 @@ def test_respect_grain_locks_orientation_in_cuts() -> None:
         target_index=0,
         part_id=2,
         part_name="aligned",
-        stock_id=stock.id,
+        material=stock.material,
         length=300.0,
         width=600.0,
         grain="length",
@@ -117,7 +117,8 @@ def test_respect_grain_locks_orientation_in_cuts() -> None:
     plan = Plan(
         instances=instances,
         stocks={stock.id: stock},
-        by_stock={stock.id: instances},
+        by_material={stock.material: instances},
+        stocks_by_material={stock.material: [stock]},
     )
     options = Options(allow_rotation=True, respect_grain=True, kerf=0.0)
     solution = CutsStrategy().solve(plan, options)
@@ -143,7 +144,7 @@ def test_trim_edge_shrinks_usable_area_in_cuts() -> None:
         target_index=0,
         part_id=1,
         part_name="p",
-        stock_id=stock.id,
+        material=stock.material,
         length=200.0,
         width=200.0,
     )
@@ -151,7 +152,8 @@ def test_trim_edge_shrinks_usable_area_in_cuts() -> None:
     plan = Plan(
         instances=instances,
         stocks={stock.id: stock},
-        by_stock={stock.id: instances},
+        by_material={stock.material: instances},
+        stocks_by_material={stock.material: [stock]},
     )
     options = Options(allow_rotation=True, trim_edge=20.0, kerf=0.0)
     solution = CutsStrategy().solve(plan, options)
@@ -187,7 +189,7 @@ def test_kerf_lives_between_parts_not_on_each_part() -> None:
         target_index=0,
         part_id=1,
         part_name="p",
-        stock_id=stock.id,
+        material=stock.material,
         length=300.0,
         width=200.0,
     )
@@ -195,7 +197,8 @@ def test_kerf_lives_between_parts_not_on_each_part() -> None:
     plan = Plan(
         instances=instances,
         stocks={stock.id: stock},
-        by_stock={stock.id: instances},
+        by_material={stock.material: instances},
+        stocks_by_material={stock.material: [stock]},
     )
     options = Options(allow_rotation=False, kerf=10.0)
     solution = CutsStrategy().solve(plan, options)
@@ -225,14 +228,15 @@ def test_single_part_does_not_reserve_kerf_at_sheet_edge() -> None:
         target_index=0,
         part_id=1,
         part_name="p",
-        stock_id=stock.id,
+        material=stock.material,
         length=1000.0,  # exactly the sheet length
         width=400.0,
     )
     plan = Plan(
         instances=(inst,),
         stocks={stock.id: stock},
-        by_stock={stock.id: (inst,)},
+        by_material={stock.material: (inst,)},
+        stocks_by_material={stock.material: [stock]},
     )
     options = Options(allow_rotation=False, kerf=10.0)
     solution = CutsStrategy().solve(plan, options)
@@ -294,7 +298,7 @@ def test_shelf_pack_random_parts_form_valid_shelves(
             target_index=0,
             part_id=i,
             part_name=f"p{i}",
-            stock_id=_STOCK.id,
+            material=_STOCK.material,
             length=length,
             width=width,
         )
@@ -303,7 +307,8 @@ def test_shelf_pack_random_parts_form_valid_shelves(
     plan = Plan(
         instances=instances,
         stocks={_STOCK.id: _STOCK},
-        by_stock={_STOCK.id: instances},
+        by_material={_STOCK.material: instances},
+        stocks_by_material={_STOCK.material: [_STOCK]},
     )
     options = Options(allow_rotation=allow_rotation, kerf=2.0)
     solution = CutsStrategy().solve(plan, options)

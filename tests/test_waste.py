@@ -137,7 +137,7 @@ def test_respect_grain_locks_orientation_in_waste() -> None:
         target_index=0,
         part_id=1,
         part_name="locked",
-        stock_id=stock.id,
+        material=stock.material,
         length=300.0,
         width=600.0,
         grain="width",
@@ -145,7 +145,8 @@ def test_respect_grain_locks_orientation_in_waste() -> None:
     plan = Plan(
         instances=(inst,),
         stocks={stock.id: stock},
-        by_stock={stock.id: (inst,)},
+        by_material={stock.material: (inst,)},
+        stocks_by_material={stock.material: [stock]},
     )
     options = Options(allow_rotation=True, respect_grain=True, kerf=0.0)
     solution = WasteStrategy().solve(plan, options)
@@ -174,7 +175,7 @@ def test_respect_grain_off_does_not_force_rotation() -> None:
         target_index=0,
         part_id=1,
         part_name="free",
-        stock_id=stock.id,
+        material=stock.material,
         length=300.0,
         width=600.0,
         grain="width",
@@ -182,7 +183,8 @@ def test_respect_grain_off_does_not_force_rotation() -> None:
     plan = Plan(
         instances=(inst,),
         stocks={stock.id: stock},
-        by_stock={stock.id: (inst,)},
+        by_material={stock.material: (inst,)},
+        stocks_by_material={stock.material: [stock]},
     )
     options = Options(allow_rotation=True, respect_grain=False, kerf=0.0)
     solution = WasteStrategy().solve(plan, options)
@@ -205,7 +207,7 @@ def test_trim_edge_shrinks_usable_area_in_waste() -> None:
         target_index=0,
         part_id=1,
         part_name="p",
-        stock_id=stock.id,
+        material=stock.material,
         length=200.0,
         width=200.0,
     )
@@ -213,7 +215,8 @@ def test_trim_edge_shrinks_usable_area_in_waste() -> None:
     plan = Plan(
         instances=instances,
         stocks={stock.id: stock},
-        by_stock={stock.id: instances},
+        by_material={stock.material: instances},
+        stocks_by_material={stock.material: [stock]},
     )
     options = Options(allow_rotation=True, trim_edge=20.0, kerf=0.0)
     solution = WasteStrategy().solve(plan, options)
@@ -253,7 +256,7 @@ def test_waste_placement_dims_exclude_kerf() -> None:
         target_index=0,
         part_id=1,
         part_name="p",
-        stock_id=stock.id,
+        material=stock.material,
         length=300.0,
         width=200.0,
     )
@@ -261,7 +264,8 @@ def test_waste_placement_dims_exclude_kerf() -> None:
     plan = Plan(
         instances=instances,
         stocks={stock.id: stock},
-        by_stock={stock.id: instances},
+        by_material={stock.material: instances},
+        stocks_by_material={stock.material: [stock]},
     )
     options = Options(allow_rotation=False, kerf=10.0)
     solution = WasteStrategy().solve(plan, options)
@@ -313,7 +317,7 @@ def test_small_random_parts_are_all_placed(
             target_index=0,
             part_id=i,
             part_name=f"p{i}",
-            stock_id=_STOCK.id,
+            material=_STOCK.material,
             length=length,
             width=width,
         )
@@ -322,7 +326,8 @@ def test_small_random_parts_are_all_placed(
     plan = Plan(
         instances=instances,
         stocks={_STOCK.id: _STOCK},
-        by_stock={_STOCK.id: instances},
+        by_material={_STOCK.material: instances},
+        stocks_by_material={_STOCK.material: [_STOCK]},
     )
     options = Options(allow_rotation=allow_rotation, kerf=2.0)
     solution = WasteStrategy().solve(plan, options)

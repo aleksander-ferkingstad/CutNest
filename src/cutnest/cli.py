@@ -50,19 +50,13 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "o
 
 
 @click.command()
-@click.argument(
-    "project_file",
-    type=click.Path(dir_okay=False, path_type=Path),
-    default=None,
-    required=False,
-)
 @click.option(
     "-p",
     "--project",
     "project_file_opt",
     type=click.Path(dir_okay=False, path_type=Path),
-    default=None,
-    help="Project file to solve (alternative to the positional argument).",
+    required=True,
+    help="Project file to solve.",
 )
 @click.option(
     "-o",
@@ -172,8 +166,7 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "o
 )
 @click.version_option(__version__, package_name="cutnest")
 def main(
-    project_file: Path | None,
-    project_file_opt: Path | None,
+    project_file_opt: Path,
     output: Path | None,
     test_fit: bool,
     csv_path: Path | None,
@@ -185,13 +178,13 @@ def main(
     debug_pdfs: bool,
     verbose: bool,
 ) -> None:
-    """Solve the cut list described in PROJECT_FILE (default ./cutlist.toml)."""
+    """Solve the cut list described by --project."""
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
         format="%(levelname)s: %(message)s",
     )
 
-    resolved_project_file = project_file_opt or project_file or Path("cutlist.toml")
+    resolved_project_file = project_file_opt
 
     try:
         project = load_project(resolved_project_file)
@@ -284,14 +277,30 @@ def main(
     heuristic_candidates = [s for s in candidates if not isinstance(s, OrsatStrategy)]
     orsat_candidate = next((s for s in candidates if isinstance(s, OrsatStrategy)), None)
 
-    ranked: list[tuple[Strategy, Solution]] = [
-        (s, s.solve(plan, options)) for s in heuristic_candidates
-    ]
+    ranked: list[tuple[Strategy, Solution]] = []
+    with tqdm(
+        heuristic_candidates,
+        desc="heuristics",
+        unit="strategy",
+        bar_format="{desc}  [{n}/{total}]",
+        leave=False,
+        disable=len(heuristic_candidates) <= 1,
+    ) as hbar:
+        for s in heuristic_candidates:
+            hbar.set_description(f"{s.name}…")
+            ranked.append((s, s.solve(plan, options)))
+            hbar.update(1)
     ranked.sort(key=lambda pair: key_fn(pair[1], project, options))
 
     if orsat_candidate is not None:
+        # Each stock gets its own CP-SAT run of ``effective_budget`` seconds.
+        num_stocks = max(1, sum(
+            len(plan.stocks_by_material.get(m, []))
+            for m in plan.by_material
+        ))
+        total_orsat_time = int(effective_budget * num_stocks)
         bar: tqdm = tqdm(  # type: ignore[type-arg]
-            total=int(effective_budget),
+            total=total_orsat_time,
             desc="orsat  searching…",
             unit="s",
             bar_format="{desc}  {bar} {n:.0f}/{total}s",
@@ -312,11 +321,11 @@ def main(
         t.start()
         t0 = time.monotonic()
         while t.is_alive():
-            bar.n = min(time.monotonic() - t0, effective_budget)
+            bar.n = min(time.monotonic() - t0, total_orsat_time)
             bar.refresh()
             time.sleep(0.25)
         t.join()
-        bar.n = effective_budget
+        bar.n = total_orsat_time
         bar.refresh()
         bar.close()
 

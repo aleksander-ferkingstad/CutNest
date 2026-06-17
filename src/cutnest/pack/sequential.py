@@ -42,13 +42,14 @@ class SequentialStrategy:
 
         for aid in assembly_order:
             instances = groups[aid]
-            sub_buckets: dict[str, list[PartInstance]] = defaultdict(list)
+            sub_by_material: dict[str, list[PartInstance]] = defaultdict(list)
             for inst in instances:
-                sub_buckets[inst.stock_id].append(inst)
+                sub_by_material[inst.material].append(inst)
             sub_plan = Plan(
                 instances=tuple(instances),
                 stocks=plan.stocks,
-                by_stock={sid: tuple(parts) for sid, parts in sub_buckets.items()},
+                by_material={mat: tuple(parts) for mat, parts in sub_by_material.items()},
+                stocks_by_material=plan.stocks_by_material,
             )
             sub_sol = _inner.solve(sub_plan, options)
 

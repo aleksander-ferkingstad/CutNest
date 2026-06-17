@@ -27,11 +27,11 @@ def test_split_by_stock_matches_overrides() -> None:
     project = _project()
     plan = expand(project)
 
-    # plywood-18mm: 60cm (8-1)=7 x 5 = 35  +  80cm (9-1)=8 x 3 = 24  -> 59.
-    # hardboard-6mm: 1 back x 5  +  1 back x 3  -> 8.
-    assert len(plan.by_stock["plywood-18mm"]) == 59
-    assert len(plan.by_stock["hardboard-6mm"]) == 8
-    assert sum(len(v) for v in plan.by_stock.values()) == len(plan)
+    # plywood: 60cm (8-1)=7 x 5 = 35  +  80cm (9-1)=8 x 3 = 24  -> 59.
+    # hardboard: 1 back x 5  +  1 back x 3  -> 8.
+    assert len(plan.by_material["plywood"]) == 59
+    assert len(plan.by_material["hardboard"]) == 8
+    assert sum(len(v) for v in plan.by_material.values()) == len(plan)
 
 
 def test_test_fit_clamps_to_one_per_target() -> None:

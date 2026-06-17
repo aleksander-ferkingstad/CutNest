@@ -122,20 +122,23 @@ class OrsatStrategy:
 
         all_sheets: list[Sheet] = []
         all_unplaced: list[PartInstance] = []
-        for stock_id, instances in plan.by_stock.items():
-            stock = plan.stocks[stock_id]
-            warm_sheets = warm_by_stock.get(stock_id)
-            sheets, unplaced = _solve_stock(
-                stock_id=stock_id,
-                stock=stock,
-                parts=list(instances),
-                options=options,
-                warm_sheets=warm_sheets,
-                time_budget=budget,
-                on_improvement=on_improvement,
-            )
-            all_sheets.extend(sheets)
-            all_unplaced.extend(unplaced)
+        for material, instances in plan.by_material.items():
+            pool = sorted(plan.stocks_by_material[material], key=lambda s: s.length * s.width)
+            remaining = list(instances)
+            for stock in pool:
+                if not remaining:
+                    break
+                sheets, remaining = _solve_stock(
+                    stock_id=stock.id,
+                    stock=stock,
+                    parts=remaining,
+                    options=options,
+                    warm_sheets=warm_by_stock.get(stock.id),
+                    time_budget=budget,
+                    on_improvement=on_improvement,
+                )
+                all_sheets.extend(sheets)
+            all_unplaced.extend(remaining)
 
         return Solution(
             strategy=self.name,
