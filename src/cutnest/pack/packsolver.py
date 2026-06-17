@@ -58,9 +58,15 @@ _SCALE = 10
 # Default stage count. 3-stage is the fair headline (it reaches the deepest
 # layouts CutNest's pool wants); the binary also accepts more.
 _DEFAULT_STAGES = 3
-# Hard cap on the anytime budget. PackingSolver reaches its best in <0.1 s even
-# on the largest bench job, so there is no point letting it spin for the full
-# deep budget.
+# Per-material time budget when the project leaves ``[options].deep_budget``
+# at the default of 0. PackingSolver reaches its best in <0.1 s even on the
+# 1200-part bench job, so 1 s of headroom is plenty and keeps the default
+# CLI run snappy (otherwise we burn the full ``_MAX_TIME_S`` cap per
+# material on every invocation, ~10 s extra wall-clock for nothing).
+_DEFAULT_TIME_S = 1.0
+# Hard cap on the anytime budget. Users who explicitly set a larger
+# ``deep_budget`` (or pass ``--time-budget``) get clamped to this so a
+# misconfigured project can't wedge the CLI for minutes per material.
 _MAX_TIME_S = 10.0
 
 
@@ -148,7 +154,11 @@ class PackSolverStrategy:
             # Unavailable / inapplicable: degrade so the ranker drops us.
             return self._degraded(plan)
 
-        time_limit = max(1.0, min(options.deep_budget or _MAX_TIME_S, _MAX_TIME_S))
+        # deep_budget=0 (the schema default) means "use the snappy default";
+        # any positive value is honoured up to the hard cap so a user can ask
+        # for longer search on a hard job without unbounded wait.
+        budget = options.deep_budget if options.deep_budget > 0 else _DEFAULT_TIME_S
+        time_limit = min(budget, _MAX_TIME_S)
         all_sheets: list[Sheet] = []
         try:
             for material, instances in plan.by_material.items():
