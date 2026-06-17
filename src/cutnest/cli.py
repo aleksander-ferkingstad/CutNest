@@ -16,8 +16,8 @@ from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.export.csv import write_csv
 from cutnest.export.dxf import write_dxf
-from cutnest.loader import ProjectError, load_project
-from cutnest.model import Objective
+from cutnest.loader import ProjectError, load_project, load_raw
+from cutnest.model import Objective, Options, Project
 from cutnest.pack.base import Solution, Strategy
 from cutnest.pack.cut_tree import (
     count_cuts_per_sheet,
@@ -40,6 +40,7 @@ from cutnest.pack.registry import (
     get_strategy,
     pool_for,
 )
+from cutnest.params import OptimizeResult, ParamError, optimize_params
 from cutnest.render.pdf import render_pdf
 
 # Strategy names that ``--debug-pdfs`` renders losing PDFs for. These
@@ -47,6 +48,56 @@ from cutnest.render.pdf import render_pdf
 # the user usually wants to compare visually; the rect-* variants are
 # a diverse ranking pool, not "canonical" choices.
 _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "orsat"})
+
+
+def _report_param_result(project: Project, result: OptimizeResult) -> None:
+    """Print the nominal-vs-optimized comparison from a param sweep."""
+    click.echo(f"param optimization (grid search, {result.grid_total} combinations):")
+    for name in sorted(project.param):
+        nv = result.nominal.values[name]
+        bv = result.best.values[name]
+        change = f"{nv:g} -> {bv:g}" if abs(nv - bv) > 1e-9 else f"{nv:g} (unchanged)"
+        click.echo(f"    {name}: {change} mm")
+    ny = result.nominal.solution.stats()["total_yield"] * 100
+    by = result.best.solution.stats()["total_yield"] * 100
+    click.echo(f"  baseline:  {result.nominal.sheets} sheets, {ny:.1f}% yield")
+    if result.improved:
+        saved = result.nominal.sheets - result.best.sheets
+        if saved > 0:
+            note = f"  (saved {saved} sheet{'s' if saved != 1 else ''})"
+        else:
+            note = "  (same sheets, less waste)"
+        click.echo(f"  optimized: {result.best.sheets} sheets, {by:.1f}% yield{note}")
+    else:
+        click.echo("  no improvement: nominal dimensions already best (baseline kept)")
+
+
+def _optimize_project_params(
+    project_file: Path, project: Project, options: Options, *, max_trials: int
+) -> Project:
+    """Grid-search the project's [param.*] dimensions and return the project
+    resolved at the winning values. Exits(2) on a user-facing error."""
+    raw = load_raw(project_file)
+    with tqdm(
+        total=None, desc="params searching…", unit="combo", leave=False
+    ) as bar:
+
+        def _on_trial(run: int, total: int) -> None:
+            bar.total = total
+            bar.n = run
+            bar.refresh()
+
+        try:
+            result = optimize_params(
+                raw, project.param, options, max_trials=max_trials, on_trial=_on_trial
+            )
+        except ParamError as e:
+            bar.close()
+            click.echo(f"error: {e}", err=True)
+            sys.exit(2)
+
+    _report_param_result(project, result)
+    return result.best.project
 
 
 @click.command()
@@ -146,6 +197,32 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "colgen", "o
     ),
 )
 @click.option(
+    "--optimize-params",
+    "optimize_params_flag",
+    is_flag=True,
+    default=False,
+    help=(
+        "Grid-search the [param.*] dimensions for the layout that uses the "
+        "fewest sheets (ties broken by least waste), then solve at those "
+        "values. Each trial uses only the fast heuristic strategies, so the "
+        "sweep stays quick regardless of --orsat-budget; orsat (if set) runs "
+        "once on the winning dimensions. No-op-with-error if no [param.*] "
+        "blocks are defined."
+    ),
+)
+@click.option(
+    "--param-trials",
+    "param_trials",
+    type=click.IntRange(min=1),
+    default=2000,
+    show_default=True,
+    help=(
+        "Maximum number of param combinations to evaluate. The full grid "
+        "(product of each param's min..max by step) must not exceed this; a "
+        "larger grid is rejected so coverage is never silently truncated."
+    ),
+)
+@click.option(
     "--debug-pdfs",
     "debug_pdfs",
     is_flag=True,
@@ -175,6 +252,8 @@ def main(
     orsat_budget_cli: float | None,
     objective_cli: str | None,
     prototype_first: bool,
+    optimize_params_flag: bool,
+    param_trials: int,
     debug_pdfs: bool,
     verbose: bool,
 ) -> None:
@@ -192,8 +271,6 @@ def main(
         click.echo(str(e), err=True)
         sys.exit(2)
 
-    plan = expand(project, test_fit=test_fit)
-
     # Resolve the run options: CLI flags win over [options], then inject
     # back so the strategies and rank key see the effective values.
     effective_budget = (
@@ -205,6 +282,22 @@ def main(
     options = project.options.model_copy(
         update={"orsat_budget": effective_budget, "objective": effective_objective}
     )
+
+    # Parametric sweep (opt-in): pick the [param.*] dimensions that pack into
+    # the fewest sheets, then solve normally at those values. Runs before
+    # expand so the rest of the pipeline sees the resolved project.
+    if optimize_params_flag:
+        if not project.param:
+            click.echo(
+                "error: --optimize-params needs at least one [param.<id>] block",
+                err=True,
+            )
+            sys.exit(2)
+        project = _optimize_project_params(
+            resolved_project_file, project, options, max_trials=param_trials
+        )
+
+    plan = expand(project, test_fit=test_fit)
 
     if effective_objective == "sequential" and options.cut_method != "guillotine":
         click.echo(
@@ -290,7 +383,10 @@ def main(
             hbar.set_description(f"{s.name}…")
             ranked.append((s, s.solve(plan, options)))
             hbar.update(1)
-    ranked.sort(key=lambda pair: key_fn(pair[1], project, options))
+    # Placement first: a layout that places every part must beat one that
+    # drops parts, even though the latter may use fewer sheets (an empty
+    # 0-sheet solution would otherwise win the sheet-count key outright).
+    ranked.sort(key=lambda pair: (len(pair[1].unplaced), key_fn(pair[1], project, options)))
 
     if orsat_candidate is not None:
         # Each stock gets its own CP-SAT run of ``effective_budget`` seconds.
@@ -331,7 +427,10 @@ def main(
 
         if result[0] is not None:
             ranked.append((orsat_candidate, result[0]))
-            ranked.sort(key=lambda pair: key_fn(pair[1], project, options))
+            # Placement first: a layout that places every part must beat one that
+    # drops parts, even though the latter may use fewer sheets (an empty
+    # 0-sheet solution would otherwise win the sheet-count key outright).
+    ranked.sort(key=lambda pair: (len(pair[1].unplaced), key_fn(pair[1], project, options)))
     _, solution = ranked[0]
 
     out_path = output if output is not None else resolved_project_file.with_suffix(".pdf")

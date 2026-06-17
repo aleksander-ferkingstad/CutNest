@@ -34,6 +34,50 @@ class ProjectMeta(BaseModel):
     units: Literal["mm"] = "mm"
 
 
+class Param(BaseModel):
+    """A tunable dimension referenced from parts as the string ``"param.<id>"``.
+
+    Parametric optimization (``--optimize-params``) sweeps each param over
+    ``[min, max]`` in ``step`` increments — the nominal ``value`` is always
+    included — and picks the combination that minimizes sheet count. Parts
+    that reference the same param move together, so structural relationships
+    (e.g. a shelf and its side panel sharing a depth) are preserved.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    value: PositiveFloat  # nominal dimension used when optimization is off
+    min: PositiveFloat
+    max: PositiveFloat
+    step: PositiveFloat = 5.0
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> Param:
+        if self.min > self.max:
+            raise ValueError(
+                f"param {self.id!r}: min ({self.min}) must be <= max ({self.max})"
+            )
+        if not (self.min <= self.value <= self.max):
+            raise ValueError(
+                f"param {self.id!r}: value ({self.value}) must lie in "
+                f"[{self.min}, {self.max}]"
+            )
+        return self
+
+    def grid(self) -> list[float]:
+        """Discrete sweep values: ``min..max`` by ``step``, with the nominal
+        ``value`` and the ``max`` endpoint guaranteed present, sorted ascending."""
+        out: list[float] = []
+        n = int((self.max - self.min) / self.step + 1e-9)
+        for i in range(n + 1):
+            out.append(round(self.min + i * self.step, 6))
+        for extra in (self.max, self.value):
+            if not any(abs(extra - v) < 1e-6 for v in out):
+                out.append(round(extra, 6))
+        return sorted(out)
+
+
 class Stock(BaseModel):
     """One kind of sheet stock the cutter can draw from."""
 
@@ -241,15 +285,17 @@ class Project(BaseModel):
     project: ProjectMeta
     stock: dict[str, Stock]
     assembly: dict[str, Assembly]
+    param: dict[str, Param] = Field(default_factory=dict)
     options: Options = Field(default_factory=Options)
 
     @model_validator(mode="before")
     @classmethod
     def _inject_table_ids(cls, data: Any) -> Any:
-        """Copy the `[stock.<id>]` / `[assembly.<id>]` keys into the values."""
+        """Copy the `[stock.<id>]` / `[assembly.<id>]` / `[param.<id>]` keys
+        into the values."""
         if not isinstance(data, dict):
             return data
-        for section in ("stock", "assembly"):
+        for section in ("stock", "assembly", "param"):
             table = data.get(section)
             if isinstance(table, dict):
                 for key, value in table.items():

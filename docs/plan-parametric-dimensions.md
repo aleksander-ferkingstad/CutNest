@@ -30,49 +30,67 @@ String values in `length`/`width` are resolved to the active param value before
 packing. All parts referencing the same param move together — this preserves
 structural constraints automatically.
 
-## Implementation
+## Implementation (shipped)
 
-**Loader**: two-pass resolution — parse `[param.*]` blocks, substitute string
-refs in parts before Pydantic validation. Unresolved refs are a schema error.
+**Model** (`model.py`): `Param` model (`value`/`min`/`max`/`step`) with a
+`.grid()` sweep that always includes the nominal `value` and the `max`
+endpoint. `Project.param: dict[str, Param]`.
 
-**Optimizer** (`cutnest[params]` optional extra, requires `optuna`):
+**Loader** (`loader.py` + `params.py`): two-pass resolution. `load_raw()`
+returns the unresolved TOML dict; `substitute_params()` deep-copies it and
+replaces every `"param.<id>"` string with a float (nominal by default, or a
+caller-supplied override). `load_project()` resolves to nominal before
+Pydantic validation and retains the `[param.*]` definitions on the project.
+An unknown `param.*` ref is a `ProjectError`.
+
+**Optimizer** (`params.py`): **exhaustive grid search**, no third-party
+dependency.
 
 ```python
-import optuna
-
-def objective(trial):
-    values = {
-        name: trial.suggest_int(name, p.min, p.max, step=p.step)
-        for name, p in project.params.items()
-    }
-    resolved = substitute_params(project, values)
-    plan = expand(resolved)
-    sol = best_strategy(plan, resolved.options)
-    # primary: sheets used; secondary: total waste area
-    return sol.sheets_used, sol.total_waste_area
-
-study = optuna.create_study(directions=["minimize", "minimize"])
-study.optimize(objective, n_trials=100)
+result = optimize_params(raw, project.param, options, max_trials=...)
+# best/nominal Trials, each carrying its resolved Project + Solution
 ```
 
-Multi-objective (Pareto) handles the case where fewer sheets trades against
-more waste. Best solution on the Pareto front is selected by sheets used first,
-then waste.
+Decision — grid, not Optuna/TPE:
+- The realistic case is 1–3 soft dimensions. The full grid is small
+  (e.g. two params at 13 steps = 169 points), so exhaustive search is *exact*
+  and finds the true optimum, not an approximation.
+- Deterministic: same project in → same result out (matches the rest of the
+  codebase's reproducibility, e.g. the stable colour map). A TPE sampler is
+  stochastic.
+- Zero dependencies. Optuna can be slotted in later behind a flag if a
+  genuine 4+ param case appears; the grid is the right default.
 
-**CLI**: `cutnest --optimize-params [--trials N] <project.toml>`
+**Speed — the key design point.** Each trial is scored with the *heuristic*
+pool only (`cuts`/`waste`/`rect-*`), never orsat. So a trial is sub-second
+regardless of `--orsat-budget`, and a 169-point sweep stays well under a
+minute. orsat (if configured) runs **once**, on the winning dimensions, in the
+normal solve after the sweep. This is what makes param search cheap where a
+2-minute orsat-per-trial sweep would be unusable. Ranking inside a trial is
+*placement-first* (`unplaced`, then the objective key) so a degenerate
+all-unplaced layout never wins.
 
-Runs param search, prints the winning param values and the improvement vs nominal,
-then runs and renders the final layout at those values. Normal `cutnest` run
-(without flag) uses nominal values only — param optimization is fully opt-in.
+**Cap, not silent truncation.** `--param-trials` (default 2000) bounds the
+grid. A larger grid is a hard error telling the user to widen a `step`, drop a
+param, or raise the cap — coverage is never quietly reduced.
+
+**CLI**: `cutnest -p <project.toml> --optimize-params [--param-trials N]`
+
+Prints the nominal→optimized comparison (per-param change, baseline vs.
+optimized sheets and yield), then solves and renders at the winning values.
+A normal run (no flag) uses nominal values only — fully opt-in.
+
+## When to reach for it
+
+Most useful on **low-yield** jobs. When yield is already high, orsat finds the
+last good arrangement and param search adds little. When yield is poor, the
+parts simply don't tile at their current dimensions — orsat only reshuffles a
+bad fit, while nudging one dimension a few mm can collapse a whole sheet. The
+two tools target different root causes of waste and compose cleanly.
 
 ## Scope
 
-- 1–2 params: fast, Optuna adds no real value over grid — still use it for API
-  consistency and future-proofing.
-- 3+ params: Optuna's TPE earns its keep.
-- Cap recommended at 4 params; document the scaling.
-
-## Dependencies
-
-`optuna` as optional extra: `pip install cutnest[params]`. Import-guarded so
-the rest of the tool works without it.
+- 1–2 params: instant, exhaustive.
+- 3 params: still fine within the default cap (e.g. 3 × 13 = 2197 → raise
+  `--param-trials` or widen a step).
+- 4+ params: revisit a sampler (Optuna TPE) behind an opt-in flag.
