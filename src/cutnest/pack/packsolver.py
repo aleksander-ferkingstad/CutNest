@@ -68,6 +68,12 @@ _DEFAULT_TIME_S = 1.0
 # ``deep_budget`` (or pass ``--time-budget``) get clamped to this so a
 # misconfigured project can't wedge the CLI for minutes per material.
 _MAX_TIME_S = 10.0
+# Profit assigned to a prototype part in the knapsack front-sheet pack: large
+# enough that PackingSolver always keeps every prototype part (their combined
+# profit dwarfs any area-profit bulk could earn in the space they take), so a
+# full prototype set is guaranteed on the front sheets. Bulk parts earn their
+# area, so the solver fills the remaining space with as much bulk as fits.
+_HIGH_PROFIT = 10**12
 
 
 def user_bin_dir() -> Path:
@@ -116,6 +122,13 @@ def available() -> bool:
     return _binary() is not None
 
 
+def resolve_time_limit(options: Options) -> float:
+    """Per-solve time budget: ``deep_budget`` when set, else the snappy default,
+    clamped to the hard cap so a misconfigured project can't wedge the CLI."""
+    budget = options.deep_budget if options.deep_budget > 0 else _DEFAULT_TIME_S
+    return min(budget, _MAX_TIME_S)
+
+
 def _to_i(value: float) -> int:
     return round(value * _SCALE)
 
@@ -154,11 +167,7 @@ class PackSolverStrategy:
             # Unavailable / inapplicable: degrade so the ranker drops us.
             return self._degraded(plan)
 
-        # deep_budget=0 (the schema default) means "use the snappy default";
-        # any positive value is honoured up to the hard cap so a user can ask
-        # for longer search on a hard job without unbounded wait.
-        budget = options.deep_budget if options.deep_budget > 0 else _DEFAULT_TIME_S
-        time_limit = min(budget, _MAX_TIME_S)
+        time_limit = resolve_time_limit(options)
         all_sheets: list[Sheet] = []
         try:
             for material, instances in plan.by_material.items():
@@ -257,26 +266,7 @@ class PackSolverStrategy:
         the ``TYPE >= 0`` rows with ``CUT >= 1`` (TYPE = item-type id);
         ``TYPE < 0`` rows are guillotine branch / residual-waste nodes.
         """
-        items_by_plate: dict[int, list[dict]] = defaultdict(list)
-        plate_bin: dict[int, int] = {}
-        plate_copies: dict[int, int] = {}
-        with cert_p.open(newline="") as f:
-            for row in csv.DictReader(f):
-                plate, cut, type_id = int(row["PLATE_ID"]), int(row["CUT"]), int(row["TYPE"])
-                if cut == 0:  # plate root: bin index + physical-copy count
-                    plate_bin[plate] = type_id
-                    plate_copies[plate] = int(row["COPIES"])
-                elif type_id >= 0:  # an item leaf
-                    items_by_plate[plate].append(
-                        {
-                            "x": float(row["X"]),
-                            "y": float(row["Y"]),
-                            "w": float(row["WIDTH"]),
-                            "h": float(row["HEIGHT"]),
-                            "type": type_id,
-                        }
-                    )
-
+        items_by_plate, plate_bin, plate_copies = _parse_plates(cert_p)
         pools = [deque(m) for m in members]  # instances still to assign, per type
         sheets: list[Sheet] = []
         for plate, rows in items_by_plate.items():
@@ -310,3 +300,106 @@ def _placement(inst: PartInstance, it: dict) -> Placement:
         width=width,
         rotated=rotated,
     )
+
+
+def _parse_plates(cert_p: Path) -> tuple[dict[int, list[dict]], dict[int, int], dict[int, int]]:
+    """Parse a PackingSolver certificate into (items_by_plate, plate_bin, plate_copies).
+
+    The ``CUT == 0`` row is the plate root: its ``TYPE`` is the bin-type index
+    and ``COPIES`` is how many identical physical sheets the pattern stands for.
+    Item placements are ``TYPE >= 0`` rows with ``CUT >= 1`` (TYPE = item-type id).
+    """
+    items_by_plate: dict[int, list[dict]] = defaultdict(list)
+    plate_bin: dict[int, int] = {}
+    plate_copies: dict[int, int] = {}
+    with cert_p.open(newline="") as f:
+        for row in csv.DictReader(f):
+            plate, cut, type_id = int(row["PLATE_ID"]), int(row["CUT"]), int(row["TYPE"])
+            if cut == 0:
+                plate_bin[plate] = type_id
+                plate_copies[plate] = int(row["COPIES"])
+            elif type_id >= 0:
+                items_by_plate[plate].append(
+                    {
+                        "x": float(row["X"]),
+                        "y": float(row["Y"]),
+                        "w": float(row["WIDTH"]),
+                        "h": float(row["HEIGHT"]),
+                        "type": type_id,
+                    }
+                )
+    return items_by_plate, plate_bin, plate_copies
+
+
+def knapsack_front(
+    proto: list[PartInstance],
+    bulk: list[PartInstance],
+    stock,
+    n_bins: int,
+    options: Options,
+    time_limit: float,
+    stages: int = _DEFAULT_STAGES,
+) -> tuple[list[Sheet], list[PartInstance], list[PartInstance]]:
+    """Densely pack the prototype set + as much bulk as fits onto ``n_bins`` sheets.
+
+    Runs PackingSolver's knapsack objective over ``n_bins`` sheets of ``stock``:
+    every ``proto`` part carries :data:`_HIGH_PROFIT` (so all are kept -- a full
+    prototype set is guaranteed on these front sheets), and ``bulk`` parts carry
+    their area (so the solver fills the leftover space with as much bulk as fits,
+    rather than leaving the fragmented offcuts a separate proto-only pack would).
+
+    Returns ``(front_sheets, leftover_bulk, leftover_proto)``. ``leftover_proto``
+    is normally empty (the front-sheet count was derived from a proto-only pack,
+    so the set fits); a non-empty result signals the front pack fell short and
+    the caller should surface it as unplaced.
+    """
+    binary = _binary()
+    if binary is None or not proto or n_bins <= 0:
+        return [], list(bulk), list(proto)
+    trim = options.trim_edge
+    kerf_i = _to_i(options.kerf)
+    usable_l, usable_w = stock.length - 2 * trim, stock.width - 2 * trim
+
+    proto_reps, proto_members = _bucket(proto)
+    bulk_reps, bulk_members = _bucket(bulk)
+    members = proto_members + bulk_members
+    n_proto = len(proto_reps)
+
+    with tempfile.TemporaryDirectory() as d:
+        items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
+        with items_p.open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "PROFIT"])
+            for tid, rep in enumerate(proto_reps):
+                wi, hi = _to_i(rep.length), _to_i(rep.width)
+                w.writerow([tid, wi, hi, len(proto_members[tid]), _HIGH_PROFIT])
+            for j, rep in enumerate(bulk_reps):
+                wi, hi = _to_i(rep.length), _to_i(rep.width)
+                w.writerow([n_proto + j, wi, hi, len(bulk_members[j]), wi * hi])
+        with bins_p.open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+            w.writerow([0, _to_i(usable_l), _to_i(usable_w), n_bins])
+        cmd = [
+            binary, "--items", str(items_p), "--bins", str(bins_p),
+            "--objective", "knapsack", "--number-of-stages", str(stages),
+            "--cut-thickness", str(kerf_i), "--certificate", str(cert_p),
+            "--time-limit", str(time_limit), "--verbosity-level", "0",
+        ]
+        if not options.allow_rotation:
+            cmd.append("--no-item-rotation")
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        items_by_plate, _plate_bin, plate_copies = _parse_plates(cert_p)
+
+    pools = [deque(m) for m in members]
+    sheets: list[Sheet] = []
+    for plate, rows in items_by_plate.items():
+        for _ in range(plate_copies.get(plate, 1)):
+            placements = [
+                _placement(pools[it["type"]].popleft(), it) for it in rows if pools[it["type"]]
+            ]
+            if placements:
+                sheets.append(Sheet(stock.id, 0, usable_l, usable_w, tuple(placements), trim))
+    leftover_bulk = [inst for pool in pools[n_proto:] for inst in pool]
+    leftover_proto = [inst for pool in pools[:n_proto] for inst in pool]
+    return sheets, leftover_bulk, leftover_proto
