@@ -149,7 +149,7 @@ parts = [
 
 [options]
 kerf = 3
-cut_method = "guillotine"
+cut_method = "free"
 allow_rotation = true
 respect_grain = false
 trim_edge = 10

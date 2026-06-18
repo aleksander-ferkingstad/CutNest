@@ -49,6 +49,37 @@ def test_render_pdf_includes_cut_sequence(tmp_path: Path) -> None:
     assert out.read_bytes().startswith(b"%PDF")
 
 
+def test_free_layout_draws_no_guillotine_cuts(tmp_path: Path, monkeypatch) -> None:
+    """A free (CNC) layout must never render guillotine cut strips, even when the
+    packing happens to be guillotine-decomposable. The cut-tree build is gated on
+    cut_method, so it is invoked for guillotine but skipped entirely for free.
+    """
+    import cutnest.render.pdf as pdf_mod
+
+    calls = {"n": 0}
+    real = pdf_mod.build_cut_tree
+
+    def spy(sheet):
+        calls["n"] += 1
+        return real(sheet)
+
+    monkeypatch.setattr(pdf_mod, "build_cut_tree", spy)
+
+    project = load_project(SAMPLE_CUTLIST)
+    plan = expand(project)
+
+    guillotine = NaiveStrategy().solve(plan, project.options)
+    render_pdf(guillotine, project, tmp_path / "g.pdf")
+    assert calls["n"] > 0  # guillotine path walks the cut tree
+
+    calls["n"] = 0
+    free_opts = project.options.model_copy(update={"cut_method": "free"})
+    free_project = project.model_copy(update={"options": free_opts})
+    free = NaiveStrategy().solve(plan, free_opts)
+    render_pdf(free, free_project, tmp_path / "f.pdf")
+    assert calls["n"] == 0  # free path never touches the guillotine cut tree
+
+
 def test_assembly_color_map_keyed_by_assembly_and_index() -> None:
     """Color map is keyed by (assembly_id, copy_index) tuples."""
     project = load_project(SAMPLE_CUTLIST)

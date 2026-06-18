@@ -228,10 +228,12 @@ def _draw_sheet(
     # Numbering is intentionally omitted; cut order is intuitive enough
     # and per-cut markers collide when adjacent cuts sit kerf-apart. The
     # total count goes in the footer as a complexity indicator.
-    # A free (non-guillotine / CNC) layout has no guillotine cut tree, so we
-    # draw no cut strips and omit the cut count for it.
+    # A free (CNC / water / laser) layout is not cut with guillotine passes, so
+    # we draw no cut strips and omit the cut count — even when the packing
+    # happens to be guillotine-decomposable (uniform rectangular parts often
+    # are). Gate on the requested cut method, not on whether a cut tree exists.
     cut_count: int | None = None
-    if sheet.placements:
+    if sheet.placements and project.options.cut_method == "guillotine":
         try:
             tree = build_cut_tree(sheet)
         except NonGuillotinableError:

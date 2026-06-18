@@ -66,16 +66,19 @@ def _proto_on_front(sol, is_proto) -> bool:
 def test_prototype_kitchen_is_feasible_dense_and_front_loaded() -> None:
     project = load_project(KITCHEN)
     plan = expand(project)
+    # The dense knapsack-front path is guillotine-only, so pin the cut method
+    # here rather than depending on whatever kitchen.toml currently sets.
+    options = project.options.model_copy(update={"cut_method": "guillotine"})
     proto_ids = frozenset(a for a, asm in project.assembly.items() if asm.prototype)
     assert proto_ids, "kitchen.toml should declare a prototype assembly"
 
     def is_proto(inst: PartInstance) -> bool:
         return inst.assembly_id in proto_ids and inst.assembly_index == 0
 
-    plain = PackSolverStrategy().solve(plan, project.options)
-    proto = PrototypeFirstStrategy(PackSolverStrategy(), proto_ids).solve(plan, project.options)
+    plain = PackSolverStrategy().solve(plan, options)
+    proto = PrototypeFirstStrategy(PackSolverStrategy(), proto_ids).solve(plan, options)
 
-    assert not validate_solution(proto, plan, project.options)
+    assert not validate_solution(proto, plan, options)
     assert proto.parts_placed == len(plan)  # nothing dropped
     assert _proto_on_front(proto, is_proto)  # a full set on the front sheets
     # Joint knapsack fill keeps the overhead small: at most one extra front
