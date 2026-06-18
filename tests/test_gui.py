@@ -96,6 +96,20 @@ def test_conv_text_cell(value, old, new, expected):
 
 
 # --- AppTest smoke ----------------------------------------------------------
+def _set_cell(at, state_key, row_index, col, value):
+    """Edit a custom-grid cell via its per-cell widget key, then rerun."""
+    uid = at.session_state[state_key][row_index]["_uid"]
+    at.session_state[f"{state_key}~{uid}~{col}"] = value
+    at.run()
+
+
+def _click(at, key):
+    for b in at.button:
+        if b.proto.id.endswith(key) or getattr(b, "key", None) == key:
+            return b.click().run()
+    raise AssertionError(f"button {key!r} not found")
+
+
 def test_app_renders_without_error():
     at = AppTest.from_file(APP, default_timeout=90).run()
     assert not at.exception
@@ -116,14 +130,17 @@ def test_units_toggle_converts_and_round_trips():
 def test_one_click_row_delete():
     at = AppTest.from_file(APP, default_timeout=90).run()
     before = len(at.session_state["g_stock"])
-    wkey = f"g_stock__ed__{at.session_state['g_stock__v']}"
-    at.session_state[wkey] = {
-        "edited_rows": {0: {"__del__": True}},
-        "added_rows": [],
-        "deleted_rows": [],
-    }
-    at.run()
+    uid = at.session_state["g_stock"][0]["_uid"]
+    _click(at, f"g_stock~del~{uid}")
     assert len(at.session_state["g_stock"]) == before - 1
+    assert not at.exception
+
+
+def test_add_row_button():
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    before = len(at.session_state["g_stock"])
+    _click(at, "g_stock~add")
+    assert len(at.session_state["g_stock"]) == before + 1
     assert not at.exception
 
 
@@ -158,8 +175,7 @@ def test_auto_save_opens_without_rewrite_then_saves_edits(tmp_path):
         assert at.session_state["toml_path"] is not None
         assert f.read_text() == original  # opening did not rewrite it
         # edit a stock dimension, rerun -> auto-saved
-        at.session_state["g_stock"][0]["length"] = 2500.0
-        at.run()
+        _set_cell(at, "g_stock", 0, "length", 2500.0)
         assert f.read_text() != original
         assert "2500" in f.read_text()
         assert not at.exception
@@ -177,8 +193,42 @@ def test_dropped_file_auto_saves_to_working_dir(tmp_path, monkeypatch):
     target = (tmp_path / "dropped.toml").resolve()
     assert at.session_state["toml_path"] == target
     assert not target.exists()  # opening must not write
-    at.session_state["g_stock"][0]["length"] = 2500.0
-    at.run()
+    _set_cell(at, "g_stock", 0, "length", 2500.0)
     assert target.exists()
     assert "2500" in target.read_text()
+    assert not at.exception
+
+
+# --- first-cut + edge-banding ----------------------------------------------
+def test_first_cut_changes_layout():
+    """Forcing the first guillotine cut horizontal vs vertical yields different
+    layouts — verifies the option is plumbed through to the solver."""
+    with open(REPO_ROOT / "benchmarks" / "projects" / "kitchen.toml", "rb") as f:
+        raw = tomllib.load(f)
+
+    def layout(direction):
+        p = core.project_from_raw(raw)
+        sol = core.solve(p, p.options.model_copy(update={"first_cut": direction}))
+        return tuple(sorted((s.index, round(pl.x, 1), round(pl.y, 1))
+                            for s in sol.sheets for pl in s.placements))
+
+    assert layout("horizontal") != layout("vertical")
+
+
+def test_gui_applies_edge_banding():
+    """A global band thickness + per-part banded edges produce a banded project."""
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.session_state["band_thickness"] = 2.0
+    uid = at.session_state["g_parts__cabinet"][0]["_uid"]
+    at.session_state[f"g_parts__cabinet~{uid}~banding"] = ["top", "left"]
+    at.run()
+    for b in at.button:
+        if "Optimize" in b.label:
+            b.click()
+    at.run()
+    assert "result" in at.session_state and at.session_state["result"]  # noqa: RUF019
+    _sol, project = at.session_state["result"]
+    assert project.banding  # a [banding.*] entry was created
+    banded = [p for a in project.assembly.values() for p in a.parts if p.banding]
+    assert banded and set(banded[0].banding) == {"top", "left"}
     assert not at.exception
