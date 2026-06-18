@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
@@ -104,6 +105,15 @@ def test_grain_check_passes_correctly_oriented_part() -> None:
 def test_grain_check_off_when_not_respecting_grain() -> None:
     plan, sol, _ = _grain_plan_and_sheet(rotated=False)
     assert not validate_solution(sol, plan, Options(cut_method="free", respect_grain=False))
+
+
+def test_cut_stages_accepts_2_and_3_only() -> None:
+    assert Options(cut_stages=2).cut_stages == 2
+    assert Options(cut_stages=3).cut_stages == 3
+    assert Options().cut_stages == 3  # default
+    for bad in (1, 4, 0):
+        with pytest.raises(ValidationError):
+            Options(cut_stages=bad)
 
 
 def test_pool_per_cut_method_is_the_matching_packsolver() -> None:

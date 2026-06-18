@@ -68,6 +68,19 @@ def test_packsolver_respects_grain_lock() -> None:
             assert p.rotated == required
 
 
+@pytest.mark.parametrize("stages", [2, 3])
+def test_packsolver_honours_cut_stages(stages: int) -> None:
+    # Both 2-stage (head-saw) and 3-stage (panel saw) must produce a feasible
+    # layout that places everything. An unaccepted --number-of-stages value
+    # would make the solver error and the strategy degrade to all-unplaced.
+    project = load_project(PROJECTS / "multi-stock.toml")
+    plan = expand(project)
+    opts = project.options.model_copy(update={"cut_stages": stages, "deep_budget": 5.0})
+    sol = PackSolverStrategy().solve(plan, opts)
+    assert not validate_solution(sol, plan, opts)
+    assert sol.parts_placed == len(plan)
+
+
 def test_packsolver_degrades_when_inapplicable() -> None:
     # cut_method=free is out of scope for the guillotine binary -> degrade to
     # all-unplaced so the ranker discards it rather than shipping a bad plan.

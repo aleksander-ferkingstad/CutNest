@@ -188,6 +188,9 @@ class Options(BaseModel):
 
     kerf: NonNegativeFloat = 0.0
     cut_method: CutMethod = "guillotine"
+    # Guillotine cut stages: 2 (head-saw: one rip pass then one crosscut pass)
+    # or 3 (panel saw, the richer default). Ignored for cut_method="free".
+    cut_stages: Literal[2, 3] = 3
     allow_rotation: bool = True
     respect_grain: bool = False
     trim_edge: NonNegativeFloat = 0.0

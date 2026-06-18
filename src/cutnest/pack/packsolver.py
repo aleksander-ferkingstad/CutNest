@@ -177,7 +177,9 @@ class PackSolverStrategy:
 
     name = "packsolver"
 
-    def __init__(self, stages: int = _DEFAULT_STAGES) -> None:
+    def __init__(self, stages: int | None = None) -> None:
+        # Optional override; normally the number of guillotine stages comes from
+        # Options.cut_stages per solve.
         self._stages = stages
 
     def available(self) -> bool:
@@ -266,7 +268,7 @@ class PackSolverStrategy:
                 "--objective",
                 "bin-packing",
                 "--number-of-stages",
-                str(self._stages),
+                str(self._stages or options.cut_stages),
                 "--cut-thickness",
                 str(kerf_i),
                 "--certificate",
@@ -502,7 +504,6 @@ def knapsack_front(
     n_bins: int,
     options: Options,
     time_limit: float,
-    stages: int = _DEFAULT_STAGES,
 ) -> tuple[list[Sheet], list[PartInstance], list[PartInstance]]:
     """Densely pack proto + bulk onto ``n_bins`` sheets via PackingSolver's knapsack objective.
 
@@ -543,7 +544,7 @@ def knapsack_front(
             w.writerow([0, _to_i(usable_l), _to_i(usable_w), n_bins])
         cmd = [
             binary, "--items", str(items_p), "--bins", str(bins_p),
-            "--objective", "knapsack", "--number-of-stages", str(stages),
+            "--objective", "knapsack", "--number-of-stages", str(options.cut_stages),
             "--cut-thickness", str(kerf_i), "--certificate", str(cert_p),
             "--time-limit", str(time_limit), "--verbosity-level", "0",
         ]
