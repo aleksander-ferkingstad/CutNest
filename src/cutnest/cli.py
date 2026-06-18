@@ -300,6 +300,8 @@ def main(
     click.echo(_dim("wrote ") + str(out_path))
     click.echo()
     click.echo(_head("result"))
+    if project.project.units != "mm":
+        _stat("input units:", project.project.units + _dim("  (dimensions shown in mm)"))
     _stat("strategy:", str(stats["strategy"]), value_fg="green", bold=True)
     _stat("sheets used:", str(stats["sheets_used"]), bold=True)
     _stat("parts placed:", str(stats["parts_placed"]))

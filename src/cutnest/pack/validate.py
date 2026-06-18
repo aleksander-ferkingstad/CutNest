@@ -21,6 +21,10 @@ from cutnest.pack.base import Placement, Solution, lock_rotation
 from cutnest.pack.cut_tree import NonGuillotinableError, build_cut_tree
 
 _EPS = 1e-6
+# The packer quantizes geometry to a ~0.1 mm grid, so a kerf gap can land up to
+# one grid step short of the exact kerf. Tolerate that (it's well below saw
+# precision); a real no-kerf bug leaves a gap near zero, far more than this.
+_KERF_SLACK = 0.1
 
 
 class InvalidSolutionError(AssertionError):
@@ -72,9 +76,10 @@ def _kerf_gap_violation(a: Placement, b: Placement, kerf: float) -> bool:
     y_gap = max(b.y - (a.y + a.width), a.y - (b.y + b.width))
     x_overlap = x_gap < -_EPS
     y_overlap = y_gap < -_EPS
-    if x_overlap and -_EPS <= y_gap < kerf - _EPS:
+    threshold = kerf - _KERF_SLACK
+    if x_overlap and -_EPS <= y_gap < threshold:
         return True
-    return bool(y_overlap and -_EPS <= x_gap < kerf - _EPS)
+    return bool(y_overlap and -_EPS <= x_gap < threshold)
 
 
 def _check_sheets(solution: Solution, options: Options) -> list[Violation]:

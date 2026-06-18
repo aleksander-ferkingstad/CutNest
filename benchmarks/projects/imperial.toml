@@ -1,0 +1,26 @@
+[project]
+name  = "imperial"
+units = "inch"
+
+# Dimensions are given in inches (decimal or fractional strings like "23 1/2"),
+# normalised to mm at load. A 4x8 ft sheet is 48 x 96 in. Output is in mm.
+
+[stock.ply]
+material  = "plywood"
+length    = 96
+width     = 48
+thickness = "3/4"
+quantity  = 8
+
+[assembly.bookcase]
+stock    = "plywood"
+quantity = 2
+parts = [
+    { id = 1, name = "side",  length = "72", width = "11 1/4", quantity = 2 },
+    { id = 2, name = "shelf", length = "35 1/2", width = "11 1/4", quantity = 4 },
+    { id = 3, name = "back",  length = "36", width = "72", quantity = 1, stock = "plywood" },
+]
+
+[options]
+kerf       = "1/8"
+cut_method = "guillotine"

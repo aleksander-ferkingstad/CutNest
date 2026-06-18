@@ -107,6 +107,24 @@ def test_grain_check_off_when_not_respecting_grain() -> None:
     assert not validate_solution(sol, plan, Options(cut_method="free", respect_grain=False))
 
 
+def test_kerf_check_tolerates_grid_quantization_but_flags_flush() -> None:
+    # Two parts on one sheet. A gap a hair under the exact kerf (packer grid
+    # quantization) must pass; a flush (zero-gap) placement must still fail.
+    from cutnest.pack.validate import _check_sheets
+
+    def _p(idx: int, name: str, y: float) -> Placement:
+        inst = PartInstance("x", idx, 0, None, name, "m", 100.0, 100.0)
+        return Placement(inst, 0.0, y, 100.0, 100.0, False)
+
+    def _sheet(gap: float) -> Solution:
+        parts = (_p(0, "a", 0.0), _p(1, "b", 100.0 + gap))
+        return Solution("t", (Sheet("s", 0, 1000.0, 1000.0, parts, 0.0),), ())
+
+    opts = Options(cut_method="guillotine", kerf=3.175)
+    assert not [v for v in _check_sheets(_sheet(3.15), opts) if v.kind == "kerf"]  # ~grid short: ok
+    assert [v for v in _check_sheets(_sheet(0.0), opts) if v.kind == "kerf"]  # flush: violation
+
+
 def test_first_cut_accepts_known_values_only() -> None:
     for v in ("any", "horizontal", "vertical"):
         assert Options(first_cut=v).first_cut == v

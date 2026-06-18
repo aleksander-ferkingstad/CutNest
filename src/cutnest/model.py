@@ -49,7 +49,9 @@ class ProjectMeta(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    units: Literal["mm"] = "mm"
+    # Input units. Dimensions are normalised to mm at load (see cutnest.units);
+    # "inch" also accepts fractional strings like "23 1/2". Output is in mm.
+    units: Literal["mm", "inch"] = "mm"
 
 
 class Param(BaseModel):
