@@ -30,7 +30,7 @@ from dataclasses import dataclass
 
 from cutnest.expand import Plan
 from cutnest.model import Options
-from cutnest.pack.base import Placement, Solution
+from cutnest.pack.base import Placement, Solution, lock_rotation
 from cutnest.pack.cut_tree import NonGuillotinableError, build_cut_tree
 
 _EPS = 1e-6
@@ -50,7 +50,7 @@ class Violation:
     """One broken invariant.
 
     ``kind`` is a stable machine-readable tag (``bounds``, ``overlap``,
-    ``accounting``, ``inventory``, ``guillotine``, ``bound``); ``where`` names
+    ``accounting``, ``inventory``, ``guillotine``, ``grain``, ``bound``); ``where`` names
     the offending sheet (``"stock#index"``) or ``None`` for solution-wide
     checks; ``detail`` is a human-readable description.
     """
@@ -211,6 +211,35 @@ def _check_guillotine(solution: Solution, options: Options) -> list[Violation]:
     return out
 
 
+def _check_grain(solution: Solution, plan: Plan, options: Options) -> list[Violation]:
+    """For ``respect_grain``, every grained part must sit in its required
+    orientation: a part whose grain matches the stock grain stays unrotated, one
+    whose grain runs the other way must be rotated 90°. Square parts are exempt
+    (orientation is geometrically meaningless)."""
+    if not options.respect_grain:
+        return []
+    out: list[Violation] = []
+    for sheet in solution.sheets:
+        stock = plan.stocks.get(sheet.stock_id)
+        stock_grain = stock.grain if stock else None
+        for p in sheet.placements:
+            inst = p.instance
+            required = lock_rotation(inst, stock_grain)
+            if required is None or abs(inst.length - inst.width) <= _EPS:
+                continue
+            if p.rotated != required:
+                out.append(
+                    Violation(
+                        "grain",
+                        f"{sheet.stock_id}#{sheet.index}",
+                        f"part {inst.part_name!r} (grain={inst.grain}) on stock "
+                        f"grain={stock_grain!r}: rotated={p.rotated}, "
+                        f"required rotated={required}",
+                    )
+                )
+    return out
+
+
 def _check_lower_bound(solution: Solution) -> list[Violation]:
     """A reported bound must be a non-negative int not exceeding the sheet count."""
     lb = solution.lower_bound
@@ -246,6 +275,8 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
     * **inventory** -- no stock is used more times than its ``quantity``;
     * **guillotine** -- for ``cut_method="guillotine"``, every sheet decomposes
       into a guillotine cut tree;
+    * **grain** -- for ``respect_grain``, every grained part sits in the
+      orientation its grain requires relative to the stock grain;
     * **bound** -- a reported ``lower_bound`` is a non-negative integer not
       exceeding the achieved sheet count.
     """
@@ -254,6 +285,7 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
         *_check_accounting(solution, plan),
         *_check_inventory(solution, plan),
         *_check_guillotine(solution, options),
+        *_check_grain(solution, plan, options),
         *_check_lower_bound(solution),
     ]
 

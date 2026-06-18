@@ -26,8 +26,10 @@ result. If anything fails (binary missing, solver error, or a layout that does
 not pass the feasibility oracle) we return a degraded all-unplaced solution so
 the ranker discards it rather than ever shipping a bad plan.
 
-Guillotine only. PackingSolver also has a ``rectangle`` (free/CNC) solver; wiring
-that up is a future step (see docs/optimizer-architecture.md).
+Two cut methods are wired: :class:`PackSolverStrategy` (guillotine) wraps the
+``rectangleguillotine`` solver, and :class:`PackSolverFreeStrategy` (free / CNC)
+wraps the ``rectangle`` solver. Both honour grain lock via PackingSolver's
+per-item ``ORIENTED`` column (see :func:`_oriented_dims`).
 """
 
 from __future__ import annotations
@@ -39,12 +41,13 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict, deque
+from collections.abc import Callable
 from importlib.resources import files
 from pathlib import Path
 
 from cutnest.expand import PartInstance, Plan
 from cutnest.model import Options
-from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.pack.base import Placement, Sheet, Solution, lock_rotation
 from cutnest.pack.validate import validate_solution
 
 logger = logging.getLogger(__name__)
@@ -145,18 +148,58 @@ def _to_i(value: float) -> int:
     return round(value * _SCALE)
 
 
-def _bucket(instances: list[PartInstance]) -> tuple[list[PartInstance], list[list[PartInstance]]]:
-    """Group instances by (length, width) shape, grain ignored.
+def _grain_lock_fn(options: Options, stocks) -> Callable[[PartInstance], bool | None] | None:
+    """A per-instance grain orientation lock, or ``None`` when grain is free.
 
-    Grain is dropped because the fair comparison feeds free rotation; grain-lock
-    handling would need per-item orientation columns (a future refinement). The
-    caller skips grain-locked projects. Returns the per-type representative list
-    plus, per type index, the concrete instances of that shape (for decode).
+    With ``respect_grain`` on, returns a function mapping an instance to its
+    required orientation per :func:`cutnest.pack.base.lock_rotation` (``None`` =
+    unconstrained, ``False`` = keep natural length-along-stock-length, ``True`` =
+    rotate 90° so the part's grain follows the stock grain). Grain is a material
+    property, so the material's first stock supplies the stock grain. Returns
+    ``None`` when ``respect_grain`` is off, so callers skip orientation locking.
     """
-    order: list[tuple[float, float]] = []
-    groups: dict[tuple[float, float], list[PartInstance]] = defaultdict(list)
+    if not options.respect_grain:
+        return None
+    stock_grain = stocks[0].grain if stocks else None
+    return lambda inst: lock_rotation(inst, stock_grain)
+
+
+def _oriented_dims(
+    rep: PartInstance, lock: bool | None, allow_rotation: bool, inflate: int = 0
+) -> tuple[int, int, int]:
+    """``(WIDTH, HEIGHT, ORIENTED)`` for one items-CSV row.
+
+    PackingSolver's x-axis is the stock-length axis, so the natural orientation
+    writes the part's length as WIDTH. A ``lock`` of ``True`` pre-rotates the
+    part (width along x). ``ORIENTED=1`` forbids the solver from rotating the
+    item — set whenever the part is grain-locked (``lock`` is not ``None``) or
+    rotation is globally disabled. ``inflate`` adds a kerf margin to both axes
+    (the free solver reserves kerf by inflation; guillotine passes ``0``).
+    """
+    if lock is True:
+        wdt, hgt = _to_i(rep.width), _to_i(rep.length)
+    else:
+        wdt, hgt = _to_i(rep.length), _to_i(rep.width)
+    oriented = 1 if (lock is not None or not allow_rotation) else 0
+    return wdt + inflate, hgt + inflate, oriented
+
+
+def _bucket(
+    instances: list[PartInstance],
+    lock_fn: Callable[[PartInstance], bool | None] | None = None,
+) -> tuple[list[PartInstance], list[list[PartInstance]]]:
+    """Group instances into solver item types.
+
+    Types are keyed by ``(length, width)`` shape and, when ``lock_fn`` is given
+    (grain locking active), by the required orientation — so two same-shape parts
+    with different grain split into distinct types, each carrying its own
+    ORIENTED row. Returns the per-type representative list plus, per type index,
+    the concrete instances of that type (for decode).
+    """
+    order: list[tuple[float, float, bool | None]] = []
+    groups: dict[tuple[float, float, bool | None], list[PartInstance]] = defaultdict(list)
     for inst in instances:
-        key = (inst.length, inst.width)
+        key = (inst.length, inst.width, lock_fn(inst) if lock_fn else None)
         if key not in groups:
             order.append(key)
         groups[key].append(inst)
@@ -178,7 +221,7 @@ class PackSolverStrategy:
 
     def solve(self, plan: Plan, options: Options) -> Solution:
         binary = _binary()
-        if binary is None or options.cut_method != "guillotine" or options.respect_grain:
+        if binary is None or options.cut_method != "guillotine":
             # Unavailable / inapplicable: degrade so the ranker drops us.
             return self._degraded(plan)
 
@@ -224,7 +267,8 @@ class PackSolverStrategy:
         options: Options,
         time_limit: float,
     ) -> list[Sheet]:
-        reps, members = _bucket(instances)
+        lock_fn = _grain_lock_fn(options, stocks)
+        reps, members = _bucket(instances, lock_fn)
         trim = options.trim_edge
         kerf_i = _to_i(options.kerf)
 
@@ -232,9 +276,11 @@ class PackSolverStrategy:
             items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
             with items_p.open("w", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "ORIENTED"])
                 for tid, rep in enumerate(reps):
-                    w.writerow([tid, _to_i(rep.length), _to_i(rep.width), len(members[tid])])
+                    lock = lock_fn(rep) if lock_fn else None
+                    wdt, hgt, oriented = _oriented_dims(rep, lock, options.allow_rotation)
+                    w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
             with bins_p.open("w", newline="") as f:
                 w = csv.writer(f)
                 w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
@@ -266,8 +312,8 @@ class PackSolverStrategy:
                 "--verbosity-level",
                 "0",
             ]
-            if not options.allow_rotation:
-                cmd.append("--no-item-rotation")
+            # Rotation is controlled per item via the ORIENTED column (grain lock
+            # and global no-rotation both fold into it), so no global flag here.
             subprocess.run(cmd, check=True, capture_output=True, text=True)
             return self._parse_certificate(cert_p, members, stocks, trim)
 
@@ -355,7 +401,7 @@ class PackSolverFreeStrategy:
 
     def solve(self, plan: Plan, options: Options) -> Solution:
         binary = _binary(FREE_BINARY_NAME)
-        if binary is None or options.cut_method != "free" or options.respect_grain:
+        if binary is None or options.cut_method != "free":
             return Solution(strategy=self.name, sheets=(), unplaced=tuple(plan.instances))
         time_limit = resolve_time_limit(options)
         all_sheets: list[Sheet] = []
@@ -394,24 +440,22 @@ class PackSolverFreeStrategy:
         options: Options,
         time_limit: float,
     ) -> list[Sheet]:
-        reps, members = _bucket(instances)
+        lock_fn = _grain_lock_fn(options, stocks)
+        reps, members = _bucket(instances, lock_fn)
         trim = options.trim_edge
         kerf_i = _to_i(options.kerf)
         with tempfile.TemporaryDirectory() as d:
             items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
             with items_p.open("w", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "ORIENTED"])
                 for tid, rep in enumerate(reps):
+                    lock = lock_fn(rep) if lock_fn else None
                     # inflate by kerf so packed parts keep a saw gap
-                    w.writerow(
-                        [
-                            tid,
-                            _to_i(rep.length) + kerf_i,
-                            _to_i(rep.width) + kerf_i,
-                            len(members[tid]),
-                        ]
+                    wdt, hgt, oriented = _oriented_dims(
+                        rep, lock, options.allow_rotation, inflate=kerf_i
                     )
+                    w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
             with bins_p.open("w", newline="") as f:
                 w = csv.writer(f)
                 w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
@@ -428,8 +472,8 @@ class PackSolverFreeStrategy:
                 "--objective", "bin-packing", "--certificate", str(cert_p),
                 "--time-limit", str(time_limit), "--verbosity-level", "0",
             ]
-            if not options.allow_rotation:
-                cmd.append("--no-item-rotation")
+            # Rotation handled per item via the ORIENTED column (grain lock and
+            # global no-rotation both fold into it), so no global flag here.
             subprocess.run(cmd, check=True, capture_output=True, text=True)
             return self._parse_certificate(cert_p, members, stocks, trim, options.kerf)
 

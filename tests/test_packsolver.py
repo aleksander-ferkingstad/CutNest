@@ -16,6 +16,7 @@ import pytest
 from cutnest.expand import expand
 from cutnest.loader import load_project
 from cutnest.pack import packsolver
+from cutnest.pack.base import lock_rotation
 from cutnest.pack.packsolver import PackSolverStrategy
 from cutnest.pack.validate import validate_solution
 
@@ -42,6 +43,29 @@ def test_packsolver_is_feasible_and_places_everything(stem: str) -> None:
     assert not validate_solution(sol, plan, options)
     assert sol.parts_placed == len(plan)
     assert sol.unplaced == ()
+
+
+def test_packsolver_respects_grain_lock() -> None:
+    # grain-locked.toml is guillotine + respect_grain=true. Every grained part
+    # must sit in the orientation its grain requires relative to the stock grain
+    # (via PackingSolver's per-item ORIENTED column), and nothing may drop.
+    project = load_project(PROJECTS / "grain-locked.toml")
+    plan = expand(project)
+    options = project.options
+    assert options.respect_grain
+
+    sol = PackSolverStrategy().solve(plan, options)
+
+    assert not validate_solution(sol, plan, options)
+    assert sol.parts_placed == len(plan)
+    assert sol.unplaced == ()
+    for sheet in sol.sheets:
+        stock_grain = plan.stocks[sheet.stock_id].grain
+        for p in sheet.placements:
+            required = lock_rotation(p.instance, stock_grain)
+            if required is None or p.instance.length == p.instance.width:
+                continue
+            assert p.rotated == required
 
 
 def test_packsolver_degrades_when_inapplicable() -> None:

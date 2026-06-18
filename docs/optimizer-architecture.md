@@ -101,10 +101,28 @@ method, so it provides no lower bound), so it is always `None` today.
   Packed parts therefore keep a ≥ `kerf` gap. With `kerf = 0` (e.g. a laser),
   parts may abut.
 
-`allow_rotation = false` forwards `--no-item-rotation` to either binary.
 PackingSolver runs with `_DEFAULT_STAGES = 3` guillotine stages and a per-call
 time limit from `resolve_time_limit(options)` (`deep_budget`, default 1.0 s,
 clamped to a 10.0 s hard max).
+
+### 3.3a Rotation and grain (the `ORIENTED` column)
+
+Rotation is controlled **per item** via PackingSolver's `ORIENTED` column
+(`ORIENTED = 1` forbids the solver from rotating that item), so a single
+mechanism covers three cases:
+
+- **Free rotation** (`allow_rotation = true`, no grain lock) → `ORIENTED = 0`.
+- **Global no-rotation** (`allow_rotation = false`) → `ORIENTED = 1` on every
+  item, in its natural orientation.
+- **Grain lock** (`respect_grain = true`) → for each grained part,
+  `lock_rotation(inst, stock_grain)` decides the required orientation; the item
+  is pre-rotated to it (`_oriented_dims`) and marked `ORIENTED = 1`. Ungrained
+  parts stay rotatable. PackingSolver's x-axis is the stock-length axis, so a
+  part keeps its natural orientation when its grain matches the stock grain and
+  is rotated 90° when it doesn't. `_bucket` splits same-shape parts with
+  different required orientations into distinct item types. The feasibility
+  oracle's **grain** check (`validate._check_grain`) independently verifies every
+  grained, non-square placement landed in the orientation its grain requires.
 
 ### 3.4 Binary resolution
 
@@ -137,6 +155,8 @@ and logs a warning, rather than emit an infeasible plan. The oracle checks:
 - **inventory** — no stock is used beyond `quantity`.
 - **guillotine decomposability** — the layout is a valid guillotine cut tree
   (gated on `cut_method == "guillotine"`).
+- **grain** — every grained part sits in its required orientation (gated on
+  `respect_grain`).
 - **lower bound** — placed-part area does not exceed available sheet area.
 
 ## 4. Prototype-first packing
@@ -180,11 +200,6 @@ that uses the fewest sheets, then solves once more at the winning values.
 
 ## 6. Known limitations
 
-- **Grain lock is not yet supported.** Both PackingSolver strategies degrade to
-  all-unplaced when `respect_grain = true` (`_bucket` drops grain, and the
-  wrappers reject grain-locked jobs), and there is no fallback engine — so a
-  grain-locked project currently yields **zero sheets / all parts unplaced**.
-  Honouring grain needs per-part orientation locking fed to the solver.
 - **Free + prototype is loose.** The dense knapsack-front co-pack is
   guillotine-only; `cut_method = "free"` with `--prototype` falls back to a
   plain two-phase pack, which leaves more waste on the front sheets.

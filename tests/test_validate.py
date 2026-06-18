@@ -29,6 +29,7 @@ from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
 from cutnest.model import Options, Stock
 from cutnest.pack import packsolver
+from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.pack.validate import assert_valid_solution, validate_solution
@@ -58,9 +59,51 @@ def test_naive_solutions_are_feasible(project_file: Path) -> None:
     without depending on the external solver."""
     project = load_project(project_file)
     plan = expand(project)
-    options = project.options
+    # NaiveStrategy is a binary-free shelf packer that doesn't honour grain, so
+    # drop the grain constraint here; this sweep exercises the geometry /
+    # overlap / accounting / inventory invariants over real projects. Grain
+    # enforcement is covered by the PackingSolver and unit grain tests.
+    options = project.options.model_copy(update={"respect_grain": False})
     sol = NaiveStrategy().solve(plan, options)
     assert_valid_solution(sol, plan, options)
+
+
+def _grain_plan_and_sheet(rotated: bool) -> tuple[Plan, Solution, Options]:
+    """One grained part (600x400, grain='width') on a length-grained stock, so
+    its grain requires a 90 degree rotation. Build a Solution placing it with the
+    given ``rotated`` flag (footprint kept consistent so only grain can differ)."""
+    stock = Stock(id="s", material="m", length=2000.0, width=1000.0, thickness=18.0,
+                  quantity=5, grain="length")
+    inst = PartInstance(
+        assembly_id="a", assembly_index=0, target_index=0, part_id=1,
+        part_name="panel", material="m", length=600.0, width=400.0, grain="width",
+    )
+    plan = Plan(
+        instances=(inst,), stocks={"s": stock},
+        by_material={"m": (inst,)}, stocks_by_material={"m": [stock]},
+    )
+    length, width = (400.0, 600.0) if rotated else (600.0, 400.0)
+    placement = Placement(instance=inst, x=0.0, y=0.0, length=length, width=width, rotated=rotated)
+    sheet = Sheet("s", 0, 2000.0, 1000.0, (placement,), 0.0)
+    sol = Solution(strategy="t", sheets=(sheet,), unplaced=())
+    # free so the kerf/guillotine checks stay out of the way; isolate grain.
+    return plan, sol, Options(cut_method="free", respect_grain=True)
+
+
+def test_grain_check_flags_misoriented_part() -> None:
+    plan, sol, options = _grain_plan_and_sheet(rotated=False)  # grain demands rotated=True
+    violations = validate_solution(sol, plan, options)
+    assert [v.kind for v in violations] == ["grain"]
+
+
+def test_grain_check_passes_correctly_oriented_part() -> None:
+    plan, sol, options = _grain_plan_and_sheet(rotated=True)
+    assert not validate_solution(sol, plan, options)
+
+
+def test_grain_check_off_when_not_respecting_grain() -> None:
+    plan, sol, _ = _grain_plan_and_sheet(rotated=False)
+    assert not validate_solution(sol, plan, Options(cut_method="free", respect_grain=False))
 
 
 def test_pool_per_cut_method_is_the_matching_packsolver() -> None:

@@ -57,15 +57,20 @@ def test_free_degrades_on_guillotine_request() -> None:
     assert len(sol.unplaced) == len(plan)
 
 
-def test_free_degrades_when_grain_locked() -> None:
-    # Grain lock pins part orientation; the rectangle solver can't honour it,
-    # so the strategy degrades rather than ship a layout that ignores grain.
-    project = load_project(PROJECTS / "multi-stock.toml")
+@needs_free
+def test_free_respects_grain_lock() -> None:
+    # Grain lock pins each grained part's orientation via PackingSolver's
+    # per-item ORIENTED column; the free solver places everything and the oracle
+    # (which now checks grain) agrees.
+    project = load_project(PROJECTS / "grain-locked.toml")
     plan = expand(project)
     opts = project.options.model_copy(update={"cut_method": "free", "respect_grain": True})
+
     sol = PackSolverFreeStrategy().solve(plan, opts)
-    assert sol.sheets == ()
-    assert len(sol.unplaced) == len(plan)
+
+    assert not validate_solution(sol, plan, opts)
+    assert sol.parts_placed == len(plan)
+    assert sol.unplaced == ()
 
 
 # ---------------------------------------------------------------------------
