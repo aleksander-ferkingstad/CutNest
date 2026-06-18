@@ -308,6 +308,30 @@ def _draw_sheet(
             _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
             cut_count = count_cuts(tree, kerf=kerf)
 
+    # On-screen the GUI shows this title/footer text natively as crisp captions
+    # (matplotlib text looks oversized once an A4 figure is downscaled into a
+    # grid cell), so skip it here and let the drawing fill the figure.
+    if not for_screen:
+        _draw_sheet_annotations(
+            fig, project, sheet, kerf=kerf, trim=trim,
+            nominal_l=nominal_l, nominal_w=nominal_w,
+            cut_count=cut_count, total_sheets=total_sheets,
+        )
+
+
+def _draw_sheet_annotations(
+    fig: Figure,
+    project: Project,
+    sheet: Sheet,
+    *,
+    kerf: float,
+    trim: float,
+    nominal_l: float,
+    nominal_w: float,
+    cut_count: int | None,
+    total_sheets: int | None,
+) -> None:
+    """Title (top) and stats footer (bottom) for a printed sheet page."""
     # "sheet N of M" gives the cutter immediate context: which page
     # of the job they're holding, how many to go. Falls back to bare
     # "sheet N" when the total isn't known (e.g. someone calling

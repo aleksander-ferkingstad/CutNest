@@ -36,6 +36,8 @@ dependencies = [
     "matplotlib>=3.11.0",
     "pydantic>=2.13.4",
     "rectpack>=0.2.2",
+    "streamlit>=1.43",
+    "tomli-w>=1.0",
     "tqdm>=4.66",
 ]
 
@@ -56,6 +58,7 @@ cutnest = "cutnest.cli:main"
 cutnest-bench = "cutnest.bench:main"
 cutnest-diff = "cutnest.diff:main"
 cutnest-install-packsolver = "cutnest.install_packsolver:main"
+cutnest-gui = "cutnest.gui.launch:main"
 
 [build-system]
 requires = ["hatchling", "packaging"]
@@ -129,4 +132,6 @@ dev = [
     "pyright>=1.1.410",
     "pytest>=9.0.3",
     "ruff>=0.15.17",
+    # Speeds Streamlit's source-file watcher for GUI hot-reload during dev.
+    "watchdog>=4.0",
 ]
