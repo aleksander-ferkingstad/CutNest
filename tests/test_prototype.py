@@ -86,6 +86,43 @@ def test_prototype_kitchen_is_feasible_dense_and_front_loaded() -> None:
     assert proto.sheets_used <= plain.sheets_used + 3
 
 
+@needs_binary
+def test_prototype_knapsack_respects_grain() -> None:
+    # The dense knapsack-front co-pack must honour grain too. Build a grained,
+    # prototype-bearing guillotine plan and assert the assembled solution passes
+    # the oracle (which now checks grain) with a full prototype set on the front.
+    stock = Stock(
+        id="s", material="m", length=2000.0, width=1000.0,
+        thickness=18.0, quantity=10, grain="length",
+    )
+
+    def mk(idx: int, name: str, length: float, width: float, grain: str) -> PartInstance:
+        return PartInstance(
+            assembly_id="box", assembly_index=idx, target_index=0, part_id=None,
+            part_name=name, material="m", length=length, width=width, grain=grain,
+        )
+
+    instances = tuple(
+        p
+        for idx in range(3)
+        for p in (
+            mk(idx, "side", 800.0, 300.0, "length"),  # grain matches stock -> no rotate
+            mk(idx, "shelf", 700.0, 250.0, "width"),  # grain crosses stock -> must rotate
+        )
+    )
+    plan = Plan(
+        instances=instances, stocks={"s": stock},
+        by_material={"m": instances}, stocks_by_material={"m": [stock]},
+    )
+    options = Options(cut_method="guillotine", respect_grain=True)
+
+    sol = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(sol, plan, options)  # includes the grain check
+    assert sol.parts_placed == len(instances)
+    assert _proto_on_front(sol, lambda i: i.assembly_id == "box" and i.assembly_index == 0)
+
+
 # ---------------------------------------------------------------------------
 # NaiveStrategy fallback path (binary-free)
 # ---------------------------------------------------------------------------

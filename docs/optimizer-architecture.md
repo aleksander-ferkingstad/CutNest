@@ -173,7 +173,8 @@ wraps the inner strategy and splits instances into *prototype*
   10¹²`, so a full set is guaranteed on the front) with as much bulk as fits
   (profit = area, so the solver fills the leftover space) onto those `N` sheets
   using PackingSolver's `knapsack` objective. Leftover bulk then bin-packs onto
-  fresh sheets on reduced inventory.
+  fresh sheets on reduced inventory. `knapsack_front` honours grain lock via the
+  same per-item `ORIENTED` mechanism ([§3.3a](#33a-rotation-and-grain-the-oriented-column)).
 - **Any other inner** (the free strategy, or the test-only `NaiveStrategy`) →
   `_fallback`: a plain two-phase pack (prototype set, then bulk) with no joint
   fill. `knapsack_front` is guillotine-only, so **free + prototype currently

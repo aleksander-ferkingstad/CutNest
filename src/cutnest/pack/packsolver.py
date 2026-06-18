@@ -578,8 +578,9 @@ def knapsack_front(
     kerf_i = _to_i(options.kerf)
     usable_l, usable_w = stock.length - 2 * trim, stock.width - 2 * trim
 
-    proto_reps, proto_members = _bucket(proto)
-    bulk_reps, bulk_members = _bucket(bulk)
+    lock_fn = _grain_lock_fn(options, [stock])
+    proto_reps, proto_members = _bucket(proto, lock_fn)
+    bulk_reps, bulk_members = _bucket(bulk, lock_fn)
     members = proto_members + bulk_members
     n_proto = len(proto_reps)
 
@@ -587,13 +588,15 @@ def knapsack_front(
         items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
         with items_p.open("w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "PROFIT"])
+            w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "PROFIT", "ORIENTED"])
             for tid, rep in enumerate(proto_reps):
-                wi, hi = _to_i(rep.length), _to_i(rep.width)
-                w.writerow([tid, wi, hi, len(proto_members[tid]), _HIGH_PROFIT])
+                lock = lock_fn(rep) if lock_fn else None
+                wi, hi, oriented = _oriented_dims(rep, lock, options.allow_rotation)
+                w.writerow([tid, wi, hi, len(proto_members[tid]), _HIGH_PROFIT, oriented])
             for j, rep in enumerate(bulk_reps):
-                wi, hi = _to_i(rep.length), _to_i(rep.width)
-                w.writerow([n_proto + j, wi, hi, len(bulk_members[j]), wi * hi])
+                lock = lock_fn(rep) if lock_fn else None
+                wi, hi, oriented = _oriented_dims(rep, lock, options.allow_rotation)
+                w.writerow([n_proto + j, wi, hi, len(bulk_members[j]), wi * hi, oriented])
         with bins_p.open("w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
@@ -604,8 +607,8 @@ def knapsack_front(
             "--cut-thickness", str(kerf_i), "--certificate", str(cert_p),
             "--time-limit", str(time_limit), "--verbosity-level", "0",
         ]
-        if not options.allow_rotation:
-            cmd.append("--no-item-rotation")
+        # Rotation handled per item via ORIENTED (grain lock + global
+        # no-rotation both fold into it), so no global flag here.
         subprocess.run(cmd, check=True, capture_output=True, text=True)
         items_by_plate, _plate_bin, plate_copies = _parse_plates(cert_p)
 
