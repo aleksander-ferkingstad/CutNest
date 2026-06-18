@@ -28,7 +28,7 @@ from pydantic import ValidationError
 
 from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
-from cutnest.model import Options, Stock
+from cutnest.model import Options, Project, Stock
 from cutnest.pack import packsolver
 from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
@@ -114,6 +114,26 @@ def test_cut_stages_accepts_2_and_3_only() -> None:
     for bad in (1, 4, 0):
         with pytest.raises(ValidationError):
             Options(cut_stages=bad)
+
+
+def test_cost_objective_requires_priced_stock() -> None:
+    base = {
+        "project": {"name": "c", "units": "mm"},
+        "stock": {
+            "s": {"material": "ply", "length": 1000, "width": 1000,
+                  "thickness": 18, "quantity": 4}  # no cost
+        },
+        "assembly": {
+            "a": {"stock": "ply", "quantity": 1,
+                  "parts": [{"name": "p", "length": 400, "width": 400, "quantity": 1}]}
+        },
+        "options": {"objective": "cost"},
+    }
+    with pytest.raises(ValidationError, match="objective='cost' needs every stock priced"):
+        Project.model_validate(base)
+    # With a price it validates.
+    base["stock"]["s"]["cost"] = 100  # type: ignore[index]
+    assert Project.model_validate(base).options.objective == "cost"
 
 
 def test_pool_per_cut_method_is_the_matching_packsolver() -> None:

@@ -15,6 +15,7 @@ import pytest
 
 from cutnest.expand import expand
 from cutnest.loader import load_project
+from cutnest.model import Project
 from cutnest.pack import packsolver
 from cutnest.pack.base import lock_rotation
 from cutnest.pack.packsolver import PackSolverStrategy
@@ -79,6 +80,43 @@ def test_packsolver_honours_cut_stages(stages: int) -> None:
     sol = PackSolverStrategy().solve(plan, opts)
     assert not validate_solution(sol, plan, opts)
     assert sol.parts_placed == len(plan)
+
+
+def _priced_project(cost_a: float, cost_b: float) -> Project:
+    # Two same-size stocks of one material; only price differs. The cost
+    # objective must spend on the cheaper one, whichever it is.
+    return Project.model_validate(
+        {
+            "project": {"name": "c", "units": "mm"},
+            "stock": {
+                "a": {"material": "ply", "length": 1000, "width": 1000,
+                      "thickness": 18, "quantity": 10, "cost": cost_a},
+                "b": {"material": "ply", "length": 1000, "width": 1000,
+                      "thickness": 18, "quantity": 10, "cost": cost_b},
+            },
+            "assembly": {
+                "x": {"stock": "ply", "quantity": 1,
+                      "parts": [{"name": "p", "length": 1000, "width": 1000, "quantity": 4}]}
+            },
+            "options": {"objective": "cost", "allow_rotation": False},
+        }
+    )
+
+
+def test_cost_objective_picks_cheapest_stock() -> None:
+    # 4 parts -> 4 sheets; the cost objective must use the cheaper-priced stock,
+    # and the choice flips when the prices flip.
+    proj_a = _priced_project(100, 200)
+    plan_a = expand(proj_a)
+    sol_a = PackSolverStrategy().solve(plan_a, proj_a.options)
+    assert not validate_solution(sol_a, plan_a, proj_a.options)
+    assert sol_a.parts_placed == 4
+    assert {s.stock_id for s in sol_a.sheets} == {"a"}
+
+    proj_b = _priced_project(200, 100)
+    plan_b = expand(proj_b)
+    sol_b = PackSolverStrategy().solve(plan_b, proj_b.options)
+    assert {s.stock_id for s in sol_b.sheets} == {"b"}
 
 
 def test_packsolver_degrades_when_inapplicable() -> None:

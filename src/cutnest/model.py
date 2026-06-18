@@ -188,6 +188,9 @@ class Options(BaseModel):
 
     kerf: NonNegativeFloat = 0.0
     cut_method: CutMethod = "guillotine"
+    # What to minimize: "sheets" (fewest sheets) or "cost" (cheapest total stock
+    # spend, using each stock's `cost`). "cost" needs every stock priced.
+    objective: Literal["sheets", "cost"] = "sheets"
     # Guillotine cut stages: 2 (head-saw: one rip pass then one crosscut pass)
     # or 3 (panel saw, the richer default). Ignored for cut_method="free".
     cut_stages: Literal[2, 3] = 3
@@ -328,6 +331,14 @@ class Project(BaseModel):
                 raise ValueError(
                     f"trim_edge={trim} leaves no usable area on stock {sid!r} "
                     f"({stk.length}x{stk.width})"
+                )
+
+        if self.options.objective == "cost":
+            unpriced = [sid for sid, stk in self.stock.items() if stk.cost is None]
+            if unpriced:
+                raise ValueError(
+                    "objective='cost' needs every stock priced; missing cost on "
+                    f"stock {unpriced!r}"
                 )
 
         known_materials = {s.material for s in self.stock.values()}

@@ -118,6 +118,19 @@ def _to_i(value: float) -> int:
     return round(value * _SCALE)
 
 
+def _to_cost(cost: float) -> int:
+    """Scale a per-sheet cost to an integer for PackingSolver's bin COST column.
+
+    Only the ratio between bin costs matters to the objective, so a fixed x100
+    scale keeps cents precise without floats in the CSV."""
+    return round(cost * 100)
+
+
+def _objective(options: Options) -> str:
+    """Map ``Options.objective`` to the PackingSolver objective string."""
+    return "variable-sized-bin-packing" if options.objective == "cost" else "bin-packing"
+
+
 def _grain_lock_fn(options: Options, stocks) -> Callable[[PartInstance], bool | None] | None:
     """Return a per-instance grain lock function, or ``None`` when grain is off.
 
@@ -247,18 +260,23 @@ class PackSolverStrategy:
                     lock = lock_fn(rep) if lock_fn else None
                     wdt, hgt, oriented = _oriented_dims(rep, lock, options.allow_rotation)
                     w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
+            cost_mode = options.objective == "cost"
             with bins_p.open("w", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+                header = ["ID", "WIDTH", "HEIGHT", "COPIES"]
+                if cost_mode:
+                    header.append("COST")
+                w.writerow(header)
                 for bid, stk in enumerate(stocks):
-                    w.writerow(
-                        [
-                            bid,
-                            _to_i(stk.length - 2 * trim),
-                            _to_i(stk.width - 2 * trim),
-                            stk.quantity,
-                        ]
-                    )
+                    row = [
+                        bid,
+                        _to_i(stk.length - 2 * trim),
+                        _to_i(stk.width - 2 * trim),
+                        stk.quantity,
+                    ]
+                    if cost_mode:
+                        row.append(_to_cost(stk.cost or 0.0))
+                    w.writerow(row)
             cmd = [
                 binary,
                 "--items",
@@ -266,7 +284,7 @@ class PackSolverStrategy:
                 "--bins",
                 str(bins_p),
                 "--objective",
-                "bin-packing",
+                _objective(options),
                 "--number-of-stages",
                 str(self._stages or options.cut_stages),
                 "--cut-thickness",
@@ -412,19 +430,26 @@ class PackSolverFreeStrategy:
                         rep, lock, options.allow_rotation, inflate=kerf_i
                     )
                     w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
+            cost_mode = options.objective == "cost"
             with bins_p.open("w", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+                header = ["ID", "WIDTH", "HEIGHT", "COPIES"]
+                if cost_mode:
+                    header.append("COST")
+                w.writerow(header)
                 for bid, stk in enumerate(stocks):
-                    w.writerow([
+                    row = [
                         bid,
                         _to_i(stk.length - 2 * trim) + kerf_i,
                         _to_i(stk.width - 2 * trim) + kerf_i,
                         stk.quantity,
-                    ])
+                    ]
+                    if cost_mode:
+                        row.append(_to_cost(stk.cost or 0.0))
+                    w.writerow(row)
             cmd = [
                 binary, "--items", str(items_p), "--bins", str(bins_p),
-                "--objective", "bin-packing", "--certificate", str(cert_p),
+                "--objective", _objective(options), "--certificate", str(cert_p),
                 "--time-limit", str(time_limit), "--verbosity-level", "0",
             ]
             subprocess.run(cmd, check=True, capture_output=True, text=True)
