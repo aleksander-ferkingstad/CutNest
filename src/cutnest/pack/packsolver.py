@@ -118,6 +118,12 @@ def _to_i(value: float) -> int:
     return round(value * _SCALE)
 
 
+def _gap(options: Options) -> float:
+    """Total separation reserved between parts: the saw/tool kerf plus any extra
+    part-to-part clearance (CNC tabs, tool radius)."""
+    return options.kerf + options.part_spacing
+
+
 def _to_cost(cost: float) -> int:
     """Scale a per-sheet cost to an integer for PackingSolver's bin COST column.
 
@@ -269,7 +275,7 @@ class PackSolverStrategy:
         lock_fn = _grain_lock_fn(options, stocks)
         reps, members = _bucket(instances, lock_fn)
         trim = options.trim_edge
-        kerf_i = _to_i(options.kerf)
+        gap_i = _to_i(_gap(options))  # kerf + part spacing
 
         with tempfile.TemporaryDirectory() as d:
             items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
@@ -308,7 +314,7 @@ class PackSolverStrategy:
                 "--number-of-stages",
                 str(self._stages or options.cut_stages),
                 "--cut-thickness",
-                str(kerf_i),
+                str(gap_i),
                 "--certificate",
                 str(cert_p),
                 "--time-limit",
@@ -363,13 +369,13 @@ def _placement(inst: PartInstance, it: dict) -> Placement:
     )
 
 
-def _placement_free(inst: PartInstance, it: dict, kerf: float) -> Placement:
+def _placement_free(inst: PartInstance, it: dict, gap: float) -> Placement:
     """Build a Placement from a rectangle-solver ITEM row.
 
-    Items were inflated by ``kerf`` before solving (the rectangle solver has no
-    cut-thickness concept), so ``LX`` is the part's x-extent plus one kerf; the
-    real part sits at the cell's top-left ``(X, Y)``."""
-    real_lx = it["lx"] / _SCALE - kerf  # un-inflate to the part's true x-extent
+    Items were inflated by ``gap`` (kerf + part spacing) before solving (the
+    rectangle solver has no cut-thickness concept), so ``LX`` is the part's
+    x-extent plus one gap; the real part sits at the cell's top-left ``(X, Y)``."""
+    real_lx = it["lx"] / _SCALE - gap  # un-inflate to the part's true x-extent
     rotated = abs(real_lx - inst.length) > abs(real_lx - inst.width)
     length = inst.width if rotated else inst.length
     width = inst.length if rotated else inst.width
@@ -440,7 +446,8 @@ class PackSolverFreeStrategy:
         lock_fn = _grain_lock_fn(options, stocks)
         reps, members = _bucket(instances, lock_fn)
         trim = options.trim_edge
-        kerf_i = _to_i(options.kerf)
+        gap = _gap(options)  # kerf + part spacing, reserved by inflation
+        gap_i = _to_i(gap)
         with tempfile.TemporaryDirectory() as d:
             items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
             with items_p.open("w", newline="") as f:
@@ -449,7 +456,7 @@ class PackSolverFreeStrategy:
                 for tid, rep in enumerate(reps):
                     lock = lock_fn(rep) if lock_fn else None
                     wdt, hgt, oriented = _oriented_dims(
-                        rep, lock, options.allow_rotation, inflate=kerf_i
+                        rep, lock, options.allow_rotation, inflate=gap_i
                     )
                     w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
             cost_mode = _use_variable_bins(stocks, options)
@@ -462,8 +469,8 @@ class PackSolverFreeStrategy:
                 for bid, stk in enumerate(stocks):
                     row = [
                         bid,
-                        _to_i(stk.length - 2 * trim) + kerf_i,
-                        _to_i(stk.width - 2 * trim) + kerf_i,
+                        _to_i(stk.length - 2 * trim) + gap_i,
+                        _to_i(stk.width - 2 * trim) + gap_i,
                         stk.quantity,
                     ]
                     if cost_mode:
@@ -476,11 +483,11 @@ class PackSolverFreeStrategy:
                 "--time-limit", str(time_limit), "--verbosity-level", "0",
             ]
             subprocess.run(cmd, check=True, capture_output=True, text=True)
-            return self._parse_certificate(cert_p, members, stocks, trim, options.kerf)
+            return self._parse_certificate(cert_p, members, stocks, trim, gap)
 
-    def _parse_certificate(self, cert_p, members, stocks, trim, kerf) -> list[Sheet]:
+    def _parse_certificate(self, cert_p, members, stocks, trim, gap) -> list[Sheet]:
         """Decode the rectangle certificate. BIN rows give sheet type/copies;
-        ITEM rows give placements."""
+        ITEM rows give placements. ``gap`` (kerf + spacing) un-inflates items."""
         items_by_bin: dict[int, list[dict]] = defaultdict(list)
         bin_type: dict[int, int] = {}
         bin_copies: dict[int, int] = {}
@@ -508,7 +515,7 @@ class PackSolverFreeStrategy:
             usable_l, usable_w = stk.length - 2 * trim, stk.width - 2 * trim
             for _ in range(bin_copies.get(b, 1)):
                 placements = [
-                    _placement_free(pools[it["type"]].popleft(), it, kerf)
+                    _placement_free(pools[it["type"]].popleft(), it, gap)
                     for it in rows
                     if pools[it["type"]]
                 ]
@@ -564,7 +571,7 @@ def knapsack_front(
     if binary is None or not proto or n_bins <= 0:
         return [], list(bulk), list(proto)
     trim = options.trim_edge
-    kerf_i = _to_i(options.kerf)
+    gap_i = _to_i(_gap(options))  # kerf + part spacing
     usable_l, usable_w = stock.length - 2 * trim, stock.width - 2 * trim
 
     lock_fn = _grain_lock_fn(options, [stock])
@@ -593,7 +600,7 @@ def knapsack_front(
         cmd = [
             binary, "--items", str(items_p), "--bins", str(bins_p),
             "--objective", "knapsack", "--number-of-stages", str(options.cut_stages),
-            "--cut-thickness", str(kerf_i), "--certificate", str(cert_p),
+            "--cut-thickness", str(gap_i), "--certificate", str(cert_p),
             "--time-limit", str(time_limit), "--verbosity-level", "0",
         ]
         if options.first_cut != "any":

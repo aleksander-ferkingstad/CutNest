@@ -125,6 +125,13 @@ def test_kerf_check_tolerates_grid_quantization_but_flags_flush() -> None:
     assert [v for v in _check_sheets(_sheet(0.0), opts) if v.kind == "kerf"]  # flush: violation
 
 
+def test_part_spacing_accepts_nonnegative() -> None:
+    assert Options(part_spacing=5.0).part_spacing == 5.0
+    assert Options().part_spacing == 0.0
+    with pytest.raises(ValidationError):
+        Options(part_spacing=-1.0)
+
+
 def test_first_cut_accepts_known_values_only() -> None:
     for v in ("any", "horizontal", "vertical"):
         assert Options(first_cut=v).first_cut == v

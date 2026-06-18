@@ -193,6 +193,10 @@ class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kerf: NonNegativeFloat = 0.0
+    # Extra clearance reserved between parts on top of the kerf (mm). For CNC /
+    # free nesting this covers tabs and tool radius; the gap parts are spaced by
+    # is kerf + part_spacing.
+    part_spacing: NonNegativeFloat = 0.0
     cut_method: CutMethod = "guillotine"
     # What to minimize: "sheets" (fewest sheets) or "cost" (cheapest total stock
     # spend, using each stock's `cost`). "cost" needs every stock priced.

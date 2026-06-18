@@ -15,6 +15,7 @@ import pytest
 
 from cutnest.expand import expand
 from cutnest.loader import load_project
+from cutnest.model import Project
 from cutnest.pack import packsolver
 from cutnest.pack.packsolver import PackSolverFreeStrategy
 from cutnest.pack.registry import pool_for
@@ -104,6 +105,38 @@ def test_free_kerf_zero_allows_touching_parts() -> None:
 
     assert not validate_solution(sol, plan, opts)
     assert sol.parts_placed == len(plan)
+
+
+def _spacing_project(part_spacing: float) -> Project:
+    # Four 480x480 parts tile a 1000x1000 sheet flush (2x2). A 60 mm clearance
+    # inflates them to 540x540, so only one fits per sheet -> more sheets.
+    return Project.model_validate(
+        {
+            "project": {"name": "s", "units": "mm"},
+            "stock": {"sh": {"material": "m", "length": 1000, "width": 1000,
+                             "thickness": 18, "quantity": 10}},
+            "assembly": {"a": {"stock": "m", "quantity": 1,
+                               "parts": [{"name": "p", "length": 480, "width": 480,
+                                          "quantity": 4}]}},
+            "options": {"cut_method": "free", "kerf": 0.0, "part_spacing": part_spacing},
+        }
+    )
+
+
+@needs_free
+def test_part_spacing_reserves_clearance() -> None:
+    tight = _spacing_project(0.0)
+    plan_t = expand(tight)
+    sol_t = PackSolverFreeStrategy().solve(plan_t, tight.options)
+    assert not validate_solution(sol_t, plan_t, tight.options)
+    assert sol_t.sheets_used == 1  # 4 fit flush on one sheet
+
+    spaced = _spacing_project(60.0)
+    plan_s = expand(spaced)
+    sol_s = PackSolverFreeStrategy().solve(plan_s, spaced.options)
+    assert not validate_solution(sol_s, plan_s, spaced.options)
+    assert sol_s.parts_placed == 4
+    assert sol_s.sheets_used > sol_t.sheets_used  # clearance forces more sheets
 
 
 @needs_free
