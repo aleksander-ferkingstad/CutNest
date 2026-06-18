@@ -40,15 +40,15 @@ def test_missing_git_fails_with_actionable_message() -> None:
 
 
 def test_happy_path_installs_to_user_dir_and_resolver_finds_it(tmp_path: Path, monkeypatch) -> None:
-    """End-to-end with all subprocesses stubbed: the upstream-built binary at
-    ``<build_dir>/install/bin/packingsolver_rectangleguillotine`` must land in
-    ``--install-dir`` AND be discoverable by :func:`packsolver._binary`.
+    """End-to-end with all subprocesses stubbed: both upstream-built binaries at
+    ``<build_dir>/install/bin/`` must land in ``--install-dir`` AND be
+    discoverable by :func:`packsolver._binary`.
     """
     build_dir = tmp_path / "ps"
     install_bin = build_dir / "install" / "bin"
     install_bin.mkdir(parents=True)
-    fake_binary = install_bin / packsolver.BINARY_NAME
-    fake_binary.write_text("#!/bin/sh\necho fake\n")
+    for name in (packsolver.BINARY_NAME, packsolver.FREE_BINARY_NAME):
+        (install_bin / name).write_text("#!/bin/sh\necho fake\n")
 
     dest_dir = tmp_path / "user-bin"
 
@@ -80,15 +80,19 @@ def test_happy_path_installs_to_user_dir_and_resolver_finds_it(tmp_path: Path, m
     assert result.exit_code == 0, result.output
 
     copied = dest_dir / packsolver.BINARY_NAME
-    assert copied.is_file()
-    assert copied.stat().st_mode & stat.S_IXUSR
+    copied_free = dest_dir / packsolver.FREE_BINARY_NAME
+    for path in (copied, copied_free):
+        assert path.is_file()
+        assert path.stat().st_mode & stat.S_IXUSR
 
-    # And the runtime resolver must pick it up from the user-data dir,
+    # And the runtime resolver must pick both up from the user-data dir,
     # independent of the env var or any bundled binary.
     monkeypatch.delenv("CUTNEST_PACKINGSOLVER_BIN", raising=False)
     monkeypatch.setattr(packsolver, "user_bin_dir", lambda: dest_dir)
     assert packsolver._binary() == str(copied)
     assert packsolver.available() is True
+    assert packsolver._binary(packsolver.FREE_BINARY_NAME) == str(copied_free)
+    assert packsolver.available_free() is True
 
 
 def test_user_bin_dir_respects_xdg_data_home(tmp_path: Path, monkeypatch) -> None:

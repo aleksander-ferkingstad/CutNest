@@ -29,7 +29,7 @@ from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
 from cutnest.model import Options, Stock
 from cutnest.pack import packsolver
-from cutnest.pack.packsolver import PackSolverStrategy
+from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.pack.validate import assert_valid_solution, validate_solution
 from tests.conftest import NaiveStrategy
@@ -63,12 +63,11 @@ def test_naive_solutions_are_feasible(project_file: Path) -> None:
     assert_valid_solution(sol, plan, options)
 
 
-def test_pool_for_guillotine_is_packsolver() -> None:
-    """The shipped guillotine pool is exactly the PackingSolver strategy; free is
-    unsupported and yields an empty pool."""
-    pool = pool_for("guillotine")
-    assert [type(s) for s in pool] == [PackSolverStrategy]
-    assert pool_for("free") == ()
+def test_pool_per_cut_method_is_the_matching_packsolver() -> None:
+    """Each cut method maps to its PackingSolver wrapper: rectangleguillotine
+    for guillotine, rectangle for free."""
+    assert [type(s) for s in pool_for("guillotine")] == [PackSolverStrategy]
+    assert [type(s) for s in pool_for("free")] == [PackSolverFreeStrategy]
 
 
 # ---------------------------------------------------------------------------

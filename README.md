@@ -29,7 +29,7 @@ A project is a single TOML file. The smallest one that actually solves:
 name  = "demo"
 units = "mm"
 
-[stock.ply]
+[stock.plywood]
 material  = "plywood"
 length    = 2440
 width     = 1220
@@ -37,46 +37,41 @@ thickness = 18
 quantity  = 5
 
 [assembly.box]
-stock = "ply"
+stock    = "plywood"   # references the material above
+quantity = 3           # how many of this assembly to build
 parts = [
     { name = "side", length = 600, width = 400, quantity = 2 },
     { name = "back", length = 600, width = 400, quantity = 1 },
 ]
-
-[[targets]]
-assembly = "box"
-quantity = 3
 ```
 
 Solve it:
 
 ```sh
-cutnest demo.toml -o demo.pdf
+cutnest -p demo.toml -o demo.pdf
 ```
 
 CutNest writes a multi-page PDF cut list and prints a one-screen summary:
 
 ```text
 wrote demo.pdf
-  strategy:       rect-bssf-las-native
+
+result
+  strategy:       packsolver
   sheets used:    1
   parts placed:   9
   parts unplaced: 0
   overall yield:  72.6%
   total cuts:     11
-  largest offcut: 1200 x 600 mm (ratio 2.00, sheet 1, ply)
-  strategy ranking by ease (sheets / operations / cuts / cut_len / fit / largest_reusable):
-   * rect-bssf-las-native: 1 / 7 / 11 / 10840 mm / 1 / 720000 mm^2
-     waste: 1 / 8 / 11 / 10420 mm / 1 / 480000 mm^2
-     cuts: 1 / 8 / 11 / 11240 mm / 1 / 720000 mm^2
+  largest offcut: 1800 x 400 mm (ratio 4.50, sheet 1, plywood)
+  reusable scrap: 1 piece(s), 0.72 m^2 total (short side >= 100 mm)
+  part fit count: 1  (templates x recoverable offcuts)
 ```
 
-By default the runner solves a small pool of guillotine packers (`cuts`
-plus `waste` and a few `rect-*` variants) and picks the winner by
-**fewest sheets first**, breaking ties by the secondary **objective** —
-the default `ease` (fewest fence setups, then cuts, then saw travel).
-Pass `--objective yield` to break ties by reusable material instead. The
-ranking block shows you why each candidate placed where it did.
+The runner sends the job to PackingSolver — its `rectangleguillotine` solver
+for `cut_method = "guillotine"`, its `rectangle` solver for `cut_method =
+"free"` — which minimizes sheet count directly. The summary reports yield,
+reusable offcuts, and cut count for the resulting layout.
 
 For the full file format see [Project file](#project-file-cutlisttoml);
 for extra exports (CSV, DXF) and the test-fit workflow see
@@ -99,19 +94,14 @@ few less common workflows aimed at prototyping and incremental builds:
   optimizer. Example use case: you're planning 8 kitchen cabinets but want
   to build one first and make sure your design is good before cutting the
   rest.
-- **`waste`** — pure material-efficiency: a guillotine packer (`rectpack`)
-  tries to fit parts into the smallest number of sheets, even if that means
-  awkward, non-aligned cuts.
-- **`cuts`** — track-saw-friendly shelf layout: parts are grouped into
-  horizontal strips of similar height, so the whole job decomposes into a
-  few long cross-cuts followed by short rip-cuts within each strip. Uses a
-  bit more material than `waste` but is dramatically faster and safer to
-  actually cut by hand.
+- **`--prototype`** — packs one full copy of each prototype assembly onto the
+  front sheets so the shop can cut and assemble a single unit before committing
+  the full run, then densely fills the rest after it.
 
 ## Project file (`cutlist.toml`)
 
-A project is a single TOML file with four sections: **stock**,
-**assemblies**, **targets**, and **options**.
+A project is a single TOML file with three sections: **stock**,
+**assemblies**, and **options**.
 
 ```toml
 [project]
@@ -126,16 +116,13 @@ thickness = 18
 quantity  = 10
 
 [assembly.60cm-cabinet]
-stock = "plywood-18mm"
+stock    = "plywood"   # default material for its parts
+quantity = 5           # how many of this cabinet to build
 parts = [
     { name = "side panel",   length = 720, width = 600, quantity = 2 },
     { name = "bottom panel", length = 600, width = 574, quantity = 1 },
     # ...
 ]
-
-[[targets]]
-assembly = "60cm-cabinet"
-quantity = 5
 
 [options]
 kerf           = 2.2
@@ -152,24 +139,22 @@ for a full annotated example.
 | ------------------ | -------------------------------------------------------------------- |
 | `[project]`        | Project name and units. `units = "mm"` is the only supported value for now. |
 | `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
-| `[assembly.<id>]`  | A named group of parts that belong together. `stock` is the default stock for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
-| `[[targets]]`      | What to actually produce: an `assembly` name and a `quantity`. |
-| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. The runner always picks a strategy automatically (sheets first, then cutting ease); use `--force-strategy` to pin one for benchmarking. |
+| `[assembly.<id>]`  | A named group of parts that belong together, plus `quantity` (how many of this assembly to build) and optional `prototype = true` (see `--prototype`). `stock` names the default *material* for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
+| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. The runner picks the matching PackingSolver engine automatically and minimizes sheet count. |
 
 ### Validation rules
 
 The project file is validated before the solver runs. A project is
 rejected if any of the following hold:
 
-- A `[[targets]]` block references an `assembly` that isn't defined.
-- An `[assembly.<id>]` (or any of its parts) references a `stock` that
-  isn't defined.
+- An `[assembly.<id>]` (or any of its parts) references a material that
+  no `[stock.<id>]` block provides.
 - An `[assembly.<id>]` block has no top-level `stock` *and* at least one
   of its parts omits `stock` (no default + no override = ambiguous).
 - A part's `length` or `width` exceeds the usable area of its chosen
   stock (after `kerf` and `trim_edge` are accounted for) and either
   `allow_rotation = false` or both axes still don't fit.
-- `quantity` on stock, parts, or targets is zero or negative.
+- `quantity` on a stock, assembly, or part is zero or negative.
 
 ### Precedence
 
@@ -190,23 +175,23 @@ project, optionally sweeps `[param.*]` dimensions, solves with the packing
 engine, validates the result, and writes the plan (PDF, plus optional CSV/DXF).
 
 ```text
-cutnest [OPTIONS] PROJECT_FILE
+cutnest [OPTIONS]
 
-  Solve the cut list described in PROJECT_FILE (a TOML file, default
-  ./cutlist.toml).
+  Solve the cut list described by --project.
 
 Options:
-  -o, --output PATH       Write the cutting plan PDF to PATH
-                          (default: <project>.pdf next to PROJECT_FILE).
-  --test-fit              Lay out exactly one of each target assembly
-                          (prototype run).
-  --csv PATH              Also write a per-part CSV cut list.
+  -p, --project FILE      Project file to solve.  [required]
+  -o, --output FILE       Write the cutting plan PDF to PATH
+                          (default: <project>.pdf next to the project).
+  --test-fit              Lay out exactly one of each assembly (prototype run).
+  --csv FILE              Also write a per-part CSV cut list.
   --dxf PATH              Also write one DXF per sheet (file or dir).
   --time-budget SECONDS   Solver time budget for PackingSolver (anytime;
                           it reaches its best in well under a second on
                           most jobs). (--deep-budget is a deprecated alias.)
   --prototype             Pack one copy of each prototype assembly first.
   --optimize-params       Grid-search [param.*] dimensions for fewest sheets.
+  --param-trials INTEGER  Max param combinations to evaluate (default 2000).
   -v, --verbose           Show solver warnings and per-sheet statistics.
   --version               Show version and exit.
   --help                  Show this message and exit.
@@ -222,64 +207,43 @@ multi-page A4-landscape PDF (plus CSV / DXF). The packing **engine** is
 anytime tree-search solver that won the 2018 ROADEF/EURO glass-cutting
 challenge. CutNest is a TOML-driven front-end + workflow layer around it:
 
-- It shells out to the external `packingsolver_rectangleguillotine` binary,
-  parses the placement certificate back into validated geometry, and runs the
-  feasibility oracle ([`pack/validate.py`](src/cutnest/pack/validate.py)) on the
-  result — degrading to all-unplaced (never a bad plan) if anything fails.
-- The binary is resolved from `$CUTNEST_PACKINGSOLVER_BIN`, from
-  `~/.local/share/cutnest/bin/` (venv-independent; where
+- The `cut_method` picks the binary: `packingsolver_rectangleguillotine` for
+  `"guillotine"` (track / table / panel saw, where every cut runs edge to
+  edge) and `packingsolver_rectangle` for `"free"` (CNC router / water jet /
+  laser, where parts may be nested arbitrarily).
+- It shells out to that binary, parses the placement certificate back into
+  validated geometry, and runs the feasibility oracle
+  ([`pack/validate.py`](src/cutnest/pack/validate.py)) on the result —
+  degrading to all-unplaced (never a bad plan) if anything fails.
+- Both binaries are resolved from `$CUTNEST_PACKINGSOLVER_BIN` (a directory
+  holding them), from `~/.local/share/cutnest/bin/` (venv-independent; where
   `cutnest-install-packsolver` writes by default), or from `cutnest/_bin/`
-  inside the installed package. Build and install it locally with
+  inside the installed package. Build and install them locally with
   `cutnest-install-packsolver` (a thin wrapper around the upstream CMake
   build; requires `git`, `cmake`, and a C++ toolchain).
 - **`--prototype`** (assemble one of each before the full cut) and
   **`--optimize-params`** (sweep soft `[param.*]` dimensions for fewest sheets)
   are the workflow features layered on top.
 
+The PackingSolver `rectangle` solver has no cut-thickness option, so for `free`
+the kerf is reserved by inflating every part (and the sheet) by `kerf` before
+solving; with `kerf = 0` (e.g. a laser) parts may abut.
+
 Earlier in-tree packers (the `cuts` beam, the `rectpack` `waste`/`rect-*` pool,
 the `nest` free packer, the `colgen` column-generation engine, and the retired
 `orsat` CP-SAT model) plus the `ease`/`sequential` objective axis were removed
-in favour of PackingSolver — see [docs/optimizer-architecture.md](docs/optimizer-architecture.md).
-
-`cut_method = "free"` (CNC / water jet / laser) is not wired yet: PackingSolver's
-`rectangle` solver is the planned engine for that cell.
-
-For each run every strategy is solved and the winner is picked by
-**fewest sheets first**, then the secondary objective: `ease` (default —
-fewest fence setups, then cuts, then saw travel) or `yield`
-(`--objective yield` — most reusable scrap, then biggest single
-offcut). The ranking is printed in the CLI summary so it's clear *why*
-a strategy won. The long-term design (machine + objective matrix) is in
+in favour of PackingSolver — see
 [docs/optimizer-architecture.md](docs/optimizer-architecture.md).
-
-### Optimization quality (known limitation)
-
-Sheet count is good but not yet commercial-grade on the hardest jobs:
-
-- **`free` nesting** is greedy (MaxRects/Skyline). On very tight jobs it
-  can use one more sheet than a dedicated 2D nesting engine — e.g. a
-  benchmark where CutListEvo fits 4 sheets at 4 mm kerf, `nest` needs 5
-  (it does reach 4 at ≤1 mm kerf, which covers thin-kerf laser/water).
-- **`colgen`** is **two-stage** guillotine, so it can't express the
-  deeper (3+-stage) guillotine layouts a panel-saw optimizer uses; on
-  some jobs that leaves a one-sheet gap vs the proven lower bound.
-
-Closing both is a future "high-yield engine": wrapping
-[`fontanf/PackingSolver`](https://github.com/fontanf/packingsolver)
-(SOTA tree search for *both* guillotine and free), extending the colgen
-pricer to n-stage (guillotine, pure-Python), or an LNS/compaction nester
-(free). Deferred for now — see
-[docs/optimizer-architecture.md](docs/optimizer-architecture.md) Phase 4.
 
 ### Quickstart
 
 ```sh
-uv sync                       # install runtime + dev deps
-uv run cutnest                # reads ./cutlist.toml, writes ./cutlist.pdf
-uv run cutnest --test-fit     # lay out one of each assembly only
-uv run cutnest --csv cuts.csv # also dump a per-part CSV cut list
-uv run cutnest --dxf dxf/     # also dump one DXF per sheet for CAM/CNC
-uv run cutnest --help         # full CLI surface
+uv sync                                  # install runtime + dev deps
+uv run cutnest -p demo.toml              # solve, write demo.pdf next to it
+uv run cutnest -p demo.toml --test-fit   # lay out one of each assembly only
+uv run cutnest -p demo.toml --csv cuts.csv  # also dump a per-part CSV cut list
+uv run cutnest -p demo.toml --dxf dxf/   # also dump one DXF per sheet for CAM/CNC
+uv run cutnest --help                    # full CLI surface
 ```
 
 ### Per-part CSV

@@ -181,13 +181,16 @@ def test_optimize_no_params_raises() -> None:
         optimize_params(raw, project.param, project.options, max_trials=2000)
 
 
-def test_optimize_unsupported_cut_method_raises_clear_error() -> None:
-    # cut_method='free' has no strategy yet (empty pool). The sweep must say so
+def test_optimize_missing_binary_raises_clear_error(monkeypatch) -> None:
+    # When the engine's PackingSolver binary is missing, the sweep must say so
     # explicitly, not mislabel the baseline as infeasible.
+    from cutnest.pack import packsolver
+
+    monkeypatch.setattr(packsolver, "available_free", lambda: False)
     project = load_project(PARAM_SAMPLE)
     raw = load_raw(PARAM_SAMPLE)
     options = project.options.model_copy(update={"cut_method": "free"})
-    with pytest.raises(ParamError, match="no strategy implemented for cut_method"):
+    with pytest.raises(ParamError, match="PackingSolver binary for cut_method"):
         optimize_params(raw, project.param, options, max_trials=2000)
 
 

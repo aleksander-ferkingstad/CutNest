@@ -158,3 +158,7 @@ class Strategy(Protocol):
     name: str
 
     def solve(self, plan: Plan, options: Options) -> Solution: ...
+
+    def available(self) -> bool:
+        """Whether this strategy can run (e.g. its external binary resolves)."""
+        ...

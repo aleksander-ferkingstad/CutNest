@@ -1,11 +1,13 @@
-"""Build and install the PackingSolver ``rectangleguillotine`` binary.
+"""Build and install the PackingSolver binaries.
 
-CutNest's strongest packing engine is the external C++ solver
-`fontanf/PackingSolver <https://github.com/fontanf/packingsolver>`_ (MIT). It
-has heavy LP-solver dependencies and no PyPI distribution, so CutNest does not
-ship the binary in the wheel. This module provides the ``cutnest-install-
-packsolver`` console script: a thin wrapper around the upstream CMake build
-that drops the resulting binary at
+CutNest's packing engine is the external C++ solver
+`fontanf/PackingSolver <https://github.com/fontanf/packingsolver>`_ (MIT). Two
+of its binaries are used: ``packingsolver_rectangleguillotine`` (guillotine /
+panel-saw cuts) and ``packingsolver_rectangle`` (free / CNC / water / laser).
+PackingSolver has heavy LP-solver dependencies and no PyPI distribution, so
+CutNest does not ship the binaries in the wheel. This module provides the
+``cutnest-install-packsolver`` console script: a thin wrapper around the
+upstream CMake build that drops the resulting binaries at
 :func:`cutnest.pack.packsolver.user_bin_dir` — a venv-independent user-data
 directory (``~/.local/share/cutnest/bin`` on macOS/Linux) so any ``cutnest``
 entry point on the system picks it up automatically, regardless of which
@@ -31,7 +33,7 @@ from pathlib import Path
 
 import click
 
-from cutnest.pack.packsolver import BINARY_NAME, user_bin_dir
+from cutnest.pack.packsolver import BINARY_NAME, FREE_BINARY_NAME, user_bin_dir
 
 _REPO_URL = "https://github.com/fontanf/packingsolver.git"
 # Pinned because PackingSolver is moving and we want reproducible installs.
@@ -118,11 +120,12 @@ def main(
     jobs: int | None,
     force: bool,
 ) -> None:
-    """Build the PackingSolver rectangleguillotine binary and install it for CutNest.
+    """Build the PackingSolver binaries and install them for CutNest.
 
-    The binary is written to a venv-independent user-data directory (see
+    Both the ``rectangleguillotine`` (guillotine) and ``rectangle`` (free)
+    binaries are written to a venv-independent user-data directory (see
     ``--install-dir``) so every ``cutnest`` entry point on the machine picks
-    it up automatically — no environment variable required.
+    them up automatically — no environment variable required.
     """
     git = _require("git")
     cmake = _require("cmake")
@@ -170,19 +173,20 @@ def main(
         ]
     )
 
-    built = install / "bin" / BINARY_NAME
-    if not built.is_file():
-        click.echo(
-            f"error: upstream build finished but {built} does not exist. "
-            "The upstream layout may have changed; please file an issue.",
-            err=True,
-        )
-        sys.exit(1)
-
-    dest = _install_dir(install_dir) / BINARY_NAME
-    shutil.copy2(built, dest)
-    dest.chmod(0o755)
-    click.echo(f"installed PackingSolver binary -> {dest}")
+    target = _install_dir(install_dir)
+    for name in (BINARY_NAME, FREE_BINARY_NAME):
+        built = install / "bin" / name
+        if not built.is_file():
+            click.echo(
+                f"error: upstream build finished but {built} does not exist. "
+                "The upstream layout may have changed; please file an issue.",
+                err=True,
+            )
+            sys.exit(1)
+        dest = target / name
+        shutil.copy2(built, dest)
+        dest.chmod(0o755)
+        click.echo(f"installed PackingSolver binary -> {dest}")
 
 
 if __name__ == "__main__":  # pragma: no cover

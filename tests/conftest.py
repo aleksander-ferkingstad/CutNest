@@ -29,6 +29,9 @@ class NaiveStrategy:
 
     name = "naive"
 
+    def available(self) -> bool:
+        return True  # pure-Python; no external binary
+
     def solve(self, plan: Plan, options: Options) -> Solution:
         kerf, trim = options.kerf, options.trim_edge
         all_sheets: list[Sheet] = []

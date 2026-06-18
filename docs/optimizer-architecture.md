@@ -12,10 +12,12 @@
 > result). **Kept:** the TOML model, `--prototype`, parametric `--optimize-params`,
 > the `validate.py` feasibility oracle, and the offcut/reuse reporting metrics.
 > The multi-engine, two-axis design described below is **historical context**
-> for how we got here; it no longer reflects the code. The live follow-ups are:
-> wrap PackingSolver's `rectangle` solver for the `free` cell, and bundle the
-> binary into per-platform wheels (cibuildwheel) so `uv tool install cutnest`
-> ships it.
+> for how we got here; it no longer reflects the code. `cut_method="free"` is
+> now wired too: it routes to PackingSolver's `rectangle` solver
+> ([`PackSolverFreeStrategy`](../src/cutnest/pack/packsolver.py); kerf reserved
+> by inflating each part since that solver has no cut-thickness option). The
+> remaining live follow-up is bundling both binaries into per-platform wheels
+> (cibuildwheel) so `uv tool install cutnest` ships them.
 
 > Status (historical): **living plan** — the design we built toward before the
 > PackingSolver pivot above.

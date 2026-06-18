@@ -226,11 +226,17 @@ def optimize_params(
     if not params:
         raise ParamError("no [param.*] blocks defined to optimize")
 
-    # Surface an unsupported cut-method directly rather than letting every trial
-    # silently return None and reporting the baseline as "infeasible"
-    # (e.g. cut_method='free', whose engine isn't wired yet).
-    if not pool_for(options.cut_method):
+    # Surface an unusable engine directly rather than letting every trial
+    # silently return None and reporting the baseline as "infeasible": either no
+    # strategy serves the cut method, or its PackingSolver binary is missing.
+    pool = pool_for(options.cut_method)
+    if not pool:
         raise ParamError(f"no strategy implemented for cut_method {options.cut_method!r}")
+    if not pool[0].available():
+        raise ParamError(
+            f"the PackingSolver binary for cut_method {options.cut_method!r} was not "
+            "found; build and install it with `cutnest-install-packsolver`"
+        )
 
     total = grid_size(params)
     if total > max_trials:

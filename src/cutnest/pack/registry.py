@@ -1,18 +1,15 @@
 """Strategy registry.
 
 CutNest's packing engine is `fontanf/PackingSolver <https://github.com/fontanf/packingsolver>`_
-(see :mod:`cutnest.pack.packsolver`), wrapped as the single guillotine
-:class:`~cutnest.pack.base.Strategy`. The in-tree pure-Python packers (the old
-``cuts`` beam, the ``rectpack`` ``waste``/``rect-*`` pool, the ``nest`` free
-packer, ``colgen``, ``orsat``) have been retired in favour of it.
+(see :mod:`cutnest.pack.packsolver`), wrapped per cut constraint: its
+``rectangleguillotine`` solver for ``cut_method="guillotine"`` (track/table saw)
+and its ``rectangle`` solver for ``cut_method="free"`` (CNC / water jet / laser).
+The in-tree pure-Python packers (the old ``cuts`` beam, the ``rectpack``
+``waste``/``rect-*`` pool, the ``nest`` free packer, ``colgen``, ``orsat``) have
+been retired in favour of it.
 
 The registry is kept as a thin name→strategy lookup so the CLI, the parametric
 sweep, and the prototype-first wrapper share one place to resolve the engine.
-
-``cut_method="free"`` (CNC / water jet / laser) currently has **no** strategy:
-PackingSolver's ``rectangle`` solver is the planned engine for that cell but is
-not wired yet, so ``pool_for("free")`` returns an empty tuple and the CLI
-surfaces a clear "unsupported" error rather than silently substituting.
 """
 
 from __future__ import annotations
@@ -21,18 +18,18 @@ from collections.abc import Callable
 
 from cutnest.model import CutMethod
 from cutnest.pack.base import Strategy
-from cutnest.pack.packsolver import PackSolverStrategy
+from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
 
 _IMPLEMENTED: dict[str, Callable[[], Strategy]] = {
     "packsolver": PackSolverStrategy,
+    "packsolver-free": PackSolverFreeStrategy,
 }
 
-# The candidate pool per cut constraint. Guillotine = PackingSolver's
-# rectangleguillotine solver. Free is intentionally empty until the rectangle
-# solver is wrapped.
+# The candidate pool per cut constraint: PackingSolver's rectangleguillotine
+# solver for guillotine, its rectangle solver for free.
 _BY_CUT_METHOD: dict[CutMethod, tuple[str, ...]] = {
     "guillotine": ("packsolver",),
-    "free": (),
+    "free": ("packsolver-free",),
 }
 
 

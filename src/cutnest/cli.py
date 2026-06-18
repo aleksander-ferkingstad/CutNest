@@ -21,7 +21,6 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.metrics import part_fit_count, reusable_cost_savings
-from cutnest.pack.packsolver import available as packsolver_available
 from cutnest.pack.prototype import PrototypeFirstStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.params import OptimizeResult, ParamError, optimize_params
@@ -259,17 +258,17 @@ def main(
 
     plan = expand(project, test_fit=test_fit)
 
-    # One engine per cut constraint (PackingSolver). Free has no engine yet.
+    # One PackingSolver engine per cut constraint: rectangleguillotine for
+    # "guillotine", rectangle for "free".
     pool = pool_for(options.cut_method)
     if not pool:
         click.echo(
-            f"error: no packing engine for cut_method {options.cut_method!r} "
-            "(free/CNC support via PackingSolver's rectangle solver is pending)",
+            f"error: no packing engine for cut_method {options.cut_method!r}",
             err=True,
         )
         sys.exit(2)
     strategy = pool[0]
-    if strategy.name == "packsolver" and not packsolver_available():
+    if not strategy.available():
         click.echo(
             "error: the PackingSolver binary was not found. Build and install "
             "it locally with `cutnest-install-packsolver` (requires git, cmake, "
@@ -277,7 +276,7 @@ def main(
             "so every CutNest entry point on the machine picks it up, "
             "regardless of which Python environment ran the install. "
             "Alternatively, point $CUTNEST_PACKINGSOLVER_BIN at an existing "
-            "`packingsolver_rectangleguillotine` binary.",
+            "PackingSolver binary directory.",
             err=True,
         )
         sys.exit(2)

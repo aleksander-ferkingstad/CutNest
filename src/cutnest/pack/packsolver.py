@@ -49,8 +49,11 @@ from cutnest.pack.validate import validate_solution
 
 logger = logging.getLogger(__name__)
 
-# Name of the upstream binary we wrap.
+# Names of the upstream binaries we wrap: the two-stage guillotine solver
+# (track/table saw, cut_method="guillotine") and the rectangle solver (free,
+# non-guillotine nesting for CNC / water jet / laser, cut_method="free").
 BINARY_NAME = "packingsolver_rectangleguillotine"
+FREE_BINARY_NAME = "packingsolver_rectangle"
 
 # Integer DP grid the binary runs on (it is integer-length only). 0.1 mm
 # resolution: integer-mm parts and a fractional kerf like 2.2 mm map exactly.
@@ -95,21 +98,25 @@ def user_bin_dir() -> Path:
     return base / "cutnest" / "bin"
 
 
-def _binary() -> str | None:
-    """Resolve the rectangleguillotine binary, or ``None`` if unavailable.
+def _binary(name: str = BINARY_NAME) -> str | None:
+    """Resolve a PackingSolver binary by name, or ``None`` if unavailable.
 
-    Search order: explicit env var, user-data dir (where ``cutnest-install-
-    packsolver`` writes by default), then a binary bundled inside the installed
-    ``cutnest`` package (reserved for future prebuilt wheels).
+    Search order: ``$CUTNEST_PACKINGSOLVER_BIN`` (the guillotine binary; its
+    sibling in the same directory is used for other names), the user-data dir
+    (where ``cutnest-install-packsolver`` writes), then a binary bundled inside
+    the installed ``cutnest`` package (reserved for future prebuilt wheels).
     """
     env = os.environ.get("CUTNEST_PACKINGSOLVER_BIN")
-    if env and Path(env).is_file():
-        return env
-    user = user_bin_dir() / BINARY_NAME
+    if env:
+        p = Path(env)
+        cand = p if p.name == name else p.parent / name
+        if cand.is_file():
+            return str(cand)
+    user = user_bin_dir() / name
     if user.is_file():
         return str(user)
     try:
-        bundled = files("cutnest") / "_bin" / BINARY_NAME
+        bundled = files("cutnest") / "_bin" / name
         if bundled.is_file():
             return str(bundled)
     except (ModuleNotFoundError, FileNotFoundError):  # pragma: no cover
@@ -118,8 +125,13 @@ def _binary() -> str | None:
 
 
 def available() -> bool:
-    """True iff the PackingSolver binary can be located."""
+    """True iff the guillotine PackingSolver binary can be located."""
     return _binary() is not None
+
+
+def available_free() -> bool:
+    """True iff the free (rectangle) PackingSolver binary can be located."""
+    return _binary(FREE_BINARY_NAME) is not None
 
 
 def resolve_time_limit(options: Options) -> float:
@@ -160,6 +172,9 @@ class PackSolverStrategy:
 
     def __init__(self, stages: int = _DEFAULT_STAGES) -> None:
         self._stages = stages
+
+    def available(self) -> bool:
+        return available()
 
     def solve(self, plan: Plan, options: Options) -> Solution:
         binary = _binary()
@@ -300,6 +315,165 @@ def _placement(inst: PartInstance, it: dict) -> Placement:
         width=width,
         rotated=rotated,
     )
+
+
+def _placement_free(inst: PartInstance, it: dict, kerf: float) -> Placement:
+    """Build a Placement from a rectangle-solver ITEM row.
+
+    Items were inflated by ``kerf`` before solving (the rectangle solver has no
+    cut-thickness concept), so ``LX`` is the part's x-extent plus one kerf; the
+    real part sits at the cell's top-left ``(X, Y)``."""
+    real_lx = it["lx"] / _SCALE - kerf  # un-inflate to the part's true x-extent
+    rotated = abs(real_lx - inst.length) > abs(real_lx - inst.width)
+    length = inst.width if rotated else inst.length
+    width = inst.length if rotated else inst.width
+    return Placement(
+        instance=inst,
+        x=it["x"] / _SCALE,
+        y=it["y"] / _SCALE,
+        length=length,
+        width=width,
+        rotated=rotated,
+    )
+
+
+class PackSolverFreeStrategy:
+    """Free (non-guillotine) nesting via PackingSolver's ``rectangle`` solver.
+
+    The engine for ``cut_method="free"`` (CNC / water jet / laser), where parts
+    may be nested arbitrarily. The rectangle solver has no cut-thickness option,
+    so kerf is reserved by inflating every item (and the bin) by ``kerf`` before
+    solving; packed parts then keep a kerf gap. With ``kerf=0`` (e.g. a laser)
+    parts may touch. Self-validates and degrades to all-unplaced on any failure,
+    exactly like the guillotine strategy.
+    """
+
+    name = "packsolver-free"
+
+    def available(self) -> bool:
+        return available_free()
+
+    def solve(self, plan: Plan, options: Options) -> Solution:
+        binary = _binary(FREE_BINARY_NAME)
+        if binary is None or options.cut_method != "free" or options.respect_grain:
+            return Solution(strategy=self.name, sheets=(), unplaced=tuple(plan.instances))
+        time_limit = resolve_time_limit(options)
+        all_sheets: list[Sheet] = []
+        try:
+            for material, instances in plan.by_material.items():
+                stocks = plan.stocks_by_material[material]
+                all_sheets.extend(
+                    self._solve_material(binary, list(instances), stocks, options, time_limit)
+                )
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
+            logger.warning("packsolver-free: external solve failed (%s); degrading", e)
+            return Solution(strategy=self.name, sheets=(), unplaced=tuple(plan.instances))
+
+        reindexed = [
+            Sheet(s.stock_id, i, s.length, s.width, s.placements, s.trim_edge)
+            for i, s in enumerate(all_sheets)
+        ]
+        placed = {id(p.instance) for s in reindexed for p in s.placements}
+        unplaced = tuple(i for i in plan.instances if id(i) not in placed)
+        solution = Solution(strategy=self.name, sheets=tuple(reindexed), unplaced=unplaced)
+        violations = validate_solution(solution, plan, options)
+        if violations:
+            logger.warning(
+                "packsolver-free: infeasible layout (%d violations, first: %s); degrading",
+                len(violations),
+                violations[0],
+            )
+            return Solution(strategy=self.name, sheets=(), unplaced=tuple(plan.instances))
+        return solution
+
+    def _solve_material(
+        self,
+        binary: str,
+        instances: list[PartInstance],
+        stocks,
+        options: Options,
+        time_limit: float,
+    ) -> list[Sheet]:
+        reps, members = _bucket(instances)
+        trim = options.trim_edge
+        kerf_i = _to_i(options.kerf)
+        with tempfile.TemporaryDirectory() as d:
+            items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
+            with items_p.open("w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+                for tid, rep in enumerate(reps):
+                    # inflate by kerf so packed parts keep a saw gap
+                    w.writerow(
+                        [
+                            tid,
+                            _to_i(rep.length) + kerf_i,
+                            _to_i(rep.width) + kerf_i,
+                            len(members[tid]),
+                        ]
+                    )
+            with bins_p.open("w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
+                for bid, stk in enumerate(stocks):
+                    # one trailing kerf back, matching the inflated items
+                    w.writerow([
+                        bid,
+                        _to_i(stk.length - 2 * trim) + kerf_i,
+                        _to_i(stk.width - 2 * trim) + kerf_i,
+                        stk.quantity,
+                    ])
+            cmd = [
+                binary, "--items", str(items_p), "--bins", str(bins_p),
+                "--objective", "bin-packing", "--certificate", str(cert_p),
+                "--time-limit", str(time_limit), "--verbosity-level", "0",
+            ]
+            if not options.allow_rotation:
+                cmd.append("--no-item-rotation")
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            return self._parse_certificate(cert_p, members, stocks, trim, options.kerf)
+
+    def _parse_certificate(self, cert_p, members, stocks, trim, kerf) -> list[Sheet]:
+        """Decode the rectangle certificate (TYPE,ID,COPIES,BIN,X,Y,LX,LY,...).
+
+        ``TYPE == "BIN"`` rows give the sheet's bin-type ``ID`` and ``COPIES``;
+        ``TYPE == "ITEM"`` rows give item-type ``ID``, sheet ``BIN``, position,
+        and placed extent ``LX``/``LY``.
+        """
+        items_by_bin: dict[int, list[dict]] = defaultdict(list)
+        bin_type: dict[int, int] = {}
+        bin_copies: dict[int, int] = {}
+        with cert_p.open(newline="") as f:
+            for row in csv.DictReader(f):
+                if row["TYPE"] == "BIN":
+                    b = int(row["BIN"])
+                    bin_type[b] = int(row["ID"])
+                    bin_copies[b] = int(row["COPIES"])
+                elif row["TYPE"] == "ITEM":
+                    items_by_bin[int(row["BIN"])].append(
+                        {
+                            "x": float(row["X"]),
+                            "y": float(row["Y"]),
+                            "lx": float(row["LX"]),
+                            "ly": float(row["LY"]),
+                            "type": int(row["ID"]),
+                        }
+                    )
+        pools = [deque(m) for m in members]
+        sheets: list[Sheet] = []
+        for b, rows in items_by_bin.items():
+            idx = bin_type.get(b, 0)
+            stk = stocks[idx] if 0 <= idx < len(stocks) else stocks[0]
+            usable_l, usable_w = stk.length - 2 * trim, stk.width - 2 * trim
+            for _ in range(bin_copies.get(b, 1)):
+                placements = [
+                    _placement_free(pools[it["type"]].popleft(), it, kerf)
+                    for it in rows
+                    if pools[it["type"]]
+                ]
+                if placements:
+                    sheets.append(Sheet(stk.id, 0, usable_l, usable_w, tuple(placements), trim))
+        return sheets
 
 
 def _parse_plates(cert_p: Path) -> tuple[dict[int, list[dict]], dict[int, int], dict[int, int]]:

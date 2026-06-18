@@ -29,6 +29,10 @@ needs_binary = pytest.mark.skipif(
     not packsolver.available(),
     reason="PackingSolver binary not available (set $CUTNEST_PACKINGSOLVER_BIN)",
 )
+needs_free = pytest.mark.skipif(
+    not packsolver.available_free(),
+    reason="packingsolver_rectangle binary not available (set $CUTNEST_PACKINGSOLVER_BIN)",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -177,21 +181,23 @@ def test_cli_invalid_project_exits_2(tmp_path: Path) -> None:
     assert "does not fit" in result.output
 
 
-def test_cli_free_cut_method_is_unsupported(tmp_path: Path) -> None:
-    # cut_method="free" has no packing engine yet (PackingSolver's rectangle
-    # solver is not wired up), so the CLI surfaces a clear usage error rather
-    # than silently substituting.
+@needs_free
+def test_cli_free_cut_method_solves(tmp_path: Path) -> None:
+    # cut_method="free" routes to PackingSolver's rectangle solver and produces
+    # a real layout end-to-end.
     src = SAMPLE_CUTLIST.read_text().replace(
         'cut_method     = "guillotine"', 'cut_method     = "free"'
     )
     proj = tmp_path / "free.toml"
     proj.write_text(src)
+    out = tmp_path / "free.pdf"
 
     runner = CliRunner()
-    result = runner.invoke(main, ["-p", str(proj), "-o", str(tmp_path / "free.pdf")])
+    result = runner.invoke(main, ["-p", str(proj), "-o", str(out)])
 
-    assert result.exit_code == 2, result.output
-    assert "no packing engine" in result.output
+    assert result.exit_code == 0, result.output
+    assert out.is_file()
+    assert "strategy:       packsolver-free" in result.output
 
 
 def test_cli_missing_file_exits_2(tmp_path: Path) -> None:
