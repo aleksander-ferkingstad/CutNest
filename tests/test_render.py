@@ -6,7 +6,8 @@ from pathlib import Path
 
 from cutnest.expand import expand
 from cutnest.loader import load_project
-from cutnest.render.pdf import _assembly_color_map, render_pdf
+from cutnest.model import Project
+from cutnest.render.pdf import _assembly_color_map, _band_color, render_figures, render_pdf
 from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -78,6 +79,42 @@ def test_free_layout_draws_no_guillotine_cuts(tmp_path: Path, monkeypatch) -> No
     free = NaiveStrategy().solve(plan, free_opts)
     render_pdf(free, free_project, tmp_path / "f.pdf")
     assert calls["n"] == 0  # free path never touches the guillotine cut tree
+
+
+def test_band_color_is_stable_and_in_palette() -> None:
+    from cutnest.render.pdf import _BAND_PALETTE
+
+    assert _band_color("pvc-2mm") == _band_color("pvc-2mm")  # deterministic
+    assert _band_color("pvc-2mm") in _BAND_PALETTE
+
+
+def test_render_draws_a_band_mark_per_banded_edge() -> None:
+    # A grained, banded part renders band-mark lines (one per banded edge) and
+    # a grain arrow — exercising the new drawing without raising.
+    project = Project.model_validate(
+        {
+            "project": {"name": "r", "units": "mm"},
+            "stock": {"ply": {"material": "m", "length": 2000, "width": 1000,
+                              "thickness": 18, "quantity": 3, "grain": "length"}},
+            "banding": {"pvc": {"thickness": 2.0}},
+            "assembly": {"a": {"stock": "m", "quantity": 1, "parts": [
+                {"name": "p", "length": 800, "width": 300, "quantity": 2,
+                 "grain": "length", "banding": {"top": "pvc", "left": "pvc"}},
+            ]}},
+            "options": {"respect_grain": False},  # naive packer ignores grain
+        }
+    )
+    sol = NaiveStrategy().solve(expand(project), project.options)
+    figs = render_figures(sol, project)
+
+    from cutnest.render.pdf import _BAND_PALETTE
+
+    sheet0 = sol.sheets[0]
+    banded_edges = sum(len(p.instance.banding) for p in sheet0.placements)
+    assert banded_edges >= 2
+    # One band-mark line (in a band-palette colour) per banded edge.
+    band_lines = [ln for ln in figs[0].axes[0].lines if ln.get_color() in _BAND_PALETTE]
+    assert len(band_lines) == banded_edges
 
 
 def test_assembly_color_map_keyed_by_assembly_and_index() -> None:

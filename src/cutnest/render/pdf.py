@@ -46,6 +46,44 @@ _ASSEMBLY_PALETTE: tuple[str, ...] = (
 _PART_FILL_DEFAULT = _ASSEMBLY_PALETTE[0]
 _PART_EDGE_COLOR = "#1f3a5f"  # uniform dark navy for visual consistency
 
+# Saturated, deliberately non-pastel colours for edge-banding stripes (distinct
+# from the quiet part fills). Keyed by band id via a stable hash.
+_BAND_PALETTE: tuple[str, ...] = ("#e69138", "#6aa84f", "#674ea7", "#45818e", "#a64d79")
+# Part-frame edge -> placement-rectangle edge, for unrotated and 90°-rotated
+# placements. The exact side under rotation depends on cut direction (not
+# modelled); the marked edge still follows the part's length/width axis.
+_EDGE_TO_PAGE: dict[bool, dict[str, str]] = {
+    False: {"top": "top", "bottom": "bottom", "left": "left", "right": "right"},
+    True: {"top": "left", "bottom": "right", "left": "bottom", "right": "top"},
+}
+
+
+def _band_color(band_id: str) -> str:
+    return _BAND_PALETTE[sum(map(ord, band_id)) % len(_BAND_PALETTE)]
+
+
+def _draw_band_mark(
+    ax, x0: float, y0: float, length: float, width: float, band, rotated: bool
+) -> None:
+    """Draw a coloured stripe on the placement edge that carries ``band``."""
+    page_edge = _EDGE_TO_PAGE[rotated][band.edge]
+    x1, y1 = x0 + length, y0 + width
+    segments = {
+        "top": ((x0, y0), (x1, y0)),
+        "bottom": ((x0, y1), (x1, y1)),
+        "left": ((x0, y0), (x0, y1)),
+        "right": ((x1, y0), (x1, y1)),
+    }
+    (ax_, ay_), (bx_, by_) = segments[page_edge]
+    ax.plot(
+        [ax_, bx_],
+        [ay_, by_],
+        color=_band_color(band.band_id),
+        linewidth=2.5,
+        solid_capstyle="butt",
+        zorder=5,
+    )
+
 
 def _gradient_shades(base_hex: str, n: int) -> list[str]:
     """Return n hex shades, lightest first, sharing the hue/saturation of base_hex.
@@ -96,34 +134,44 @@ def _assembly_color_map(project: Project) -> dict[tuple[str, int], str]:
     return result
 
 
-def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Path:
-    """Write a printable cutting plan to `out_path` and return the resolved path."""
-    out = Path(out_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
+def render_figures(solution: Solution, project: Project) -> list[Figure]:
+    """Build the cutting-plan figures: one per sheet, plus a trailing summary.
 
+    Shared by `render_pdf` (which writes them to a PDF) and the GUI (which
+    shows them inline), so both surfaces stay pixel-identical.
+    """
     kerf = project.options.kerf
     color_map = _assembly_color_map(project)
     letter_map = _assembly_letter_map(project)
     prototype_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
     total_sheets = len(solution.sheets)
-    with PdfPages(out) as pdf:
-        for sheet in solution.sheets:
-            fig = Figure(figsize=A4_LANDSCAPE)
-            _draw_sheet(
-                fig,
-                project,
-                sheet,
-                kerf=kerf,
-                color_map=color_map,
-                letter_map=letter_map,
-                prototype_ids=prototype_ids,
-                total_sheets=total_sheets,
-            )
-            pdf.savefig(fig)
+    figures: list[Figure] = []
+    for sheet in solution.sheets:
         fig = Figure(figsize=A4_LANDSCAPE)
-        _draw_summary(fig, project, solution, color_map=color_map)
-        pdf.savefig(fig)
+        _draw_sheet(
+            fig,
+            project,
+            sheet,
+            kerf=kerf,
+            color_map=color_map,
+            letter_map=letter_map,
+            prototype_ids=prototype_ids,
+            total_sheets=total_sheets,
+        )
+        figures.append(fig)
+    summary = Figure(figsize=A4_LANDSCAPE)
+    _draw_summary(summary, project, solution, color_map=color_map)
+    figures.append(summary)
+    return figures
 
+
+def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Path:
+    """Write a printable cutting plan to `out_path` and return the resolved path."""
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with PdfPages(out) as pdf:
+        for fig in render_figures(solution, project):
+            pdf.savefig(fig)
     return out
 
 
@@ -379,6 +427,26 @@ def _draw_placement(
             color="#888",
             style="italic",
         )
+
+    # Grain arrow: a faint double-headed arrow showing the on-page grain
+    # direction. Grain runs along the part's length for grain="length" and its
+    # width for grain="width"; a 90° placement turns that axis, so the on-page
+    # arrow is horizontal iff (grain=="length") differs from `rotated`.
+    if inst.grain is not None and short_side > 40:
+        horizontal = (inst.grain == "length") != placement.rotated
+        half = (length if horizontal else width) * 0.18
+        dx, dy = (half, 0.0) if horizontal else (0.0, half)
+        ax.annotate(
+            "",
+            xy=(cx + dx, cy + dy),
+            xytext=(cx - dx, cy - dy),
+            arrowprops={"arrowstyle": "<->", "color": "#8aa0b0", "lw": 0.7},
+        )
+
+    # Band marks: a saturated stripe just inside each banded edge so the shop
+    # sees which edges get tape. The part-frame edge follows a 90° rotation.
+    for band in inst.banding:
+        _draw_band_mark(ax, x0, y0, length, width, band, placement.rotated)
 
 
 # Cuts share the kerf color: a saw cut IS a kerf-wide strip of removed
