@@ -142,6 +142,23 @@ for a full annotated example.
 | `[assembly.<id>]`  | A named group of parts that belong together, plus `quantity` (how many of this assembly to build) and optional `prototype = true` (see `--prototype`). `stock` names the default *material* for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
 | `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. The runner picks the matching PackingSolver engine automatically and minimizes sheet count. |
 
+### A note on `length`, `width`, and `grain`
+
+`length` and `width` are **named axes, not sorted by size** — nothing
+forces `length` to be the longer side. By convention `length` is the long
+edge of a sheet or part, but the solver does not enforce it.
+
+This convention only matters when `respect_grain = true`. With grain off
+(the default) the two dimensions are interchangeable and the packer rotates
+parts freely for the best yield.
+
+When grain is on, `grain = "length"` / `"width"` names the axis the grain
+runs along — for both stock and parts. A stock with no declared grain
+defaults to grain along its `length` axis. A part is rotated 90° only when
+its grain axis differs from the stock's. So if you mis-author dimensions
+(e.g. put the long edge in `width`), the grain ends up running along the
+wrong physical edge — the model trusts you to keep `length` = long edge.
+
 ### Validation rules
 
 The project file is validated before the solver runs. A project is

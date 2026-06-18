@@ -1,0 +1,47 @@
+[project]
+name  = "edge-banding"
+units = "mm"
+
+# Edge banding: tape/strip glued onto a part edge. CutNest cuts the part
+# smaller on each banded edge by the band thickness so the *finished* part hits
+# its declared size, and reports a linear-meter + cost BOM per band type.
+#
+# Edges are named in the part's own frame (length horizontal, width vertical):
+#   left / right  -> the vertical edges; banding them shrinks the LENGTH
+#   top  / bottom -> the horizontal edges; banding them shrinks the WIDTH
+# (each part below is one line: TOML inline tables can't span newlines.)
+
+[stock.plywood-18mm]
+material  = "plywood"
+length    = 2440
+width     = 1220
+thickness = 18
+quantity  = 10
+
+# --- banding catalog: thickness (mm) glued on, cost per linear meter ---
+[banding.pvc-2mm]
+thickness = 2.0
+cost      = 1.40          # currency per linear meter
+name      = "PVC 2 mm white"
+
+[banding.abs-1mm]
+thickness = 1.0
+cost      = 0.90
+name      = "ABS 1 mm oak"
+
+[assembly.cabinet]
+stock    = "plywood"
+quantity = 4
+parts = [
+    # Shelf: front edge banded with thick PVC. Declared 800x300 finished -> cut 800x298.
+    { id = 1, name = "shelf", length = 800, width = 300, quantity = 3, banding = { top = "pvc-2mm" } },
+    # Door: all four edges banded with thin ABS. Cut 596x396 -> finished 598x398.
+    { id = 2, name = "door", length = 598, width = 398, quantity = 1, banding = { top = "abs-1mm", bottom = "abs-1mm", left = "abs-1mm", right = "abs-1mm" } },
+    # Unbanded structural panels.
+    { id = 3, name = "side panel", length = 720, width = 600, quantity = 2 },
+    { id = 4, name = "back", length = 800, width = 720, quantity = 1 },
+]
+
+[options]
+kerf       = 3.0
+cut_method = "guillotine"

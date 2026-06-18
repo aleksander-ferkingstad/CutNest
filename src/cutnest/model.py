@@ -9,6 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 CutMethod = Literal["guillotine", "free"]
 Grain = Literal["length", "width"]
+# Part edges, in the part's own frame (length horizontal, width vertical).
+# `left`/`right` band the length axis; `top`/`bottom` band the width axis.
+Edge = Literal["top", "bottom", "left", "right"]
+_LENGTH_EDGES = frozenset({"left", "right"})
 
 PositiveFloat = Annotated[float, Field(gt=0)]
 NonNegativeFloat = Annotated[float, Field(ge=0)]
@@ -22,6 +26,21 @@ class Oversize(BaseModel):
 
     length: NonNegativeFloat = 0.0
     width: NonNegativeFloat = 0.0
+
+
+class Banding(BaseModel):
+    """An edge-banding tape/strip applied to part edges.
+
+    ``thickness`` (mm) is glued onto a banded edge, so the part is *cut* that
+    much smaller on that edge to hit its finished dimension. ``cost`` is per
+    linear meter of band (surfaced in the banding BOM)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    thickness: PositiveFloat
+    cost: NonNegativeFloat | None = None
+    name: str | None = None
 
 
 class ProjectMeta(BaseModel):
@@ -97,6 +116,8 @@ class Part(BaseModel):
     stock: str | None = None
     grain: Grain | None = None
     oversize: Oversize | None = None
+    # Edge -> banding id. left/right band the length axis; top/bottom the width.
+    banding: dict[Edge, str] | None = None
 
     @field_validator("oversize", mode="before")
     @classmethod
@@ -211,6 +232,21 @@ class Options(BaseModel):
         return self
 
 
+def banding_shrink(part: Part, catalog: dict[str, Banding]) -> tuple[float, float]:
+    """Thickness ``(length_shrink, width_shrink)`` subtracted from a part's cut
+    size: a banded edge gets material glued back on, so the part is cut smaller
+    to finish at its declared dimension. ``left``/``right`` shrink the length,
+    ``top``/``bottom`` shrink the width. Assumes band ids are validated."""
+    dl = dw = 0.0
+    for edge, bid in (part.banding or {}).items():
+        thickness = catalog[bid].thickness
+        if edge in _LENGTH_EDGES:
+            dl += thickness
+        else:
+            dw += thickness
+    return dl, dw
+
+
 def _validate_part_fits(
     p: Part,
     aid: str,
@@ -218,10 +254,12 @@ def _validate_part_fits(
     stocks: dict[str, Stock],
     trim: float,
     options: Options,
+    banding: dict[str, Banding],
 ) -> None:
     pool = [s for s in stocks.values() if s.material == primary]
-    final_l = p.length + (p.oversize.length * 2 if p.oversize else 0.0)
-    final_w = p.width + (p.oversize.width * 2 if p.oversize else 0.0)
+    shrink_l, shrink_w = banding_shrink(p, banding)
+    final_l = p.length + (p.oversize.length * 2 if p.oversize else 0.0) - shrink_l
+    final_w = p.width + (p.oversize.width * 2 if p.oversize else 0.0) - shrink_w
     fits = any(
         (final_l <= stk.length - 2 * trim and final_w <= stk.width - 2 * trim)
         or (
@@ -256,17 +294,18 @@ class Project(BaseModel):
     project: ProjectMeta
     stock: dict[str, Stock]
     assembly: dict[str, Assembly]
+    banding: dict[str, Banding] = Field(default_factory=dict)
     param: dict[str, Param] = Field(default_factory=dict)
     options: Options = Field(default_factory=Options)
 
     @model_validator(mode="before")
     @classmethod
     def _inject_table_ids(cls, data: Any) -> Any:
-        """Copy the `[stock.<id>]` / `[assembly.<id>]` / `[param.<id>]` keys
-        into the values."""
+        """Copy the `[stock.<id>]` / `[assembly.<id>]` / `[param.<id>]` /
+        `[banding.<id>]` keys into the values."""
         if not isinstance(data, dict):
             return data
-        for section in ("stock", "assembly", "param"):
+        for section in ("stock", "assembly", "param", "banding"):
             table = data.get(section)
             if isinstance(table, dict):
                 for key, value in table.items():
@@ -305,8 +344,28 @@ class Project(BaseModel):
                             f"part {p.name!r} in assembly {aid!r} references "
                             f"unknown material {mat!r}"
                         )
-                _validate_part_fits(p, aid, primary, self.stock, trim, self.options)
+                self._validate_banding(p, aid)
+                _validate_part_fits(p, aid, primary, self.stock, trim, self.options, self.banding)
         return self
+
+    def _validate_banding(self, p: Part, aid: str) -> None:
+        """Every banded edge must reference a defined [banding.<id>], and the
+        band thickness must not consume the whole part dimension."""
+        if not p.banding:
+            return
+        for edge, bid in p.banding.items():
+            if bid not in self.banding:
+                raise ValueError(
+                    f"part {p.name!r} in assembly {aid!r} bands edge {edge!r} with "
+                    f"unknown banding {bid!r} (no [banding.{bid}] block)"
+                )
+        shrink_l, shrink_w = banding_shrink(p, self.banding)
+        if shrink_l >= p.length or shrink_w >= p.width:
+            raise ValueError(
+                f"part {p.name!r} in assembly {aid!r}: banding "
+                f"({shrink_l} off length, {shrink_w} off width) leaves no material "
+                f"(part is {p.length}x{p.width})"
+            )
 
     def stocks_for_material(self, material: str) -> list[Stock]:
         """All stock entries whose `material` field equals `material`."""

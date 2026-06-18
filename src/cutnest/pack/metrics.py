@@ -6,9 +6,10 @@ count, cost savings, and saw-pass count. All apply only to guillotine layouts.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 
-from cutnest.model import Grain, Options, Project, Stock
+from cutnest.model import Banding, Grain, Options, Project, Stock
 from cutnest.pack.base import Solution
 from cutnest.pack.cut_tree import (
     NonGuillotinableError,
@@ -16,6 +17,33 @@ from cutnest.pack.cut_tree import (
     largest_offcut_per_sheet,
     recoverable_offcuts_per_sheet,
 )
+
+
+@dataclass(frozen=True)
+class BandTotal:
+    """Edge-banding usage for one band type across the placed parts."""
+
+    band_id: str
+    name: str | None
+    meters: float
+    cost: float | None  # None when the band declares no per-meter cost
+
+
+def banding_bom(solution: Solution, catalog: dict[str, Banding]) -> list[BandTotal]:
+    """Linear meters (and cost) of edge banding for the *placed* parts, per band
+    id. Empty when no part is banded. Sorted by band id for stable output."""
+    millimeters: dict[str, float] = defaultdict(float)
+    for sheet in solution.sheets:
+        for placement in sheet.placements:
+            for band in placement.instance.banding:
+                millimeters[band.band_id] += band.run
+    totals: list[BandTotal] = []
+    for bid, total_mm in millimeters.items():
+        band = catalog.get(bid)
+        meters = total_mm / 1000.0
+        cost = band.cost * meters if (band and band.cost is not None) else None
+        totals.append(BandTotal(bid, band.name if band else None, meters, cost))
+    return sorted(totals, key=lambda b: b.band_id)
 
 
 @dataclass(frozen=True)
@@ -192,7 +220,8 @@ def _reuse_factor(short_side: float, long_side: float, floor: float) -> float:
 
 
 def reusable_value(solution: Solution, options: Options) -> float:
-    """Reusability-weighted offcut score: sum of ``area * f`` where ``f`` discounts thin/small pieces."""
+    """Reusability-weighted offcut score: sum of ``area * f`` where ``f``
+    discounts thin/small pieces."""
     floor = options.min_reusable_side
     total = 0.0
     for _, regions in recoverable_offcuts_per_sheet(

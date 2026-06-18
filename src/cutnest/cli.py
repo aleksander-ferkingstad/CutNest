@@ -20,7 +20,7 @@ from cutnest.pack.cut_tree import (
     largest_offcut_per_sheet,
     recoverable_offcuts_per_sheet,
 )
-from cutnest.pack.metrics import part_fit_count, reusable_cost_savings
+from cutnest.pack.metrics import banding_bom, part_fit_count, reusable_cost_savings
 from cutnest.pack.prototype import PrototypeFirstStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.params import OptimizeResult, ParamError, optimize_params
@@ -364,6 +364,21 @@ def main(
 
             fit = part_fit_count(solution, project, project.options)
             _stat("part fit count:", f"{fit}" + _dim("  (templates x recoverable offcuts)"))
+
+    # Edge-banding BOM (independent of cut method): linear meters + cost per band.
+    bands = banding_bom(solution, project.banding)
+    if bands:
+        total_band_cost = 0.0
+        priced = False
+        for b in bands:
+            line = f"{b.meters:.2f} m"
+            if b.cost is not None:
+                line += _dim(f"  ({b.cost:.2f})")
+                total_band_cost += b.cost
+                priced = True
+            _stat(f"band {b.name or b.band_id}:", line)
+        if priced:
+            _stat("banding cost:", f"{total_band_cost:.2f}")
 
     if verbose:
         for sheet in solution.sheets:

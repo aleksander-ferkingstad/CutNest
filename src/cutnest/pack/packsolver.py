@@ -429,7 +429,8 @@ class PackSolverFreeStrategy:
             return self._parse_certificate(cert_p, members, stocks, trim, options.kerf)
 
     def _parse_certificate(self, cert_p, members, stocks, trim, kerf) -> list[Sheet]:
-        """Decode the rectangle certificate. BIN rows give sheet type/copies; ITEM rows give placements."""
+        """Decode the rectangle certificate. BIN rows give sheet type/copies;
+        ITEM rows give placements."""
         items_by_bin: dict[int, list[dict]] = defaultdict(list)
         bin_type: dict[int, int] = {}
         bin_copies: dict[int, int] = {}
