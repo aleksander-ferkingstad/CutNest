@@ -103,6 +103,8 @@ def expand(project: Project, *, test_fit: bool = False) -> Plan:
                     instances.append(inst)
                     buckets[primary].append(inst)
 
+    # project.stock already includes any [offcut.*] blocks (merged in as free,
+    # offcut-flagged bins), so the solver sees fresh stock and offcuts together.
     stocks_by_material: dict[str, list[Stock]] = {}
     for stk in project.stock.values():
         stocks_by_material.setdefault(stk.material, []).append(stk)

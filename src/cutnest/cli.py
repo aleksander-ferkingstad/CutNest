@@ -309,6 +309,11 @@ def main(
         value_fg="red" if stats["parts_unplaced"] else None,
     )
     _stat("overall yield:", f"{stats['total_yield'] * 100:.1f}%")
+    offcut_ids = project.offcut_ids
+    if offcut_ids:
+        used = sum(1 for s in solution.sheets if s.stock_id in offcut_ids)
+        available = sum(project.stock[i].quantity for i in offcut_ids)
+        _stat("offcuts used:", f"{used} of {available} reclaimed piece(s)")
     if stats.get("total_cost") is not None:
         buy_cost = stats["total_cost"]
         _stat("buy cost:", f"{buy_cost:.2f}")

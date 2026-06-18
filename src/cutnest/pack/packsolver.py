@@ -126,9 +126,29 @@ def _to_cost(cost: float) -> int:
     return round(cost * 100)
 
 
-def _objective(options: Options) -> str:
-    """Map ``Options.objective`` to the PackingSolver objective string."""
-    return "variable-sized-bin-packing" if options.objective == "cost" else "bin-packing"
+# Uniform fresh-sheet cost used when offcuts are present but the objective is
+# sheet count: free offcuts (cost 0) get consumed first, then the solver
+# minimizes the number of fresh sheets (all equal cost).
+_FRESH_SHEET_COST = 1000
+
+
+def _use_variable_bins(stocks, options: Options) -> bool:
+    """Whether to minimize bin cost (vs count): explicit cost mode, or any free
+    offcut bin to prefer before fresh stock."""
+    return options.objective == "cost" or any(s.is_offcut for s in stocks)
+
+
+def _bin_cost(stk, options: Options) -> int:
+    """Per-bin optimization weight (PackingSolver requires it ``> 0``). Offcuts
+    get the cheapest weight (1) so they're consumed before any fresh bin; fresh
+    bins carry their scaled price in cost mode, else a uniform weight so the
+    objective reduces to fewest fresh sheets. This weight is independent of the
+    real ``$`` cost the report sums (offcuts there are genuinely free)."""
+    if stk.is_offcut:
+        return 1
+    if options.objective == "cost":
+        return max(2, _to_cost(stk.cost or 0.0))
+    return _FRESH_SHEET_COST
 
 
 def _grain_lock_fn(options: Options, stocks) -> Callable[[PartInstance], bool | None] | None:
@@ -260,7 +280,7 @@ class PackSolverStrategy:
                     lock = lock_fn(rep) if lock_fn else None
                     wdt, hgt, oriented = _oriented_dims(rep, lock, options.allow_rotation)
                     w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
-            cost_mode = options.objective == "cost"
+            cost_mode = _use_variable_bins(stocks, options)
             with bins_p.open("w", newline="") as f:
                 w = csv.writer(f)
                 header = ["ID", "WIDTH", "HEIGHT", "COPIES"]
@@ -275,7 +295,7 @@ class PackSolverStrategy:
                         stk.quantity,
                     ]
                     if cost_mode:
-                        row.append(_to_cost(stk.cost or 0.0))
+                        row.append(_bin_cost(stk, options))
                     w.writerow(row)
             cmd = [
                 binary,
@@ -284,7 +304,7 @@ class PackSolverStrategy:
                 "--bins",
                 str(bins_p),
                 "--objective",
-                _objective(options),
+                "variable-sized-bin-packing" if cost_mode else "bin-packing",
                 "--number-of-stages",
                 str(self._stages or options.cut_stages),
                 "--cut-thickness",
@@ -430,7 +450,7 @@ class PackSolverFreeStrategy:
                         rep, lock, options.allow_rotation, inflate=kerf_i
                     )
                     w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
-            cost_mode = options.objective == "cost"
+            cost_mode = _use_variable_bins(stocks, options)
             with bins_p.open("w", newline="") as f:
                 w = csv.writer(f)
                 header = ["ID", "WIDTH", "HEIGHT", "COPIES"]
@@ -445,11 +465,12 @@ class PackSolverFreeStrategy:
                         stk.quantity,
                     ]
                     if cost_mode:
-                        row.append(_to_cost(stk.cost or 0.0))
+                        row.append(_bin_cost(stk, options))
                     w.writerow(row)
             cmd = [
                 binary, "--items", str(items_p), "--bins", str(bins_p),
-                "--objective", _objective(options), "--certificate", str(cert_p),
+                "--objective", "variable-sized-bin-packing" if cost_mode else "bin-packing",
+                "--certificate", str(cert_p),
                 "--time-limit", str(time_limit), "--verbosity-level", "0",
             ]
             subprocess.run(cmd, check=True, capture_output=True, text=True)

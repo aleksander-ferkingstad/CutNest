@@ -101,6 +101,10 @@ class Stock(BaseModel):
     quantity: PositiveInt
     grain: Grain | None = None
     cost: NonNegativeFloat | None = None
+    # True for reclaimed scrap fed back as input (declared in [offcut.<id>],
+    # merged into the stock pool): a free, limited bin the solver consumes
+    # before opening fresh stock.
+    is_offcut: bool = False
 
 
 class Part(BaseModel):
@@ -262,7 +266,7 @@ def _validate_part_fits(
     options: Options,
     banding: dict[str, Banding],
 ) -> None:
-    pool = [s for s in stocks.values() if s.material == primary]
+    pool = [s for s in stocks.values() if s.material == primary and not s.is_offcut]
     shrink_l, shrink_w = banding_shrink(p, banding)
     final_l = p.length + (p.oversize.length * 2 if p.oversize else 0.0) - shrink_l
     final_w = p.width + (p.oversize.width * 2 if p.oversize else 0.0) - shrink_w
@@ -304,11 +308,18 @@ class Project(BaseModel):
     param: dict[str, Param] = Field(default_factory=dict)
     options: Options = Field(default_factory=Options)
 
+    @property
+    def offcut_ids(self) -> frozenset[str]:
+        """Ids of the reclaimed-offcut bins merged into the stock pool."""
+        return frozenset(sid for sid, stk in self.stock.items() if stk.is_offcut)
+
     @model_validator(mode="before")
     @classmethod
     def _inject_table_ids(cls, data: Any) -> Any:
         """Copy the `[stock.<id>]` / `[assembly.<id>]` / `[param.<id>]` /
-        `[banding.<id>]` keys into the values."""
+        `[banding.<id>]` keys into the values, and fold `[offcut.<id>]` blocks
+        into the stock pool as free, offcut-flagged bins so one stock universe
+        serves the solver, validation, reporting, and rendering."""
         if not isinstance(data, dict):
             return data
         for section in ("stock", "assembly", "param", "banding"):
@@ -317,6 +328,26 @@ class Project(BaseModel):
                 for key, value in table.items():
                     if isinstance(value, dict):
                         value.setdefault("id", key)
+        offcuts = data.get("offcut")
+        if isinstance(offcuts, dict):
+            stock = data.setdefault("stock", {})
+            if isinstance(stock, dict):
+                for key, value in offcuts.items():
+                    if not isinstance(value, dict):
+                        continue
+                    if key in stock:
+                        raise ValueError(
+                            f"offcut id {key!r} collides with a stock id; "
+                            "give offcuts distinct ids"
+                        )
+                    stock[key] = {
+                        **value,
+                        "id": key,
+                        "is_offcut": True,
+                        "cost": 0.0,
+                        "quantity": value.get("quantity", 1),
+                    }
+            data = {k: v for k, v in data.items() if k != "offcut"}
         return data
 
     @model_validator(mode="after")
