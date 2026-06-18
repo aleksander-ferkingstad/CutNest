@@ -55,7 +55,9 @@ def _gradient_shades(base_hex: str, n: int) -> list[str]:
     """
     if n <= 1:
         return [base_hex]
-    r, g, b = int(base_hex[1:3], 16) / 255.0, int(base_hex[3:5], 16) / 255.0, int(base_hex[5:7], 16) / 255.0
+    r = int(base_hex[1:3], 16) / 255.0
+    g = int(base_hex[3:5], 16) / 255.0
+    b = int(base_hex[5:7], 16) / 255.0
     h, _l, s = colorsys.rgb_to_hls(r, g, b)
     shades = []
     for i in range(n):
@@ -473,7 +475,7 @@ def _draw_summary(
     project: Project,
     solution: Solution,
     *,
-    color_map: dict[str, str] | None = None,
+    color_map: dict[tuple[str, int], str] | None = None,
 ) -> None:
     stats = solution.stats(stocks=project.stock)
     by_stock: dict[str, dict[str, float]] = {}
@@ -620,7 +622,7 @@ def _draw_assembly_legend(
         letter = (letter_map or {}).get(aid, "")
         letter_prefix = f"[{letter}] " if letter else ""
         proto_tag = " [P]" if aid in prototype_ids else ""
-        qty_tag = f"  ×{qty}" if qty > 1 else ""
+        qty_tag = f"  ×{qty}" if qty > 1 else ""  # noqa: RUF001 (deliberate display glyph)
         ax.text(
             swatch_strip_w + 0.03, y_bot + swatch_h / 2,
             f"{letter_prefix}{aid}{proto_tag}{qty_tag}",
