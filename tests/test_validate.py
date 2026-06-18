@@ -107,6 +107,14 @@ def test_grain_check_off_when_not_respecting_grain() -> None:
     assert not validate_solution(sol, plan, Options(cut_method="free", respect_grain=False))
 
 
+def test_first_cut_accepts_known_values_only() -> None:
+    for v in ("any", "horizontal", "vertical"):
+        assert Options(first_cut=v).first_cut == v
+    assert Options().first_cut == "any"
+    with pytest.raises(ValidationError):
+        Options(first_cut="rip")
+
+
 def test_cut_stages_accepts_2_and_3_only() -> None:
     assert Options(cut_stages=2).cut_stages == 2
     assert Options(cut_stages=3).cut_stages == 3

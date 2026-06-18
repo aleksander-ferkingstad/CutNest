@@ -198,6 +198,11 @@ class Options(BaseModel):
     # Guillotine cut stages: 2 (head-saw: one rip pass then one crosscut pass)
     # or 3 (panel saw, the richer default). Ignored for cut_method="free".
     cut_stages: Literal[2, 3] = 3
+    # Direction of the first guillotine cut (PackingSolver's first-stage
+    # orientation): "any" lets the solver choose, "horizontal"/"vertical" force
+    # it -- pick the one matching your saw's rip-vs-crosscut-first workflow.
+    # Ignored for cut_method="free".
+    first_cut: Literal["any", "horizontal", "vertical"] = "any"
     allow_rotation: bool = True
     respect_grain: bool = False
     trim_edge: NonNegativeFloat = 0.0

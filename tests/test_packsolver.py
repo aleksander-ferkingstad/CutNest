@@ -119,6 +119,18 @@ def test_cost_objective_picks_cheapest_stock() -> None:
     assert {s.stock_id for s in sol_b.sheets} == {"b"}
 
 
+@pytest.mark.parametrize("first_cut", ["any", "horizontal", "vertical"])
+def test_packsolver_honours_first_cut(first_cut: str) -> None:
+    # Forcing the first guillotine cut direction must still place everything; an
+    # unaccepted value would make the solver error and the strategy degrade.
+    project = load_project(PROJECTS / "multi-stock.toml")
+    plan = expand(project)
+    opts = project.options.model_copy(update={"first_cut": first_cut, "deep_budget": 5.0})
+    sol = PackSolverStrategy().solve(plan, opts)
+    assert not validate_solution(sol, plan, opts)
+    assert sol.parts_placed == len(plan)
+
+
 def test_packsolver_degrades_when_inapplicable() -> None:
     # cut_method=free is out of scope for the guillotine binary -> degrade to
     # all-unplaced so the ranker discards it rather than shipping a bad plan.
