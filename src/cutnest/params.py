@@ -1,35 +1,12 @@
 """Parametric dimension optimization.
 
-Some dimensions in a project are soft targets: cutting a cabinet at 580 mm
-depth instead of 600 may drop the job from 3 sheets to 2 with no practical
-downside. This module sweeps such dimensions over their declared
-``[param.<id>]`` bounds and picks the combination that packs into the fewest
-sheets (ties broken by least waste area).
+Grid-searches ``[param.*]`` dimensions over their declared bounds and picks the
+combination that packs into the fewest sheets (ties broken by least waste).
+Each ``"param.<id>"`` string in a part dimension is substituted before packing;
+all parts referencing the same param move together.
 
-Reference syntax — a part dimension is the string ``"param.<id>"``::
-
-    [param.depth]
-    value = 600   # nominal (used when optimization is off)
-    min   = 560
-    max   = 620
-    step  = 5
-
-    [assembly.cabinet]
-    parts = [
-        { name = "side", length = 720, width = "param.depth", quantity = 2 },
-        { name = "shelf", length = 564, width = "param.depth", quantity = 4 },
-    ]
-
-All parts referencing the same param move together, preserving structural
-relationships automatically.
-
-Engine: exhaustive grid search. For the realistic 1-3 param case this is
-exact, deterministic (reproducible runs), and dependency-free. Each trial is
-evaluated with the *heuristic* strategy pool only (no deep engine) so a trial
-stays sub-second; the caller re-runs the full pool — including colgen if a
-deep budget is configured — once on the winning dimensions. The grid size is
-capped (``max_trials``); a larger grid is a hard error with guidance rather
-than a silent truncation.
+Exhaustive grid, deterministic, no third-party dependency. Grid is capped by
+``max_trials``; exceeding it is a hard error, not a silent truncation.
 """
 
 from __future__ import annotations
@@ -54,12 +31,7 @@ class ParamError(Exception):
 
 
 def _nominal_values(raw: dict[str, Any]) -> dict[str, float]:
-    """Read each declared param's nominal ``value`` from the raw project dict.
-
-    A param's ``value``/``min``/``max`` are plain numbers — params cannot
-    reference other params. A non-numeric ``value`` (e.g. the ref string
-    pasted into the block by mistake) is a :class:`ParamError`, not a crash.
-    """
+    """Read each declared param's nominal ``value`` from the raw project dict."""
     declared = raw.get("param", {})
     if not isinstance(declared, dict):
         return {}

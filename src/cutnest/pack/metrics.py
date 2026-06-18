@@ -1,21 +1,7 @@
-"""Solution-level metrics, reported in the CLI summary and the PDF.
+"""Solution-level metrics for the CLI summary and PDF.
 
-The packing engine (PackingSolver) minimizes sheet count / cost with
-leftover consolidation directly, so CutNest no longer ranks a pool of
-strategies. These functions are now purely **descriptive** -- they
-characterise the chosen layout's recoverable scrap for the result report:
-
-* :func:`reusable_value` -- every offcut's area scaled by a reusability
-  factor ``f in [0, 1]`` (``0`` below ``min_reusable_side``, rising toward
-  ``1`` for big square-ish pieces); a near-full recovered sheet scores high.
-* :func:`largest_reusable_offcut_area` / :func:`total_reusable_offcut_area`
-  -- the single biggest and the total recoverable scrap area.
-* :func:`part_fit_count` -- how many project part shapes fit the leftovers.
-* :func:`reusable_cost_savings` -- the priced value of recoverable scrap.
-* :func:`total_cuts_count` -- guillotine saw passes (a workflow-cost signal).
-
-All are read off the guillotine cut tree; they apply only to guillotine
-layouts (the cut method the engine serves today).
+Descriptive metrics over the guillotine cut tree: recoverable offcuts, part-fit
+count, cost savings, and saw-pass count. All apply only to guillotine layouts.
 """
 
 from __future__ import annotations
@@ -34,13 +20,7 @@ from cutnest.pack.cut_tree import (
 
 @dataclass(frozen=True)
 class _Template:
-    """A unique part shape: post-oversize dimensions plus optional grain.
-
-    Dimensions match what the packer sees (raw part + 2 * oversize on
-    each axis) so the fit check answers the practical question "could
-    the saw actually produce this part from this offcut?" rather than
-    a nominal-dimension approximation.
-    """
+    """Unique part shape: (length, width, grain) post-oversize, matching packer dimensions."""
 
     length: float
     width: float
@@ -48,14 +28,7 @@ class _Template:
 
 
 def _unique_templates(project: Project) -> list[_Template]:
-    """Distinct (length, width, grain) tuples across all assemblies.
-
-    Two parts with identical shape and grain count once -- the metric
-    is "how many distinct shapes could be cut from the leftovers", not
-    "how many parts could be cut". A project with 10 copies of one
-    door is no more or less reusable-scrap-friendly than a project
-    with 1.
-    """
+    """Distinct (length, width, grain) shapes across all assemblies (each shape counted once)."""
     seen: set[_Template] = set()
     out: list[_Template] = []
     for asm in project.assembly.values():
@@ -76,14 +49,7 @@ def _template_fits(
     stock_grain: Grain | None,
     options: Options,
 ) -> bool:
-    """Can ``tmpl`` be cut from a rectangle of (offcut_length, offcut_width)?
-
-    Honours ``options.allow_rotation`` and -- when ``options.respect_grain``
-    is on and the template has a declared grain -- aligns the template's
-    grain with the parent stock's grain. Stocks with no declared grain
-    are treated as ``"length"``, matching the convention in
-    :func:`cutnest.pack.base.lock_rotation`.
-    """
+    """True iff ``tmpl`` fits in (offcut_length, offcut_width), honouring rotation and grain."""
     upright_ok = True
     rotated_ok = options.allow_rotation
     if options.respect_grain and tmpl.grain is not None:
@@ -108,23 +74,10 @@ def _template_fits(
 
 
 def part_fit_count(solution: Solution, project: Project, options: Options) -> int:
-    """How many (part_template, recoverable_offcut) pairs admit a fit.
+    """Number of (part_template, recoverable_offcut) pairs that admit a fit.
 
-    For every unique part template in the project, count the number of
-    recoverable offcuts (filtered by ``min_reusable_side`` /
-    ``max_reusable_side``) it could be cut from -- honouring rotation
-    and grain. Sum across all templates.
-
-    Use as the secondary lex-rank key after ``sheets_used``: when two
-    layouts tie on sheets, prefer the one whose leftovers cover more
-    of the project's part variety. The project's *next* job is likely
-    to draw from the same template set, so scrap shaped like a
-    template is more valuable than scrap of arbitrary geometry.
-
-    The count is symmetric in template/offcut count: a project with 10
-    templates and 3 offcuts can score up to 30; a project with 3
-    templates and 10 offcuts can also score up to 30. Both regimes
-    are equally good when the metric saturates.
+    For each unique part shape, count offcuts it could be cut from (honouring
+    rotation and grain). Sum across all templates.
     """
     templates = _unique_templates(project)
     if not templates:
@@ -145,14 +98,7 @@ def part_fit_count(solution: Solution, project: Project, options: Options) -> in
 
 
 def largest_reusable_offcut_area(solution: Solution, options: Options) -> float:
-    """Area (mm^2) of the biggest recoverable offcut, or 0.0 if none.
-
-    The **consolidation** signal and the second lex-rank key (after
-    ``sheets_used``) in *both* objectives: when sheet count ties, prefer
-    the layout that concentrates its waste into the single biggest piece
-    of usable scrap. A near-full recovered sheet scores highest here,
-    which is exactly the economically valuable outcome.
-    """
+    """Area (mm^2) of the biggest recoverable offcut, or 0.0 if none."""
     best = 0.0
     for _, region in largest_offcut_per_sheet(
         solution.sheets,
@@ -165,15 +111,7 @@ def largest_reusable_offcut_area(solution: Solution, options: Options) -> float:
 
 
 def total_reusable_offcut_area(solution: Solution, options: Options) -> float:
-    """Total area (mm^2) of *all* recoverable offcuts across the solution.
-
-    Yield-objective tiebreaker after the single-largest-piece key: with
-    the biggest piece tied, prefer the layout that keeps the most total
-    material in reusable (above ``min_reusable_side``) pieces rather than
-    bleeding it away as sub-threshold slivers. At equal sheet count the
-    raw waste area is fixed, so a higher total here means deeper
-    consolidation, not less cutting.
-    """
+    """Total area (mm^2) of all recoverable offcuts across the solution."""
     total = 0.0
     for _, regions in recoverable_offcuts_per_sheet(
         solution.sheets,
@@ -254,15 +192,7 @@ def _reuse_factor(short_side: float, long_side: float, floor: float) -> float:
 
 
 def reusable_value(solution: Solution, options: Options) -> float:
-    """Reusability-weighted offcut value -- the lead consolidation rank key.
-
-    Sums ``area * f`` over every recoverable offcut, where ``f`` (see
-    :func:`_reuse_factor`) discounts thin or barely-above-floor pieces and
-    saturates at 1 for big square-ish ones. The result is an mm^2-scaled
-    *score*, not a raw area: it is meaningful only for comparing layouts that
-    tie on sheet count, which is exactly how the rank keys use it. Maximised
-    (negated in the key tuples so a single ascending sort wins).
-    """
+    """Reusability-weighted offcut score: sum of ``area * f`` where ``f`` discounts thin/small pieces."""
     floor = options.min_reusable_side
     total = 0.0
     for _, regions in recoverable_offcuts_per_sheet(

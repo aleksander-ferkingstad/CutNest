@@ -1,22 +1,8 @@
 """Prototype-first packing.
 
-Packs one copy of each prototype assembly onto the **front** sheets so the shop
-can cut and assemble one unit before committing to the full run, then packs the
-rest on fresh sheets after them.
-
-The front sheets are filled *densely*: per material, PackingSolver knapsack-packs
-the prototype set together with as much bulk as fits onto the fewest sheets the
-prototype set needs. The prototype parts carry an overriding profit so a full set
-is guaranteed on the front sheets; bulk parts earn their area, so the solver
-fills the leftover space rather than leaving it empty. Leftover bulk then
-bin-packs onto fresh sheets.
-
-This joint pack matters: packing the prototype set *in isolation* (the old
-behaviour) fragments the sheet into offcuts too small for the bulk panels, so the
-bulk spilled onto fresh sheets and wasted close to a whole sheet per material.
-
-A non-PackingSolver inner strategy (used in tests without the binary) falls back
-to a plain two-phase pack — prototype set, then bulk — with no joint fill.
+Packs one copy of each prototype assembly onto the front sheets (densely, via a
+knapsack co-pack with bulk), then packs the remaining bulk on fresh sheets.
+A non-PackingSolver inner strategy falls back to a plain two-phase pack.
 """
 
 from __future__ import annotations

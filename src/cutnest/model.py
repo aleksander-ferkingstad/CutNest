@@ -34,14 +34,7 @@ class ProjectMeta(BaseModel):
 
 
 class Param(BaseModel):
-    """A tunable dimension referenced from parts as the string ``"param.<id>"``.
-
-    Parametric optimization (``--optimize-params``) sweeps each param over
-    ``[min, max]`` in ``step`` increments — the nominal ``value`` is always
-    included — and picks the combination that minimizes sheet count. Parts
-    that reference the same param move together, so structural relationships
-    (e.g. a shelf and its side panel sharing a depth) are preserved.
-    """
+    """A tunable dimension referenced from parts as ``"param.<id>"``."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -65,8 +58,7 @@ class Param(BaseModel):
         return self
 
     def grid(self) -> list[float]:
-        """Discrete sweep values: ``min..max`` by ``step``, with the nominal
-        ``value`` and the ``max`` endpoint guaranteed present, sorted ascending."""
+        """Discrete sweep values: ``min..max`` by ``step``, nominal and max guaranteed, sorted."""
         out: list[float] = []
         n = int((self.max - self.min) / self.step + 1e-9)
         for i in range(n + 1):
@@ -178,38 +170,19 @@ class Options(BaseModel):
     allow_rotation: bool = True
     respect_grain: bool = False
     trim_edge: NonNegativeFloat = 0.0
-    # An offcut counts as recoverable scrap only when its shorter edge
-    # falls inside [min_reusable_side, max_reusable_side] (mm).
-    # - min: the smallest part width your shop will actually reuse. The
-    #   100 mm default keeps the consolidation rank keys honest -- below
-    #   it, kerf slivers would count as "reusable" and the ranking would
-    #   reward fragmentation. Lower it (even to 0) if you stock thin
-    #   strips; raise it if your offcut rack only holds bigger panels.
-    # - max: pieces whose short edge exceeds this are big enough to be
-    #   re-stocked as sheet material, not tracked as scrap. Default None
-    #   = no upper bound.
+    # Offcut short-edge bounds (mm) for recoverable-scrap accounting.
+    # Pieces below min are too narrow to reuse; pieces above max are re-stocked
+    # as sheet material rather than tracked as scrap (None = no upper bound).
     min_reusable_side: NonNegativeFloat = 100.0
     max_reusable_side: PositiveFloat | None = None
-    # Deep-optimizer (column generation, ``colgen``) time budget in
-    # seconds. Default 0 means the deep engine doesn't run; the lex-rank
-    # then considers only the fast heuristics (cuts, waste, rect-*). Set
-    # a positive value to add ``colgen`` to the candidate list with that
-    # solver budget; it is warm-started from the heuristics and can only
-    # tie or improve on them. Requires the ``cutnest[colgen]`` extra to
-    # be installed (i.e. the ``ortools`` package).
+    # PackingSolver time budget in seconds. 0 uses the 1 s default; positive
+    # values override it up to the 10 s hard cap (see resolve_time_limit).
     deep_budget: NonNegativeFloat = 0.0
 
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_keys(cls, data: Any) -> Any:
-        """Accept deprecated option aliases, translating them before pydantic's
-        ``extra="forbid"`` rejects the old name.
-
-        * ``min_offcut_to_track`` -> ``min_reusable_side``
-
-        Errors out if both an old and new key are set so config drift can't
-        sneak through silently.
-        """
+        """Accept ``min_offcut_to_track`` as a deprecated alias for ``min_reusable_side``."""
         if not isinstance(data, dict):
             return data
         for old, new in (

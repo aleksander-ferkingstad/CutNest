@@ -1,26 +1,13 @@
 """Feasibility oracle for a packed :class:`~cutnest.pack.base.Solution`.
 
-Every strategy must return a plan that is *physically buildable*: parts inside
-their sheets, no two parts overlapping, every instance accounted for exactly
-once, no more sheets of a stock than the shop owns, and -- for the guillotine
-cut method -- a layout the saw can actually produce. The orchestrator ranks
-strategies on ``(unplaced, sheets, ...)`` with no feasibility gate, so a buggy
-engine that silently drops parts or overflows a sheet would look *cheaper* and
-win. This module is the gate.
+Checks that a solution is physically buildable: parts inside sheets, no overlaps,
+all instances accounted for, stock not exceeded, and (for guillotine) a valid
+cut tree. Strategies run this on their own result and degrade to all-unplaced on
+any violation — a bad layout never reaches the user.
 
-It is deliberately independent of any one packer's internals: it re-derives
-every invariant from the :class:`~cutnest.pack.base.Solution` and the
-:class:`~cutnest.expand.Plan` alone. Use it as a test oracle over the whole
-strategy pool (see ``tests/test_validate.py``) and as an optional runtime
-assertion. A clean solution returns ``[]``; :func:`assert_valid_solution`
+Accounting is by object identity so missing, duplicated, or invented instances
+are caught exactly. A clean solution returns ``[]``; :func:`assert_valid_solution`
 raises :class:`InvalidSolutionError` when it doesn't.
-
-The accounting check is by object **identity** (``id``): every shipped
-strategy threads the *same* :class:`~cutnest.expand.PartInstance` objects from
-the plan through to its placements (or back-maps to them, as the prototype
-packer does), so a part that is missing, duplicated, or invented shows up as an
-identity mismatch -- which is exactly the silent part-loss class this oracle
-exists to catch.
 """
 
 from __future__ import annotations

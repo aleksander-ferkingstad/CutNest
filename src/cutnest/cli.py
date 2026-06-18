@@ -47,12 +47,7 @@ def _head(s: str) -> str:
 
 
 def _stat(label: str, value: str, *, value_fg: str | None = None, bold: bool = False) -> None:
-    """Print an aligned ``  label   value`` line with a dim label.
-
-    The label (with its trailing pad) is dimmed; the value optionally coloured.
-    Padding matches the historical 16-column label width so existing string
-    assertions and shop-floor muscle memory hold.
-    """
+    """Print ``  label   value`` with the label dimmed and the value optionally coloured."""
     padded = _dim(label.ljust(16))
     styled = click.style(value, fg=value_fg, bold=bold) if (value_fg or bold) else value
     click.echo(f"  {padded}{styled}")
@@ -242,9 +237,6 @@ def main(
     budget = time_budget_cli if time_budget_cli is not None else project.options.deep_budget
     options = project.options.model_copy(update={"deep_budget": budget})
 
-    # Parametric sweep (opt-in): pick the [param.*] dimensions that pack into
-    # the fewest sheets, then solve at those values. Runs before expand so the
-    # rest of the pipeline sees the resolved project.
     if optimize_params_flag:
         if not project.param:
             click.echo(
@@ -258,8 +250,6 @@ def main(
 
     plan = expand(project, test_fit=test_fit)
 
-    # One PackingSolver engine per cut constraint: rectangleguillotine for
-    # "guillotine", rectangle for "free".
     pool = pool_for(options.cut_method)
     if not pool:
         click.echo(
@@ -281,11 +271,6 @@ def main(
         )
         sys.exit(2)
 
-    # Prototype-first mode: wrap so phase 1 packs one copy
-    # of each prototype assembly onto dedicated sheets at the front, then
-    # phase 2 packs the rest. Two-phase split is required because the
-    # inner packer re-sorts parts on every beam step — instance ordering
-    # alone cannot enforce early placement.
     if prototype_first:
         proto_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
         if not proto_ids:
@@ -334,25 +319,13 @@ def main(
                 _good(f"{buy_cost - savings:.2f}") + _dim("  (after reusable offcuts)"),
             )
 
-    # The remaining metrics are read off the guillotine cut tree, which a
-    # free (non-guillotine / CNC) layout has no equivalent of -- so they're
-    # printed only for the guillotine cut method.
+    # Cut-tree metrics: only for guillotine layouts.
     if is_guillotine:
-        # Total saw passes across all sheets, computed from the guillotine
-        # cut tree. Complements the yield % with a workflow-cost signal:
-        # same yield + fewer cuts = faster, safer job at the saw. Pass
-        # the project's kerf so the count discounts kerf-thin sliver
-        # peels that don't represent extra physical passes.
         cuts_total = sum(
             c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf)
         )
         _stat("total cuts:", str(cuts_total))
 
-        # Largest recoverable offcut across the whole solution. Complements
-        # the yield % with a usable-piece signal: same yield + bigger offcut
-        # = more material the cutter can save. Filtered by the
-        # `min_reusable_side` / `max_reusable_side` bounds so kerf slivers
-        # and pieces too big to count as scrap don't appear here.
         min_side = project.options.min_reusable_side
         max_side = project.options.max_reusable_side
         per_sheet = largest_offcut_per_sheet(solution.sheets, min_side=min_side, max_side=max_side)
@@ -371,12 +344,6 @@ def main(
                 ),
             )
 
-        # Reusable scrap roll-up across the whole solution. Two layouts with
-        # the same overall yield can differ wildly in *recoverable* scrap:
-        # one big square-ish piece per sheet beats many small fragments at
-        # the offcut rack. Only printed when `min_reusable_side` is set,
-        # because at the 0 default every kerf sliver counts as "recoverable"
-        # and the number is meaningless.
         if min_side > 0:
             reusable = [
                 r
@@ -395,10 +362,6 @@ def main(
                 + _dim(f"(short side {bounds} mm)"),
             )
 
-            # Companion shape-fit signal: how many of the project's part
-            # shapes could be cut from those leftovers. Same gating as the
-            # area roll-up above -- at the 0 default the count would be
-            # dominated by kerf-sliver noise and tell the user nothing.
             fit = part_fit_count(solution, project, project.options)
             _stat("part fit count:", f"{fit}" + _dim("  (templates x recoverable offcuts)"))
 

@@ -234,13 +234,3 @@ oracle, `cut_tree.py` (guillotine cut-tree reconstruction, used now only for
 reporting cut counts and offcuts on guillotine layouts), the offcut/reuse
 reporting metrics, `--prototype`, and `--optimize-params` were kept.
 
-### Provenance
-
-The retired design was synthesized from a research + design +
-adversarial-verification workflow (June 2026): a method survey (column
-generation / branch-and-price, exact guillotine DP, monolithic MIP/CP,
-metaheuristics), four independent architecture proposals, and four verified
-claims. Key external anchors: Gilmore–Gomory set-cover CSP;
-Mrad/Meftahi/Haouari two-stage guillotine branch-and-price; Côté–Iori
-normal-point DP; and `fontanf/PackingSolver`, which the Phase-0 benchmark
-ultimately selected as the engine.

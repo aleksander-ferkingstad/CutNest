@@ -229,12 +229,6 @@ The PackingSolver `rectangle` solver has no cut-thickness option, so for `free`
 the kerf is reserved by inflating every part (and the sheet) by `kerf` before
 solving; with `kerf = 0` (e.g. a laser) parts may abut.
 
-Earlier in-tree packers (the `cuts` beam, the `rectpack` `waste`/`rect-*` pool,
-the `nest` free packer, the `colgen` column-generation engine, and the retired
-`orsat` CP-SAT model) plus the `ease`/`sequential` objective axis were removed
-in favour of PackingSolver — see
-[docs/optimizer-architecture.md](docs/optimizer-architecture.md).
-
 ### Quickstart
 
 ```sh

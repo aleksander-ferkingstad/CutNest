@@ -1,35 +1,9 @@
-"""PackingSolver-backed guillotine strategy (optional, external SOTA engine).
+"""PackingSolver-backed packing strategies.
 
-Wraps `fontanf/PackingSolver <https://github.com/fontanf/packingsolver>`_ (MIT) —
-an anytime tree-search solver that won the 2018 ROADEF/EURO glass-cutting
-challenge — as a CutNest :class:`~cutnest.pack.base.Strategy`. It is the
-strongest available engine for hard guillotine jobs: on the benchmark suite it
-matches or beats the in-tree pool on every project and reaches 3-stage layouts
-the two-stage ``colgen`` engine cannot, in well under a second even at ~1200
-parts.
-
-It is **opt-in and external**: CutNest shells out to the prebuilt
-``packingsolver_rectangleguillotine`` binary (it is C++, with heavy LP-solver
-dependencies, so it is never a base install dependency). The binary is resolved
-from ``$CUTNEST_PACKINGSOLVER_BIN``, from a venv-independent user-data
-directory (``~/.local/share/cutnest/bin``, populated by the
-``cutnest-install-packsolver`` console script), or from ``cutnest/_bin/``
-inside the installed package (reserved for future prebuilt wheels); when none
-of these resolve :func:`available` is ``False`` and the CLI omits it from the
-pool.
-
-Integration is a self-validating round-trip: per material we emit the
-items/bins CSV PackingSolver expects, run it, parse the placement certificate
-back into :class:`~cutnest.pack.base.Sheet` geometry with the *real* part
-instances, then run :func:`cutnest.pack.validate.validate_solution` on the
-result. If anything fails (binary missing, solver error, or a layout that does
-not pass the feasibility oracle) we return a degraded all-unplaced solution so
-the ranker discards it rather than ever shipping a bad plan.
-
-Two cut methods are wired: :class:`PackSolverStrategy` (guillotine) wraps the
-``rectangleguillotine`` solver, and :class:`PackSolverFreeStrategy` (free / CNC)
-wraps the ``rectangle`` solver. Both honour grain lock via PackingSolver's
-per-item ``ORIENTED`` column (see :func:`_oriented_dims`).
+:class:`PackSolverStrategy` wraps ``packingsolver_rectangleguillotine`` for
+``cut_method="guillotine"``; :class:`PackSolverFreeStrategy` wraps
+``packingsolver_rectangle`` for ``cut_method="free"``. Both self-validate and
+degrade to all-unplaced on failure. See docs/optimizer-architecture.md.
 """
 
 from __future__ import annotations
@@ -81,17 +55,16 @@ _MAX_TIME_S = 10.0
 # area, so the solver fills the remaining space with as much bulk as fits.
 _HIGH_PROFIT = 10**12
 
+_ITEMS_CSV = "items.csv"
+_BINS_CSV = "bins.csv"
+_CERT_CSV = "cert.csv"
+
 
 def user_bin_dir() -> Path:
-    """Return the venv-independent install directory for the PackingSolver binary.
+    """Venv-independent install dir for PackingSolver binaries.
 
-    Resolving here (rather than inside any one Python environment) lets the
-    installer and the runtime agree on the same location regardless of whether
-    ``cutnest`` was installed via ``uv tool install``, ``pip install -e .``,
-    or a project-local ``uv sync``.
-
-    macOS / Linux: ``$XDG_DATA_HOME/cutnest/bin`` (default
-    ``~/.local/share/cutnest/bin``). Windows: ``%LOCALAPPDATA%/cutnest/bin``.
+    macOS/Linux: ``$XDG_DATA_HOME/cutnest/bin`` (default ``~/.local/share/cutnest/bin``).
+    Windows: ``%LOCALAPPDATA%/cutnest/bin``.
     """
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
@@ -104,10 +77,7 @@ def user_bin_dir() -> Path:
 def _binary(name: str = BINARY_NAME) -> str | None:
     """Resolve a PackingSolver binary by name, or ``None`` if unavailable.
 
-    Search order: ``$CUTNEST_PACKINGSOLVER_BIN`` (the guillotine binary; its
-    sibling in the same directory is used for other names), the user-data dir
-    (where ``cutnest-install-packsolver`` writes), then a binary bundled inside
-    the installed ``cutnest`` package (reserved for future prebuilt wheels).
+    Search order: ``$CUTNEST_PACKINGSOLVER_BIN`` directory, user data dir, ``cutnest/_bin/``.
     """
     env = os.environ.get("CUTNEST_PACKINGSOLVER_BIN")
     if env:
@@ -149,14 +119,10 @@ def _to_i(value: float) -> int:
 
 
 def _grain_lock_fn(options: Options, stocks) -> Callable[[PartInstance], bool | None] | None:
-    """A per-instance grain orientation lock, or ``None`` when grain is free.
+    """Return a per-instance grain lock function, or ``None`` when grain is off.
 
-    With ``respect_grain`` on, returns a function mapping an instance to its
-    required orientation per :func:`cutnest.pack.base.lock_rotation` (``None`` =
-    unconstrained, ``False`` = keep natural length-along-stock-length, ``True`` =
-    rotate 90° so the part's grain follows the stock grain). Grain is a material
-    property, so the material's first stock supplies the stock grain. Returns
-    ``None`` when ``respect_grain`` is off, so callers skip orientation locking.
+    When active, maps each instance to ``lock_rotation``'s result using the
+    material's first stock grain.
     """
     if not options.respect_grain:
         return None
@@ -170,11 +136,9 @@ def _oriented_dims(
     """``(WIDTH, HEIGHT, ORIENTED)`` for one items-CSV row.
 
     PackingSolver's x-axis is the stock-length axis, so the natural orientation
-    writes the part's length as WIDTH. A ``lock`` of ``True`` pre-rotates the
-    part (width along x). ``ORIENTED=1`` forbids the solver from rotating the
-    item — set whenever the part is grain-locked (``lock`` is not ``None``) or
-    rotation is globally disabled. ``inflate`` adds a kerf margin to both axes
-    (the free solver reserves kerf by inflation; guillotine passes ``0``).
+    writes the part's length as WIDTH. ``lock=True`` pre-rotates (width along x).
+    ``ORIENTED=1`` forbids solver rotation (grain-locked or globally disabled).
+    ``inflate`` adds kerf margin to both axes (free solver; guillotine passes 0).
     """
     if lock is True:
         wdt, hgt = _to_i(rep.width), _to_i(rep.length)
@@ -273,7 +237,7 @@ class PackSolverStrategy:
         kerf_i = _to_i(options.kerf)
 
         with tempfile.TemporaryDirectory() as d:
-            items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
+            items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
             with items_p.open("w", newline="") as f:
                 w = csv.writer(f)
                 w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "ORIENTED"])
@@ -312,20 +276,14 @@ class PackSolverStrategy:
                 "--verbosity-level",
                 "0",
             ]
-            # Rotation is controlled per item via the ORIENTED column (grain lock
-            # and global no-rotation both fold into it), so no global flag here.
             subprocess.run(cmd, check=True, capture_output=True, text=True)
             return self._parse_certificate(cert_p, members, stocks, trim)
 
     def _parse_certificate(self, cert_p: Path, members, stocks, trim: float) -> list[Sheet]:
         """Decode the placement certificate into Sheets with real instances.
 
-        Certificate columns: PLATE_ID,COPIES,NODE_ID,X,Y,WIDTH,HEIGHT,TYPE,CUT,PARENT.
-        The ``CUT == 0`` row is the plate root: its ``TYPE`` is the *bin-type
-        index* (into the bins file = ``stocks``) and ``COPIES`` is how many
-        identical physical sheets that pattern stands for. Item placements are
-        the ``TYPE >= 0`` rows with ``CUT >= 1`` (TYPE = item-type id);
-        ``TYPE < 0`` rows are guillotine branch / residual-waste nodes.
+        ``CUT=0`` rows: plate root (TYPE=bin-type index, COPIES=sheet count).
+        ``TYPE>=0, CUT>=1`` rows: item placements. ``TYPE<0`` rows: guillotine branch/waste nodes.
         """
         items_by_plate, plate_bin, plate_copies = _parse_plates(cert_p)
         pools = [deque(m) for m in members]  # instances still to assign, per type
@@ -386,12 +344,9 @@ def _placement_free(inst: PartInstance, it: dict, kerf: float) -> Placement:
 class PackSolverFreeStrategy:
     """Free (non-guillotine) nesting via PackingSolver's ``rectangle`` solver.
 
-    The engine for ``cut_method="free"`` (CNC / water jet / laser), where parts
-    may be nested arbitrarily. The rectangle solver has no cut-thickness option,
-    so kerf is reserved by inflating every item (and the bin) by ``kerf`` before
-    solving; packed parts then keep a kerf gap. With ``kerf=0`` (e.g. a laser)
-    parts may touch. Self-validates and degrades to all-unplaced on any failure,
-    exactly like the guillotine strategy.
+    For ``cut_method="free"`` (CNC / water jet / laser). Kerf is reserved by
+    inflating items and bins before solving; placements are un-inflated back.
+    Self-validates and degrades to all-unplaced on any failure.
     """
 
     name = "packsolver-free"
@@ -445,13 +400,12 @@ class PackSolverFreeStrategy:
         trim = options.trim_edge
         kerf_i = _to_i(options.kerf)
         with tempfile.TemporaryDirectory() as d:
-            items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
+            items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
             with items_p.open("w", newline="") as f:
                 w = csv.writer(f)
                 w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "ORIENTED"])
                 for tid, rep in enumerate(reps):
                     lock = lock_fn(rep) if lock_fn else None
-                    # inflate by kerf so packed parts keep a saw gap
                     wdt, hgt, oriented = _oriented_dims(
                         rep, lock, options.allow_rotation, inflate=kerf_i
                     )
@@ -460,7 +414,6 @@ class PackSolverFreeStrategy:
                 w = csv.writer(f)
                 w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
                 for bid, stk in enumerate(stocks):
-                    # one trailing kerf back, matching the inflated items
                     w.writerow([
                         bid,
                         _to_i(stk.length - 2 * trim) + kerf_i,
@@ -472,18 +425,11 @@ class PackSolverFreeStrategy:
                 "--objective", "bin-packing", "--certificate", str(cert_p),
                 "--time-limit", str(time_limit), "--verbosity-level", "0",
             ]
-            # Rotation handled per item via the ORIENTED column (grain lock and
-            # global no-rotation both fold into it), so no global flag here.
             subprocess.run(cmd, check=True, capture_output=True, text=True)
             return self._parse_certificate(cert_p, members, stocks, trim, options.kerf)
 
     def _parse_certificate(self, cert_p, members, stocks, trim, kerf) -> list[Sheet]:
-        """Decode the rectangle certificate (TYPE,ID,COPIES,BIN,X,Y,LX,LY,...).
-
-        ``TYPE == "BIN"`` rows give the sheet's bin-type ``ID`` and ``COPIES``;
-        ``TYPE == "ITEM"`` rows give item-type ``ID``, sheet ``BIN``, position,
-        and placed extent ``LX``/``LY``.
-        """
+        """Decode the rectangle certificate. BIN rows give sheet type/copies; ITEM rows give placements."""
         items_by_bin: dict[int, list[dict]] = defaultdict(list)
         bin_type: dict[int, int] = {}
         bin_copies: dict[int, int] = {}
@@ -521,11 +467,10 @@ class PackSolverFreeStrategy:
 
 
 def _parse_plates(cert_p: Path) -> tuple[dict[int, list[dict]], dict[int, int], dict[int, int]]:
-    """Parse a PackingSolver certificate into (items_by_plate, plate_bin, plate_copies).
+    """Parse a guillotine certificate into (items_by_plate, plate_bin, plate_copies).
 
-    The ``CUT == 0`` row is the plate root: its ``TYPE`` is the bin-type index
-    and ``COPIES`` is how many identical physical sheets the pattern stands for.
-    Item placements are ``TYPE >= 0`` rows with ``CUT >= 1`` (TYPE = item-type id).
+    ``CUT=0`` rows: plate root (TYPE=bin-type, COPIES=sheet count).
+    ``TYPE>=0, CUT>=1`` rows: item placements.
     """
     items_by_plate: dict[int, list[dict]] = defaultdict(list)
     plate_bin: dict[int, int] = {}
@@ -558,18 +503,12 @@ def knapsack_front(
     time_limit: float,
     stages: int = _DEFAULT_STAGES,
 ) -> tuple[list[Sheet], list[PartInstance], list[PartInstance]]:
-    """Densely pack the prototype set + as much bulk as fits onto ``n_bins`` sheets.
+    """Densely pack proto + bulk onto ``n_bins`` sheets via PackingSolver's knapsack objective.
 
-    Runs PackingSolver's knapsack objective over ``n_bins`` sheets of ``stock``:
-    every ``proto`` part carries :data:`_HIGH_PROFIT` (so all are kept -- a full
-    prototype set is guaranteed on these front sheets), and ``bulk`` parts carry
-    their area (so the solver fills the leftover space with as much bulk as fits,
-    rather than leaving the fragmented offcuts a separate proto-only pack would).
-
-    Returns ``(front_sheets, leftover_bulk, leftover_proto)``. ``leftover_proto``
-    is normally empty (the front-sheet count was derived from a proto-only pack,
-    so the set fits); a non-empty result signals the front pack fell short and
-    the caller should surface it as unplaced.
+    Proto parts carry ``_HIGH_PROFIT`` (guaranteed on front sheets); bulk parts
+    carry their area (filling leftover space). Returns ``(front_sheets,
+    leftover_bulk, leftover_proto)``; non-empty ``leftover_proto`` means the
+    front pack fell short.
     """
     binary = _binary()
     if binary is None or not proto or n_bins <= 0:
@@ -585,7 +524,7 @@ def knapsack_front(
     n_proto = len(proto_reps)
 
     with tempfile.TemporaryDirectory() as d:
-        items_p, bins_p, cert_p = (Path(d) / n for n in ("items.csv", "bins.csv", "cert.csv"))
+        items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
         with items_p.open("w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "PROFIT", "ORIENTED"])
@@ -607,8 +546,6 @@ def knapsack_front(
             "--cut-thickness", str(kerf_i), "--certificate", str(cert_p),
             "--time-limit", str(time_limit), "--verbosity-level", "0",
         ]
-        # Rotation handled per item via ORIENTED (grain lock + global
-        # no-rotation both fold into it), so no global flag here.
         subprocess.run(cmd, check=True, capture_output=True, text=True)
         items_by_plate, _plate_bin, plate_copies = _parse_plates(cert_p)
 
