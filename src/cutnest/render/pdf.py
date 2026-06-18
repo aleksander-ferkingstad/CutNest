@@ -21,12 +21,16 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.metrics import reusable_cost_savings, reusable_value, total_reusable_offcut_area
+from cutnest.units import fmt_area, fmt_dims, fmt_length
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
 
 # Page margins as a fraction of the figure: [left, bottom, width, height].
 _SHEET_AXES_RECT = (0.05, 0.10, 0.90, 0.80)
+# On-screen variant: no suptitle/footer text (the GUI shows those natively as
+# crisp captions), so the drawing claims almost the whole figure.
+_SHEET_SCREEN_RECT = (0.03, 0.03, 0.94, 0.94)
 
 # Per-assembly fill palette. Quiet pastels so the dark navy part edges
 # and the red kerf strips still dominate the visual; deliberately no
@@ -134,11 +138,20 @@ def _assembly_color_map(project: Project) -> dict[tuple[str, int], str]:
     return result
 
 
-def render_figures(solution: Solution, project: Project) -> list[Figure]:
-    """Build the cutting-plan figures: one per sheet, plus a trailing summary.
+def render_figures(
+    solution: Solution,
+    project: Project,
+    *,
+    for_screen: bool = False,
+    include_summary: bool = True,
+) -> list[Figure]:
+    """Build the cutting-plan figures: one per sheet, plus an optional summary.
 
-    Shared by `render_pdf` (which writes them to a PDF) and the GUI (which
-    shows them inline), so both surfaces stay pixel-identical.
+    Shared by `render_pdf` (full print version) and the GUI. With
+    ``for_screen=True`` the in-figure suptitle/footer are dropped (the GUI shows
+    that text natively as crisp captions) and the drawing fills the figure.
+    With ``include_summary=False`` the trailing summary page is omitted (the GUI
+    surfaces those stats natively instead).
     """
     kerf = project.options.kerf
     color_map = _assembly_color_map(project)
@@ -157,11 +170,13 @@ def render_figures(solution: Solution, project: Project) -> list[Figure]:
             letter_map=letter_map,
             prototype_ids=prototype_ids,
             total_sheets=total_sheets,
+            for_screen=for_screen,
         )
         figures.append(fig)
-    summary = Figure(figsize=A4_LANDSCAPE)
-    _draw_summary(summary, project, solution, color_map=color_map)
-    figures.append(summary)
+    if include_summary:
+        summary = Figure(figsize=A4_LANDSCAPE)
+        _draw_summary(summary, project, solution, color_map=color_map)
+        figures.append(summary)
     return figures
 
 
@@ -186,8 +201,9 @@ def _draw_sheet(
     letter_map: dict[str, str] | None = None,
     prototype_ids: frozenset[str] = frozenset(),
     total_sheets: int | None = None,
+    for_screen: bool = False,
 ) -> None:
-    ax = fig.add_axes(_SHEET_AXES_RECT)
+    ax = fig.add_axes(_SHEET_SCREEN_RECT if for_screen else _SHEET_AXES_RECT)
     ax.set_aspect("equal", adjustable="box")
     nominal_l = sheet.nominal_length
     nominal_w = sheet.nominal_width
@@ -304,15 +320,18 @@ def _draw_sheet(
     fig.suptitle(title, fontsize=14, y=0.965)
 
     scale = _figure_scale(fig, sheet)
+    units = project.project.units
+    suffix = "in" if units == "inch" else "mm"
     extras: list[str] = []
     if trim > 0:
-        extras.append(f"trim {trim:.0f} mm")
+        extras.append(f"trim {fmt_length(trim, units)} {suffix}")
     if kerf > 0:
-        extras.append(f"kerf {kerf:.1f} mm")
+        extras.append(f"kerf {fmt_length(kerf, units)} {suffix}")
     extras_suffix = ("   |   " + "   |   ".join(extras)) if extras else ""
     cuts_seg = f"{cut_count} cuts   |   " if cut_count is not None else ""
     footer = (
-        f"{nominal_l:.0f} x {nominal_w:.0f} mm{extras_suffix}   |   "
+        f"{fmt_length(nominal_l, units)} x {fmt_length(nominal_w, units)} {suffix}{extras_suffix}"
+        "   |   "
         f"{len(sheet.placements)} parts placed   |   "
         f"{cuts_seg}"
         f"yield {sheet.yield_fraction * 100:.1f}%   |   "
@@ -377,11 +396,12 @@ def _draw_placement(
     dim_font = max(3.5, min(7.0, short_side * 0.03))
     edge_inset = max(2.0, short_side * 0.04)  # grows with the part
     dim_color = "#555"
+    units = project.project.units if project else "mm"
 
     ax.text(
         cx,
         y0 + edge_inset,
-        f"{length:.0f}",
+        fmt_length(length, units),
         ha="center",
         va="top",
         fontsize=dim_font,
@@ -390,7 +410,7 @@ def _draw_placement(
     ax.text(
         x0 + edge_inset,
         cy,
-        f"{width:.0f}",
+        fmt_length(width, units),
         ha="center",
         va="bottom",
         rotation=90,
@@ -589,7 +609,7 @@ def _draw_summary(
     # `min_reusable_side` / `max_reusable_side` bounds) don't get a line.
     min_side = project.options.min_reusable_side
     max_side = project.options.max_reusable_side
-    usable_area_m2: float | None
+    usable_area_mm2: float | None
     try:
         offcuts = [
             (sheet, region)
@@ -602,8 +622,8 @@ def _draw_summary(
         # reusable threshold, and the shape-weighted estimate that the
         # ranker actually optimizes (thin/marginal pieces discounted). Both
         # in m^2; the weighted one is an "effective usable area".
-        usable_area_m2 = total_reusable_offcut_area(solution, project.options) / 1e6
-        usable_est_m2 = reusable_value(solution, project.options) / 1e6
+        usable_area_mm2 = total_reusable_offcut_area(solution, project.options)
+        usable_est_mm2 = reusable_value(solution, project.options)
         piece_count = sum(
             len(regions)
             for _, regions in recoverable_offcuts_per_sheet(
@@ -612,15 +632,20 @@ def _draw_summary(
         )
     except NonGuillotinableError:
         offcuts = []  # free / non-guillotine layout: no cut-tree offcut analysis
-        usable_area_m2 = None
-    if usable_area_m2 is not None:
-        bounds = f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
+        usable_area_mm2 = None
+    units = project.project.units
+    if usable_area_mm2 is not None:
+        if max_side is not None:
+            bounds = f"{fmt_length(min_side, units)}-{fmt_length(max_side, units)}"
+        else:
+            bounds = f">= {fmt_length(min_side, units)}"
+        suffix = "in" if units == "inch" else "mm"
         lines.append("")
         lines.append(
-            f"Reusable offcut: {usable_area_m2:.2f} m^2 in {piece_count} piece(s) "
-            f"(short side {bounds} mm)"
+            f"Reusable offcut: {fmt_area(usable_area_mm2, units)} in {piece_count} piece(s) "
+            f"(short side {bounds} {suffix})"
         )
-        lines.append(f"Est. usable:     {usable_est_m2:.2f} m^2  (shape-weighted)")
+        lines.append(f"Est. usable:     {fmt_area(usable_est_mm2, units)}  (shape-weighted)")
     if offcuts:
         lines.append("")
         lines.append("Largest offcut per sheet:")
@@ -630,7 +655,7 @@ def _draw_summary(
         for sheet, region in offcuts:
             tag = f"sheet {sheet.index + 1} ({sheet.stock_id})"
             lines.append(
-                f"  {tag:<28}  {region.length:>5.0f} x {region.width:>5.0f} mm   "
+                f"  {tag:<28}  {fmt_dims(region.length, region.width, units)}   "
                 f"ratio {region.aspect_ratio:>4.2f}"
             )
 

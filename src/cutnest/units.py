@@ -75,3 +75,42 @@ def to_mm(raw: dict[str, Any]) -> dict[str, Any]:
     if units != "inch":
         return raw
     return _convert(raw)
+
+
+# --- output formatting: render internal mm in the project's units ---
+
+_MM2_PER_SQ_FT = 304.8 * 304.8  # 1 ft^2 in mm^2
+FEET_PER_METER = 3.280839895
+
+
+def from_mm(mm: float, units: str) -> float:
+    """Convert an internal mm length to the project's display unit."""
+    return mm / MM_PER_INCH if units == "inch" else mm
+
+
+def length_suffix(units: str) -> str:
+    return "in" if units == "inch" else "mm"
+
+
+def fmt_length(mm: float, units: str) -> str:
+    """Format a length value (no unit suffix): integer mm, or 3-dp inches."""
+    return f"{mm / MM_PER_INCH:.3f}" if units == "inch" else f"{mm:.0f}"
+
+
+def fmt_dims(length_mm: float, width_mm: float, units: str) -> str:
+    """``"596 x 298 mm"`` / ``"23.500 x 11.750 in"``."""
+    return f"{fmt_length(length_mm, units)} x {fmt_length(width_mm, units)} {length_suffix(units)}"
+
+
+def fmt_area(mm2: float, units: str) -> str:
+    """Area in the project's unit system: m^2 (mm) or ft^2 (inch)."""
+    if units == "inch":
+        return f"{mm2 / _MM2_PER_SQ_FT:.2f} ft^2"
+    return f"{mm2 / 1e6:.2f} m^2"
+
+
+def fmt_run_meters(meters: float, units: str) -> str:
+    """A linear run already in metres (e.g. banding BOM): m (mm) or ft (inch)."""
+    if units == "inch":
+        return f"{meters * FEET_PER_METER:.2f} ft"
+    return f"{meters:.2f} m"

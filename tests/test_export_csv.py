@@ -12,6 +12,20 @@ from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
+IMPERIAL = REPO_ROOT / "benchmarks" / "projects" / "imperial.toml"
+
+
+def test_write_csv_inch_project_uses_inch_columns_and_values(tmp_path: Path) -> None:
+    project = load_project(IMPERIAL)
+    solution = NaiveStrategy().solve(expand(project), project.options)
+
+    header, rows = _read(write_csv(solution, project, tmp_path / "cuts.csv"))
+
+    assert "length_in" in header and "x_in" in header
+    assert not any(c.endswith("_mm") for c in header)
+    placed = [r for r in rows if r["sheet"] != "unplaced"]
+    # The 72-inch side panel shows as decimal inches, not 1828 mm.
+    assert any(abs(float(r["native_length_in"]) - 72.0) < 0.01 for r in placed)
 
 
 def _read(path: Path) -> tuple[list[str], list[dict[str, str]]]:

@@ -20,6 +20,19 @@ from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
+IMPERIAL = REPO_ROOT / "benchmarks" / "projects" / "imperial.toml"
+
+
+def test_dxf_inch_project_sets_inch_units(tmp_path: Path) -> None:
+    from ezdxf import units as ez_units
+    from ezdxf.filemanagement import readfile
+
+    project = load_project(IMPERIAL)
+    solution = NaiveStrategy().solve(expand(project), project.options)
+    paths = write_dxf(solution, project, tmp_path)
+
+    doc = readfile(str(paths[0]))
+    assert doc.units == ez_units.IN  # mm projects use ez_units.MM
 
 
 def _solve() -> tuple[Solution, Project]:

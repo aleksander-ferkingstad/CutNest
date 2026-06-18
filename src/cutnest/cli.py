@@ -25,6 +25,7 @@ from cutnest.pack.prototype import PrototypeFirstStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.params import OptimizeResult, ParamError, optimize_params
 from cutnest.render.pdf import render_pdf
+from cutnest.units import FEET_PER_METER, fmt_area, fmt_dims, fmt_length, length_suffix
 
 
 # --- output styling ---------------------------------------------------------
@@ -296,12 +297,13 @@ def main(
             click.echo(f"wrote {p}")
 
     is_guillotine = options.cut_method == "guillotine"
+    units = project.project.units
     stats = solution.stats(stocks=project.stock)
     click.echo(_dim("wrote ") + str(out_path))
     click.echo()
     click.echo(_head("result"))
-    if project.project.units != "mm":
-        _stat("input units:", project.project.units + _dim("  (dimensions shown in mm)"))
+    if units != "mm":
+        _stat("units:", units)
     _stat("strategy:", str(stats["strategy"]), value_fg="green", bold=True)
     _stat("sheets used:", str(stats["sheets_used"]), bold=True)
     _stat("parts placed:", str(stats["parts_placed"]))
@@ -345,7 +347,7 @@ def main(
             sheet, region = best
             _stat(
                 "largest offcut:",
-                f"{region.length:.0f} x {region.width:.0f} mm "
+                f"{fmt_dims(region.length, region.width, units)} "
                 + _dim(
                     f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, {sheet.stock_id})"
                 ),
@@ -359,14 +361,15 @@ def main(
                 )
                 for r in regions
             ]
-            total_area_m2 = sum(r.area for r in reusable) / 1e6
-            bounds = (
-                f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
-            )
+            total_area = sum(r.area for r in reusable)
+            if max_side is not None:
+                bounds = f"{fmt_length(min_side, units)}-{fmt_length(max_side, units)}"
+            else:
+                bounds = f">= {fmt_length(min_side, units)}"
             _stat(
                 "reusable scrap:",
-                f"{len(reusable)} piece(s), {total_area_m2:.2f} m^2 total "
-                + _dim(f"(short side {bounds} mm)"),
+                f"{len(reusable)} piece(s), {fmt_area(total_area, units)} total "
+                + _dim(f"(short side {bounds} {length_suffix(units)})"),
             )
 
             fit = part_fit_count(solution, project, project.options)
@@ -378,7 +381,8 @@ def main(
         total_band_cost = 0.0
         priced = False
         for b in bands:
-            line = f"{b.meters:.2f} m"
+            run = f"{b.meters * FEET_PER_METER:.2f} ft" if units == "inch" else f"{b.meters:.2f} m"
+            line = run
             if b.cost is not None:
                 line += _dim(f"  ({b.cost:.2f})")
                 total_band_cost += b.cost

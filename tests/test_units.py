@@ -6,7 +6,16 @@ import pytest
 
 from cutnest.expand import expand
 from cutnest.model import Project
-from cutnest.units import MM_PER_INCH, parse_measure, to_mm
+from cutnest.units import (
+    MM_PER_INCH,
+    fmt_area,
+    fmt_dims,
+    fmt_length,
+    from_mm,
+    length_suffix,
+    parse_measure,
+    to_mm,
+)
 
 
 @pytest.mark.parametrize(
@@ -67,6 +76,23 @@ def test_inch_project_validates_and_expands_in_mm() -> None:
     inst = expand(project).instances[0]
     assert inst.length == pytest.approx(23.5 * MM_PER_INCH)
     assert inst.width == pytest.approx(11.75 * MM_PER_INCH)
+
+
+def test_output_formatters() -> None:
+    # mm: integer length, m^2 area, "mm" suffix.
+    assert fmt_length(596.9, "mm") == "597"
+    assert fmt_dims(2440, 1220, "mm") == "2440 x 1220 mm"
+    assert fmt_area(1_000_000, "mm") == "1.00 m^2"
+    assert length_suffix("mm") == "mm"
+    assert from_mm(25.4, "mm") == 25.4
+
+    # inch: decimal inches, ft^2 area, "in" suffix.
+    assert fmt_length(25.4, "inch") == "1.000"
+    assert fmt_dims(254.0, 254.0, "inch") == "10.000 x 10.000 in"
+    assert from_mm(25.4, "inch") == pytest.approx(1.0)
+    assert length_suffix("inch") == "in"
+    # 1 ft^2 = (304.8 mm)^2 -> "1.00 ft^2"
+    assert fmt_area(304.8 * 304.8, "inch") == "1.00 ft^2"
 
 
 def test_param_ref_not_treated_as_measure() -> None:
