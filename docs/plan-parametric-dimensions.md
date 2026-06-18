@@ -61,14 +61,15 @@ Decision — grid, not Optuna/TPE:
 - Zero dependencies. Optuna can be slotted in later behind a flag if a
   genuine 4+ param case appears; the grid is the right default.
 
-**Speed — the key design point.** Each trial is scored with the *heuristic*
-pool only (`cuts`/`waste`/`rect-*`), never the deep engine. So a trial is
-sub-second regardless of `--deep-budget`, and a 169-point sweep stays well under
-a minute. colgen (if a deep budget is configured) runs **once**, on the winning
-dimensions, in the normal solve after the sweep. This is what makes param search
-cheap where a 2-minute deep-solve-per-trial sweep would be unusable. Ranking inside a trial is
-*placement-first* (`unplaced`, then the objective key) so a degenerate
-all-unplaced layout never wins.
+**Speed — the key design point.** Each trial solves through the same
+PackingSolver engine as a normal run (`pool_for(cut_method)`), passing the full
+`options` — including any configured time budget. PackingSolver is an anytime
+tree search that reaches its best in well under a second on typical jobs, so a
+trial is sub-second and a 169-point sweep stays well under a minute. There is no
+separate "heuristic vs deep" engine and no warm-up phase: the final solve at the
+winning dimensions just runs the normal pipeline once more. Ranking inside a
+trial is *placement-first* (drop nothing), then fewest sheets, then least waste,
+so a degenerate all-unplaced layout never wins.
 
 **Cap, not silent truncation.** `--param-trials` (default 2000) bounds the
 grid. A larger grid is a hard error telling the user to widen a `step`, drop a
