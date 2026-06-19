@@ -197,6 +197,15 @@ def optimize_params(
     if not params:
         raise ParamError("no [param.*] blocks defined to optimize")
 
+    # Validate the grid size first — it is a pure input check (independent of the
+    # engine), so an over-cap grid reports the same error with or without a binary.
+    total = grid_size(params)
+    if total > max_trials:
+        raise ParamError(
+            f"param grid has {total} combinations, over the {max_trials} cap; "
+            "widen a 'step', drop a param, or raise --param-trials"
+        )
+
     # Surface an unusable engine directly rather than letting every trial
     # silently return None and reporting the baseline as "infeasible": either no
     # strategy serves the cut method, or its PackingSolver binary is missing.
@@ -207,13 +216,6 @@ def optimize_params(
         raise ParamError(
             f"the PackingSolver binary for cut_method {options.cut_method!r} was not "
             "found; build and install it with `cutnest-install-packsolver`"
-        )
-
-    total = grid_size(params)
-    if total > max_trials:
-        raise ParamError(
-            f"param grid has {total} combinations, over the {max_trials} cap; "
-            "widen a 'step', drop a param, or raise --param-trials"
         )
 
     # Round to match the grid's representation so the nominal point is

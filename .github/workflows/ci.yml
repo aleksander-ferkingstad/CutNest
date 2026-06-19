@@ -12,13 +12,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Build the PackingSolver engine once (interpreter-independent) so the test
+  # and benchmark steps exercise the real solver instead of skipping. Cached on
+  # the build script (which pins the upstream ref), so it only rebuilds when the
+  # pinned ref changes; otherwise the cache hit makes this near-instant.
+  build_binary:
+    name: Build PackingSolver
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache PackingSolver binaries
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: packsolver-bin
+          key: packsolver-${{ runner.os }}-${{ hashFiles('scripts/ci_build_packsolver.py') }}
+
+      - name: Install build tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y cmake
+
+      - name: Build binaries
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python3 scripts/ci_build_packsolver.py packsolver-bin
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: packsolver-bin
+          path: packsolver-bin/
+          if-no-files-found: error
+
   qa:
     name: Lint, type-check, test, bench (py${{ matrix.python-version }})
+    needs: build_binary
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
+    env:
+      # Point the engine resolver at the binaries built by build_binary.
+      CUTNEST_PACKINGSOLVER_BIN: ${{ github.workspace }}/packsolver-bin
 
     steps:
       - name: Checkout
@@ -32,6 +69,16 @@ jobs:
 
       - name: Sync dependencies (locked)
         run: uv sync --frozen
+
+      - name: Download PackingSolver binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: packsolver-bin
+          path: packsolver-bin
+
+      - name: Make binaries executable
+        # upload-artifact does not preserve the executable bit.
+        run: chmod +x packsolver-bin/*
 
       - name: Lint
         run: uv run ruff check
