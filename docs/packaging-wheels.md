@@ -1,3 +1,5 @@
+[← Back to README](../README.md)
+
 # Packaging: wheels that bundle the PackingSolver binaries
 
 CutNest's packing engine is the external C++ solver

@@ -1,3 +1,5 @@
+[← Back to README](../README.md)
+
 # CutNest optimizer architecture
 
 CutNest is a TOML-driven front-end and workflow layer around

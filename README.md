@@ -42,18 +42,18 @@ per-sheet DXF — for track saws, panel saws, and CNC routers alike.
 - **GUI or CLI** — a point-and-click app or a scriptable command line; both
   round-trip the same TOML project.
 
-## Install
+## Quick start
+
+**1. Install** — needs [uv](https://docs.astral.sh/uv/):
 
 ```sh
 uv tool install git+https://github.com/aleksander-ferkingstad/CutNest.git
 ```
 
 Puts the `cutnest` and `cutnest-gui` commands on your `PATH`. Not on PyPI yet.
-Other methods and building the solver engine: **[Install & engine](docs/install.md)**.
+Other install methods and building the solver engine: **[Install & engine](docs/install.md)**.
 
-## Quick start
-
-Launch the GUI in your browser:
+**2. Launch the GUI** in your browser:
 
 ```sh
 cutnest-gui
@@ -63,8 +63,7 @@ Add your sheet stock and parts in the editable grids, hit **Optimize**, and
 download the cutting plan as PDF, the cut list as CSV, and per-sheet DXF. No
 files to hand-write. More: **[GUI](docs/gui.md)**.
 
-Prefer the terminal, or want to script it? A whole project is one TOML file you
-solve with the `cutnest` CLI:
+**3. Or use the CLI** — a whole project is one TOML file:
 
 ```sh
 cutnest -p demo.toml -o demo.pdf

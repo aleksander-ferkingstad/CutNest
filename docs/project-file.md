@@ -1,3 +1,5 @@
+[← Back to README](../README.md)
+
 # Project file (`cutlist.toml`)
 
 A project is a single TOML file with three kinds of section: **stock**,

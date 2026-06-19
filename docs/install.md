@@ -1,3 +1,5 @@
+[← Back to README](../README.md)
+
 # Install & packing engine
 
 CutNest is a Python CLI + GUI. Its packing **engine** is an external C++ solver

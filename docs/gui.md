@@ -1,3 +1,5 @@
+[← Back to README](../README.md)
+
 # GUI
 
 For users who don't want to hand-edit TOML, CutNest ships a [Streamlit] front
