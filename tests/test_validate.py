@@ -153,7 +153,7 @@ def test_first_cut_accepts_known_values_only() -> None:
         assert Options(first_cut=v).first_cut == v
     assert Options().first_cut == "any"
     with pytest.raises(ValidationError):
-        Options(first_cut="rip")
+        Options(first_cut="rip")  # type: ignore[arg-type]  # invalid by design
 
 
 def test_cut_stages_accepts_2_and_3_only() -> None:
@@ -162,7 +162,7 @@ def test_cut_stages_accepts_2_and_3_only() -> None:
     assert Options().cut_stages == 3  # default
     for bad in (1, 4, 0):
         with pytest.raises(ValidationError):
-            Options(cut_stages=bad)
+            Options(cut_stages=bad)  # type: ignore[arg-type]  # invalid by design
 
 
 def test_cost_objective_requires_priced_stock() -> None:

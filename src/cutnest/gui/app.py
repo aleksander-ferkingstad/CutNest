@@ -428,19 +428,30 @@ def _init_cell(col: dict, row: dict) -> Any:
 def _cell_widget(col: dict, wk: str) -> None:
     kind = col["kind"]
     label = col["label"]
-    common = {"key": wk, "label_visibility": "collapsed"}
     if kind == "num":
-        st.number_input(label, min_value=col.get("min", 0.0), step=col.get("step", 1.0), **common)
+        st.number_input(
+            label,
+            min_value=col.get("min", 0.0),
+            step=col.get("step", 1.0),
+            key=wk,
+            label_visibility="collapsed",
+        )
     elif kind == "int":
-        st.number_input(label, min_value=col.get("min", 1), step=1, **common)
+        st.number_input(
+            label, min_value=col.get("min", 1), step=1, key=wk, label_visibility="collapsed"
+        )
     elif kind == "check":
-        st.checkbox(label, **common)
+        st.checkbox(label, key=wk, label_visibility="collapsed")
     elif kind == "select":
-        st.selectbox(label, col["options"], **common)
+        st.selectbox(label, col["options"], key=wk, label_visibility="collapsed")
     elif kind == "multiselect":
-        st.multiselect(label, col["options"], placeholder="none", **common)
+        st.multiselect(
+            label, col["options"], placeholder="none", key=wk, label_visibility="collapsed"
+        )
     else:  # text
-        st.text_input(label, placeholder=col.get("placeholder", ""), **common)
+        st.text_input(
+            label, placeholder=col.get("placeholder", ""), key=wk, label_visibility="collapsed"
+        )
 
 
 def custom_grid(state_key: str, columns: list[dict], *, add_label: str) -> list[dict]:

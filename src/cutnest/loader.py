@@ -61,7 +61,7 @@ def load_project(path: str | Path) -> Project:
         raise ProjectError(_format_validation_error(p, e)) from e
 
 
-def _format_validation_error(path: Path, err: ValidationError) -> str:
+def _format_validation_error(path: str | Path, err: ValidationError) -> str:
     lines = [f"invalid project file {path}:"]
     for issue in err.errors():
         loc = ".".join(str(part) for part in issue["loc"]) or "<root>"

@@ -13,7 +13,7 @@ import pytest
 
 from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
-from cutnest.model import Options, Stock
+from cutnest.model import Grain, Options, Stock
 from cutnest.pack import packsolver
 from cutnest.pack.packsolver import PackSolverStrategy
 from cutnest.pack.prototype import PrototypeFirstStrategy
@@ -101,7 +101,7 @@ def test_prototype_knapsack_respects_grain() -> None:
         grain="length",
     )
 
-    def mk(idx: int, name: str, length: float, width: float, grain: str) -> PartInstance:
+    def mk(idx: int, name: str, length: float, width: float, grain: Grain) -> PartInstance:
         return PartInstance(
             assembly_id="box",
             assembly_index=idx,
