@@ -1,17 +1,20 @@
-"""Feasibility-oracle tests: every strategy must produce a buildable plan.
+"""Feasibility-oracle tests: every solver must produce a buildable plan.
 
 Two layers:
 
-* a **sweep** that runs the full constraint-appropriate strategy pool over every
-  real benchmark project plus the good fixtures and asserts each solution passes
-  :func:`cutnest.pack.validate.validate_solution`;
+* a **sweep** that runs the binary-free :class:`NaiveStrategy` over every real
+  benchmark project plus the good fixtures and asserts each solution passes
+  :func:`cutnest.pack.validate.validate_solution` -- this keeps the oracle
+  itself exercised over real geometry without needing the external binary;
 * a **fuzzer** (hypothesis) that throws random part/stock geometries -- including
-  fractional millimetres and tight stock quantities -- at the guillotine engines
-  and asserts the same.
+  fractional millimetres and tight stock quantities -- at the packers and asserts
+  the same. The naive packer is always fuzzed; the real PackingSolver engine is
+  fuzzed too whenever its binary is available (this is the important layer -- it
+  validates the actual shipped solver's output).
 
 This is the regression net for the silent part-loss / overflow / over-inventory
-bugs the deep engines used to ship: anything that drops a part, overlaps two
-parts, runs off a sheet, or exceeds stock fails here instead of ranking first.
+bugs: anything that drops a part, overlaps two parts, runs off a sheet, or
+exceeds stock fails here.
 """
 
 from __future__ import annotations
@@ -19,20 +22,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-pytest.importorskip("ortools")  # colgen is part of the swept pool
-
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
-from cutnest.model import Options, Stock
-from cutnest.pack.colgen import ColgenStrategy
-from cutnest.pack.cuts import CutsStrategy
+from cutnest.model import Options, Project, Stock
+from cutnest.pack import packsolver
+from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.pack.validate import assert_valid_solution, validate_solution
-from cutnest.pack.waste import WasteStrategy
+from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
@@ -47,44 +49,135 @@ SWEEP_PROJECTS = sorted((REPO_ROOT / "benchmarks" / "projects").glob("*.toml")) 
 
 
 # ---------------------------------------------------------------------------
-# Sweep: the shipped pool over every real project
+# Sweep: a valid solution over every real project, binary-free
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("project_file", SWEEP_PROJECTS, ids=lambda p: p.stem)
-def test_pool_solutions_are_feasible(project_file: Path) -> None:
+def test_naive_solutions_are_feasible(project_file: Path) -> None:
+    """Solve every real project with the binary-free naive packer and assert the
+    feasibility oracle accepts it. Exercises the oracle over real geometry
+    without depending on the external solver."""
     project = load_project(project_file)
     plan = expand(project)
-    options = project.options
-    pool = list(pool_for(options.cut_method, options.objective))
-    # colgen at budget 0 is a fast no-op (cuts warm-start); the budgeted path is
-    # exercised by the fuzzer and the targeted colgen tests.
-    if options.cut_method == "guillotine":
-        pool.append(ColgenStrategy())
-    assert pool, f"no strategies for cut_method {options.cut_method!r}"
-    for strat in pool:
-        sol = strat.solve(plan, options)
-        assert_valid_solution(sol, plan, options)
+    # NaiveStrategy is a binary-free shelf packer that doesn't honour grain, so
+    # drop the grain constraint here; this sweep exercises the geometry /
+    # overlap / accounting / inventory invariants over real projects. Grain
+    # enforcement is covered by the PackingSolver and unit grain tests.
+    options = project.options.model_copy(update={"respect_grain": False})
+    sol = NaiveStrategy().solve(plan, options)
+    assert_valid_solution(sol, plan, options)
 
 
-def test_colgen_budgeted_is_feasible_on_benches() -> None:
-    """The budgeted column-generation path (decode + integer recovery) must
-    stay feasible on the small/medium benches -- this is where quantity,
-    discretization, and deadline-fallback bugs surface."""
-    small = ["kitchen", "multi-stock", "with-oversize", "grain-locked", "tight-kerf-fit"]
-    for stem in small:
-        pf = REPO_ROOT / "benchmarks" / "projects" / f"{stem}.toml"
-        if not pf.exists():
-            continue
-        project = load_project(pf)
-        plan = expand(project)
-        options = project.options.model_copy(update={"deep_budget": 3.0})
-        sol = ColgenStrategy().solve(plan, options)
-        assert_valid_solution(sol, plan, options)
+def _grain_plan_and_sheet(rotated: bool) -> tuple[Plan, Solution, Options]:
+    """One grained part (600x400, grain='width') on a length-grained stock, so
+    its grain requires a 90 degree rotation. Build a Solution placing it with the
+    given ``rotated`` flag (footprint kept consistent so only grain can differ)."""
+    stock = Stock(id="s", material="m", length=2000.0, width=1000.0, thickness=18.0,
+                  quantity=5, grain="length")
+    inst = PartInstance(
+        assembly_id="a", assembly_index=0, target_index=0, part_id=1,
+        part_name="panel", material="m", length=600.0, width=400.0, grain="width",
+    )
+    plan = Plan(
+        instances=(inst,), stocks={"s": stock},
+        by_material={"m": (inst,)}, stocks_by_material={"m": [stock]},
+    )
+    length, width = (400.0, 600.0) if rotated else (600.0, 400.0)
+    placement = Placement(instance=inst, x=0.0, y=0.0, length=length, width=width, rotated=rotated)
+    sheet = Sheet("s", 0, 2000.0, 1000.0, (placement,), 0.0)
+    sol = Solution(strategy="t", sheets=(sheet,), unplaced=())
+    # free so the kerf/guillotine checks stay out of the way; isolate grain.
+    return plan, sol, Options(cut_method="free", respect_grain=True)
+
+
+def test_grain_check_flags_misoriented_part() -> None:
+    plan, sol, options = _grain_plan_and_sheet(rotated=False)  # grain demands rotated=True
+    violations = validate_solution(sol, plan, options)
+    assert [v.kind for v in violations] == ["grain"]
+
+
+def test_grain_check_passes_correctly_oriented_part() -> None:
+    plan, sol, options = _grain_plan_and_sheet(rotated=True)
+    assert not validate_solution(sol, plan, options)
+
+
+def test_grain_check_off_when_not_respecting_grain() -> None:
+    plan, sol, _ = _grain_plan_and_sheet(rotated=False)
+    assert not validate_solution(sol, plan, Options(cut_method="free", respect_grain=False))
+
+
+def test_kerf_check_tolerates_grid_quantization_but_flags_flush() -> None:
+    # Two parts on one sheet. A gap a hair under the exact kerf (packer grid
+    # quantization) must pass; a flush (zero-gap) placement must still fail.
+    from cutnest.pack.validate import _check_sheets
+
+    def _p(idx: int, name: str, y: float) -> Placement:
+        inst = PartInstance("x", idx, 0, None, name, "m", 100.0, 100.0)
+        return Placement(inst, 0.0, y, 100.0, 100.0, False)
+
+    def _sheet(gap: float) -> Solution:
+        parts = (_p(0, "a", 0.0), _p(1, "b", 100.0 + gap))
+        return Solution("t", (Sheet("s", 0, 1000.0, 1000.0, parts, 0.0),), ())
+
+    opts = Options(cut_method="guillotine", kerf=3.175)
+    assert not [v for v in _check_sheets(_sheet(3.15), opts) if v.kind == "kerf"]  # ~grid short: ok
+    assert [v for v in _check_sheets(_sheet(0.0), opts) if v.kind == "kerf"]  # flush: violation
+
+
+def test_part_spacing_accepts_nonnegative() -> None:
+    assert Options(part_spacing=5.0).part_spacing == 5.0
+    assert Options().part_spacing == 0.0
+    with pytest.raises(ValidationError):
+        Options(part_spacing=-1.0)
+
+
+def test_first_cut_accepts_known_values_only() -> None:
+    for v in ("any", "horizontal", "vertical"):
+        assert Options(first_cut=v).first_cut == v
+    assert Options().first_cut == "any"
+    with pytest.raises(ValidationError):
+        Options(first_cut="rip")
+
+
+def test_cut_stages_accepts_2_and_3_only() -> None:
+    assert Options(cut_stages=2).cut_stages == 2
+    assert Options(cut_stages=3).cut_stages == 3
+    assert Options().cut_stages == 3  # default
+    for bad in (1, 4, 0):
+        with pytest.raises(ValidationError):
+            Options(cut_stages=bad)
+
+
+def test_cost_objective_requires_priced_stock() -> None:
+    base = {
+        "project": {"name": "c", "units": "mm"},
+        "stock": {
+            "s": {"material": "ply", "length": 1000, "width": 1000,
+                  "thickness": 18, "quantity": 4}  # no cost
+        },
+        "assembly": {
+            "a": {"stock": "ply", "quantity": 1,
+                  "parts": [{"name": "p", "length": 400, "width": 400, "quantity": 1}]}
+        },
+        "options": {"objective": "cost"},
+    }
+    with pytest.raises(ValidationError, match="objective='cost' needs every stock priced"):
+        Project.model_validate(base)
+    # With a price it validates.
+    base["stock"]["s"]["cost"] = 100  # type: ignore[index]
+    assert Project.model_validate(base).options.objective == "cost"
+
+
+def test_pool_per_cut_method_is_the_matching_packsolver() -> None:
+    """Each cut method maps to its PackingSolver wrapper: rectangleguillotine
+    for guillotine, rectangle for free."""
+    assert [type(s) for s in pool_for("guillotine")] == [PackSolverStrategy]
+    assert [type(s) for s in pool_for("free")] == [PackSolverFreeStrategy]
 
 
 # ---------------------------------------------------------------------------
-# Fuzzer: random geometry against the guillotine engines
+# Fuzzer: random geometry against the packers
 # ---------------------------------------------------------------------------
 
 
@@ -144,18 +237,20 @@ def _plan_and_options(draw: st.DrawFn) -> tuple[Plan, Options]:
 
 @settings(max_examples=120, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(_plan_and_options())
-def test_fuzz_heuristics_feasible(plan_opts: tuple[Plan, Options]) -> None:
+def test_fuzz_naive_feasible(plan_opts: tuple[Plan, Options]) -> None:
     plan, options = plan_opts
-    for strat in (CutsStrategy(), WasteStrategy()):
-        sol = strat.solve(plan, options)
-        assert not validate_solution(sol, plan, options), strat.name
+    sol = NaiveStrategy().solve(plan, options)
+    assert not validate_solution(sol, plan, options)
 
 
+@pytest.mark.skipif(not packsolver.available(), reason="PackingSolver binary not available")
 @settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(_plan_and_options())
-def test_fuzz_colgen_feasible(plan_opts: tuple[Plan, Options]) -> None:
+def test_fuzz_packsolver_feasible(plan_opts: tuple[Plan, Options]) -> None:
     plan, options = plan_opts
-    # A short budget deliberately forces some runs onto the deadline-fallback
-    # path; that path must still be feasible (no dropped parts, no over-inventory).
-    sol = ColgenStrategy().solve(plan, options.model_copy(update={"deep_budget": 0.5}))
+    # A short budget keeps each example fast; PackingSolver reaches its best in
+    # well under a second. Whatever it returns must pass the feasibility oracle
+    # (it self-validates and degrades to all-unplaced rather than ship a bad
+    # layout, so this is the contract: a feasible solution, every time).
+    sol = PackSolverStrategy().solve(plan, options.model_copy(update={"deep_budget": 0.5}))
     assert not validate_solution(sol, plan, options)

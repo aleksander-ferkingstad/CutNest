@@ -1,26 +1,13 @@
 """Feasibility oracle for a packed :class:`~cutnest.pack.base.Solution`.
 
-Every strategy must return a plan that is *physically buildable*: parts inside
-their sheets, no two parts overlapping, every instance accounted for exactly
-once, no more sheets of a stock than the shop owns, and -- for the guillotine
-cut method -- a layout the saw can actually produce. The orchestrator ranks
-strategies on ``(unplaced, sheets, ...)`` with no feasibility gate, so a buggy
-engine that silently drops parts or overflows a sheet would look *cheaper* and
-win. This module is the gate.
+Checks that a solution is physically buildable: parts inside sheets, no overlaps,
+all instances accounted for, stock not exceeded, and (for guillotine) a valid
+cut tree. Strategies run this on their own result and degrade to all-unplaced on
+any violation — a bad layout never reaches the user.
 
-It is deliberately independent of any one packer's internals: it re-derives
-every invariant from the :class:`~cutnest.pack.base.Solution` and the
-:class:`~cutnest.expand.Plan` alone. Use it as a test oracle over the whole
-strategy pool (see ``tests/test_validate.py``) and as an optional runtime
-assertion. A clean solution returns ``[]``; :func:`assert_valid_solution`
+Accounting is by object identity so missing, duplicated, or invented instances
+are caught exactly. A clean solution returns ``[]``; :func:`assert_valid_solution`
 raises :class:`InvalidSolutionError` when it doesn't.
-
-The accounting check is by object **identity** (``id``): every shipped
-strategy threads the *same* :class:`~cutnest.expand.PartInstance` objects from
-the plan through to its placements (or back-maps to them, as the prototype
-packer does), so a part that is missing, duplicated, or invented shows up as an
-identity mismatch -- which is exactly the silent part-loss class this oracle
-exists to catch.
 """
 
 from __future__ import annotations
@@ -30,10 +17,14 @@ from dataclasses import dataclass
 
 from cutnest.expand import Plan
 from cutnest.model import Options
-from cutnest.pack.base import Placement, Solution
+from cutnest.pack.base import Placement, Solution, lock_rotation
 from cutnest.pack.cut_tree import NonGuillotinableError, build_cut_tree
 
 _EPS = 1e-6
+# The packer quantizes geometry to a ~0.1 mm grid, so a kerf gap can land up to
+# one grid step short of the exact kerf. Tolerate that (it's well below saw
+# precision); a real no-kerf bug leaves a gap near zero, far more than this.
+_KERF_SLACK = 0.1
 
 
 class InvalidSolutionError(AssertionError):
@@ -50,7 +41,7 @@ class Violation:
     """One broken invariant.
 
     ``kind`` is a stable machine-readable tag (``bounds``, ``overlap``,
-    ``accounting``, ``inventory``, ``guillotine``, ``bound``); ``where`` names
+    ``accounting``, ``inventory``, ``guillotine``, ``grain``, ``bound``); ``where`` names
     the offending sheet (``"stock#index"``) or ``None`` for solution-wide
     checks; ``detail`` is a human-readable description.
     """
@@ -85,9 +76,10 @@ def _kerf_gap_violation(a: Placement, b: Placement, kerf: float) -> bool:
     y_gap = max(b.y - (a.y + a.width), a.y - (b.y + b.width))
     x_overlap = x_gap < -_EPS
     y_overlap = y_gap < -_EPS
-    if x_overlap and -_EPS <= y_gap < kerf - _EPS:
+    threshold = kerf - _KERF_SLACK
+    if x_overlap and -_EPS <= y_gap < threshold:
         return True
-    return bool(y_overlap and -_EPS <= x_gap < kerf - _EPS)
+    return bool(y_overlap and -_EPS <= x_gap < threshold)
 
 
 def _check_sheets(solution: Solution, options: Options) -> list[Violation]:
@@ -211,6 +203,35 @@ def _check_guillotine(solution: Solution, options: Options) -> list[Violation]:
     return out
 
 
+def _check_grain(solution: Solution, plan: Plan, options: Options) -> list[Violation]:
+    """For ``respect_grain``, every grained part must sit in its required
+    orientation: a part whose grain matches the stock grain stays unrotated, one
+    whose grain runs the other way must be rotated 90°. Square parts are exempt
+    (orientation is geometrically meaningless)."""
+    if not options.respect_grain:
+        return []
+    out: list[Violation] = []
+    for sheet in solution.sheets:
+        stock = plan.stocks.get(sheet.stock_id)
+        stock_grain = stock.grain if stock else None
+        for p in sheet.placements:
+            inst = p.instance
+            required = lock_rotation(inst, stock_grain)
+            if required is None or abs(inst.length - inst.width) <= _EPS:
+                continue
+            if p.rotated != required:
+                out.append(
+                    Violation(
+                        "grain",
+                        f"{sheet.stock_id}#{sheet.index}",
+                        f"part {inst.part_name!r} (grain={inst.grain}) on stock "
+                        f"grain={stock_grain!r}: rotated={p.rotated}, "
+                        f"required rotated={required}",
+                    )
+                )
+    return out
+
+
 def _check_lower_bound(solution: Solution) -> list[Violation]:
     """A reported bound must be a non-negative int not exceeding the sheet count."""
     lb = solution.lower_bound
@@ -246,6 +267,8 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
     * **inventory** -- no stock is used more times than its ``quantity``;
     * **guillotine** -- for ``cut_method="guillotine"``, every sheet decomposes
       into a guillotine cut tree;
+    * **grain** -- for ``respect_grain``, every grained part sits in the
+      orientation its grain requires relative to the stock grain;
     * **bound** -- a reported ``lower_bound`` is a non-negative integer not
       exceeding the achieved sheet count.
     """
@@ -254,6 +277,7 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
         *_check_accounting(solution, plan),
         *_check_inventory(solution, plan),
         *_check_guillotine(solution, options),
+        *_check_grain(solution, plan, options),
         *_check_lower_bound(solution),
     ]
 

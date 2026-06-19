@@ -22,15 +22,15 @@ Each project file is a regular CutNest `cutlist.toml`. The file stem
 | Project | What it stresses |
 |---|---|
 | `cutlistevo-comparison` | External benchmark from the cutlistevo screenshot: 96 panels, 6 unique sizes, single 2440x2000 stock at qty 5. Used as a head-to-head reference vs cutlist optimizer / cutlistevo. |
-| `kitchen-cabinets` | Mirror of the top-level `cutlist.toml`. Real-world cabinet job; the case that drove the `length/best/density` candidate in the cuts packer. |
+| `kitchen-cabinets` | Mirror of the top-level `cutlist.toml`. Real-world cabinet job. |
 | `bookshelf-simple` | Three identical bookshelves from a single stock. Few part types, lots of duplication. |
 | `multi-stock` | Cabinets with plywood carcasses + hardboard backs. Exercises per-stock partitioning. |
 | `many-strips` | 200 thin strips from one stock. Many-small-parts stress test for the inner shelf-packing loop. |
 | `grain-locked` | Shelf unit with per-part `grain` + `respect_grain=true`. Pins both packers' orientation logic. |
 | `with-oversize` | Edge-banded cabinet doors mixed with un-banded sides. Exercises both `oversize` syntaxes (scalar uniform + per-axis dict). |
-| `cost-weighted` | Drawer boxes with priced plywood + hardboard. Locks in `total_cost` aggregation across multiple priced stocks (and exposes a real cost gap between `cuts` and `waste`). |
-| `tight-kerf-fit` | 4 parts sized to *exactly* tile a 1004x1004 sheet at kerf=4. Catches kerf rounding bugs; also pins the known waste-vs-cuts behavioural split on tight fits. |
-| `huge-job` | 1200 cabinet parts (150 base cabinets x 8 parts) on a single stock. Scaling smoke test for the inner shelf-packing loop and the `cuts` beam search; locks in `cuts` beating `waste` by ~21 sheets / 17 pp yield on a realistic batch run. |
+| `cost-weighted` | Drawer boxes with priced plywood + hardboard. Locks in `total_cost` aggregation across multiple priced stocks. |
+| `tight-kerf-fit` | 4 parts sized to *exactly* tile a 1004x1004 sheet at kerf=4. Catches kerf rounding bugs. |
+| `huge-job` | 1200 cabinet parts (150 base cabinets x 8 parts) on a single stock. Scaling smoke test. |
 
 Add a new project by dropping `benchmarks/projects/<name>.toml`, then
 running `uv run cutnest-bench --update` to record its baseline numbers.

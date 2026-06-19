@@ -1,344 +1,238 @@
-# CutNest optimizer architecture (long-term anchor)
+[← Back to README](../README.md)
 
-> Status: **living plan**. This is the design we build toward. It supersedes the
-> ad-hoc "pool of strategies ranked by the CLI" shape. Implement incrementally,
-> phase by phase, but never in a way that contradicts the two-axis model below.
+# CutNest optimizer architecture
 
-## 1. The product goal
+CutNest is a TOML-driven front-end and workflow layer around
+[fontanf/PackingSolver](https://github.com/fontanf/packingsolver) (MIT), a SOTA
+anytime tree-search solver that won the 2018 ROADEF/EURO glass-cutting
+challenge. CutNest parses a project, expands it into part instances, sends each
+material to the matching PackingSolver binary, validates the result, and renders
+a cutting plan (PDF + optional CSV/DXF).
 
-CutNest plans how to cut parts out of sheet stock. The long-term tool must support:
+This document describes the architecture **as it is today**. A condensed history
+of the earlier multi-engine design — and why it was retired — is in
+[§7 Historical context](#7-historical-context).
 
-- **Machines / cut constraint**
-  - **track saw / table saw → `guillotine`** (every cut is a full edge-to-edge pass)
-  - **CNC / water jet / laser → `free`** (arbitrary nesting; no guillotine requirement)
-- **Primary objective (always):** minimize **sheets used → cost**.
-- **Secondary objective (user-chosen):** **`ease`** (fast, few-setup, hard-to-mis-cut)
-  or **`yield`** (maximum material utilization).
+## 1. Product goal
 
-A user picks a cell of the matrix, e.g. *track saw + ease*, *track saw + yield*,
-*CNC + yield*. **The priority right now is `guillotine` + `ease`.**
+CutNest plans how to cut parts out of sheet stock for two machine classes:
 
-## 2. The two axes (the anchor model)
+- **track saw / table saw → `cut_method = "guillotine"`** — every cut is a full
+  edge-to-edge pass.
+- **CNC router / water jet / laser → `cut_method = "free"`** — parts may be
+  nested arbitrarily; no guillotine requirement.
 
-The optimizer is organized around **two orthogonal axes plus a constant primary
-objective**. Everything else (which algorithm runs, how cuts are scored) is a
-consequence of where you are in this matrix.
+The objective is to **minimize sheets used** (PackingSolver's `bin-packing`
+objective). When stock is priced, the CLI also reports total and
+offcut-adjusted cost. CutNest does **not** optimize a user-chosen secondary
+objective; instead it *reports* descriptive metrics (yield, reusable offcuts,
+cut count) for the layout PackingSolver returns.
 
-| | objective = **ease** | objective = **yield** |
-| --- | --- | --- |
-| constraint = **guillotine** | `cuts` beam search **(today)** | column-generation engine *(Phase 2)*; rectpack family interim |
-| constraint = **free** | (ease ≈ minor for CNC) *(Phase 3)* | free nester *(Phase 3)* |
+## 2. Pipeline
 
-- **Primary** key is identical in every cell: `(sheets)`, or `(cost)` when stock
-  is priced. We never trade a sheet for a secondary gain.
-- **Secondary** key leads with **consolidation** in *both* objectives, because
-  at equal sheet count the total waste area is fixed, so the only economic lever
-  is the *shape* of the leftover: a near-full recovered piece (≈ a sheet you
-  didn't cut, ~4K NOK for birch) beats the same area scattered as confetti. The
-  lead key is `-reuse_value` — each offcut's area weighted by a reusability
-  factor `f ∈ [0,1]` (0 below `min_reusable_side`, → 1 for big square-ish
-  pieces; see `metrics.reusable_value`). Summing *weighted* area neither
-  over-rewards marginal strips nor ignores total area for one photogenic big
-  piece. `-largest_reusable` is the next key (a deterministic tiebreaker). The
-  objectives then differ only in the tail:
-  - `ease`  → `(-reuse_value, -largest, operations, cuts, saw_travel)` —
-    guillotine cut tree; saw-effort terms break consolidation ties.
-  - `yield` → `(-reuse_value, -largest, -part_fit)` — `part_fit` is the
-    *lowest* key on purpose: it counts (template × offcut) pairs, so it rewards
-    fragmentation and must never outrank the weighted-value signal.
-  - The reusability factor `f` is a deliberately simple, demand-free heuristic
-    (tunable curve constants). The principled upgrade path is to replace `f`
-    with a **job-history demand estimate** — the deferred demand-profile feature
-    — which is the only way to make "usable" workshop-correct rather than
-    assumed.
-- **Constraint** decides which layouts are legal and which solvers may run.
-
-This keeps three concerns separate that today are tangled inside each "strategy":
-**algorithm** (how we search), **constraint** (what's legal), **objective**
-(what we optimize after sheets). Untangling them is what makes the matrix
-expandable without an N×M strategy explosion.
-
-## 3. Research-backed engine decisions
-
-Findings from the literature + software survey + adversarial verification
-(June 2026). Provenance: see §8.
-
-1. **The monolithic CP-SAT `orsat` is the wrong engine — retire it.** Reproduced:
-   on the 96-part bench it returns `FEASIBLE`, incumbent 5 (= the `cuts`
-   warm-start, never improved), lower bound stuck at 3 — the position-based LP
-   relaxation is hopeless and the gap never closes. It also can only express the
-   two-stage shelf layouts `cuts` already searches, and its objective is
-   sheets-only so it can never move the ease tie-break. Where it *does* beat
-   `cuts` (grain-locked 5→4, with-oversize 4→3) the shipped `waste`/`rect-*`
-   heuristics already match it. Net: it adds nothing today.
-
-2. **The strongest engine for the `yield` column is per-stock two-stage
-   Gilmore–Gomory column generation.** One variable per *cutting pattern* (a full
-   two-stage shelf layout of one sheet); a GLOP restricted master minimizes
-   `Σ cost_p · x_p`; patterns are generated on demand by a **nested-knapsack DP
-   pricer** (inner = best strip for a given strip-height, outer = best set of
-   strips for the sheet). The set-cover LP bound is provably tight (LP–IP gap
-   < 2, ~< 1 in practice), so it **proves** optimal sheet/cost in seconds on
-   hundreds of parts, and it **scales by distinct part TYPE, not part count** —
-   the 1200-part stress case (few types, high demand) is the *easy* regime.
-   Every column is two-stage **by construction**, so the track-saw property
-   can't be violated.
-
-3. **No drop-in Python library does this.** `opcut` is greedy-only; `pyvpsolver`
-   (arc-flow, CBC-bound) is research-grade; `PyGCGOpt`/GCG and Coluna.jl aren't
-   Python-native turnkey. The actual SOTA is **`fontanf/PackingSolver`**
-   (C++ anytime tree search, Python wrapper `(py)packingsolver`) — a candidate to
-   **vendor/wrap** for the yield/free cells rather than build. We must build the
-   master + pricer ourselves for full control over cut-ease and our data model.
-
-4. **Cut-ease is not free in any exact method** — published CG/B&P optimize
-   sheets/yield only. We make ease first-class in two places: **(a)** bias the
-   pricer toward few-strip / full-rip / shared-height patterns, and **(b)** after
-   proving the optimal sheet count, a **second master pass** minimizes an ease
-   cost over equal-sheet pattern sets. This is what `orsat` structurally can't do.
-
-5. **For real instance sizes, a metaheuristic (LNS / SA over slicing trees) plus
-   the fast heuristic delivers more value sooner than from-scratch
-   branch-and-price** — because our objective is multi-criteria (ease/cost) and
-   exact methods optimize sheets/yield only. The pragmatic path is **LNS now +
-   an LP/pattern lower bound for the "proven optimal" certificate**, with full
-   branch-and-price (Ryan–Foster branching that survives pricing) explicitly
-   **out of scope** until a yield user demands certified integer optimality.
-
-6. **For `guillotine + ease` (today's priority), `cuts` is already near-optimal**
-   and effectively instant. The cheap, high-value addition there is a
-   **column-generation lower bound** that lets the CLI report *"5 sheets — proven
-   optimal"* (or the gap), without replacing the heuristic. CP-SAT is demoted to
-   an optional single-sheet pricing oracle (the regime where it is strong).
-
-## 4. Target architecture
-
-### 4.1 Shared solution model (unchanged)
-`Placement` / `Sheet` / `Solution` (`pack/base.py`) already generalize: a CNC
-nest is still a set of placements. Keep them. `cut_tree.py` (guillotine cut tree)
-is constraint-specific and only used for `guillotine` ease metrics.
-
-### 4.2 Solver capability (the key refactor)
-A solver declares **which cells it serves** instead of hardcoding one behavior:
-
-```python
-class Strategy(Protocol):
-    name: str
-    cut_method: CutMethod                 # "guillotine" | "free"
-    objective: Objective | None           # "ease" | "yield" | None (constraint-neutral)
-    def solve(self, plan: Plan, options: Options) -> Solution: ...
+```
+loader.load_project ─▶ expand.expand ─▶ pool_for(cut_method) ─▶ strategy.solve
+   (TOML → Project)     (→ PartInstance      (→ Strategy)         (→ Solution)
+                          list, per material)                         │
+                                                                      ▼
+                          report ◀── render_pdf / write_csv / write_dxf
 ```
 
-All guillotine solvers produce *valid guillotine layouts*; the `objective` only
-selects the **rank key**, not legality. So the candidate pool is keyed by
-**constraint**, and the **objective** selects scoring. (A future free nester is
-the first solver with `cut_method="free"`.)
+[`cli.py`](../src/cutnest/cli.py) `main()`:
 
-### 4.3 Objective lives in the optimizer, not as a post-hoc CLI tweak
-`Options.objective` (project-level) + `--objective` (CLI override), default
-`ease`. The orchestrator selects the rank key from the objective; eventually the
-CG engine takes the ease/yield objective *into* its master/pricer rather than
-ranking after the fact.
+1. Load the project; resolve the time budget (`--time-budget` →
+   `Options.deep_budget`).
+2. If `--optimize-params`, run the parametric grid search ([§5](#5-parametric-optimization)).
+3. `expand(project, test_fit)` → a [`Plan`](../src/cutnest/expand.py) of
+   `PartInstance`s grouped by material (`--test-fit` clamps each assembly to one
+   copy).
+4. `pool_for(options.cut_method)` → the one strategy for that constraint; exit
+   with a clear error if its binary is unavailable (`strategy.available()`).
+5. If `--prototype`, wrap the strategy in `PrototypeFirstStrategy` ([§4](#4-prototype-first-packing)).
+6. `strategy.solve(plan, options)` → a `Solution`.
+7. Render the PDF (+ CSV/DXF if requested) and print the report.
 
-### 4.4 Metrics organized by tier (`pack/metrics.py`)
-- **Primary:** `sheets_used`, or `total_cost` when every used stock is priced.
-- **Secondary lead (both objectives):** `reuse_value` — reusability-weighted
-  offcut area (`Σ area·f`, `f ∈ [0,1]`; see §4.1), then `largest_reusable_offcut`
-  as a tiebreaker. `min_reusable_side` defaults to **100 mm** so kerf slivers
-  score `f = 0` instead of masquerading as reusable scrap. `total_reusable_offcut`
-  (unweighted binary total) and `largest_reusable_offcut` remain available
-  metrics — `reuse_value` is the generalisation (binary total = `f` as a step,
-  largest = single best piece).
-- **Secondary — ease tail (guillotine):** `operations`, `cuts`, `saw_travel`
-  from the cut tree. (Free/CNC ease — toolpath length, pierces — is a future
-  metric.)
-- **Secondary — yield tail:** reusable-scrap `part_fit` (lowest priority —
-  fragmentation-biased, see §4.1).
-- Rank keys: `ease_rank_key`, `yield_rank_key`; both crash-safe (a
-  non-reconstructable layout sorts last).
+## 3. The packing engine
 
-### 4.5 Module layout (target)
-```
-pack/
-  base.py        # Placement/Sheet/Solution + Strategy protocol (+ capabilities)
-  metrics.py     # primary + ease + yield rank keys; objective -> key selector
-  registry.py    # capability matrix: pool_for(cut_method, objective)
-  cuts.py        # (guillotine, ease) beam — the default, near-optimal
-  waste.py       # (guillotine, yield) rectpack variants — interim yield pool
-  cut_tree.py    # guillotine cut-tree reconstruction + ease metrics
-  # Phase 2:
-  types.py       # collapse instances -> part TYPES with demand (scale lever)
-  pricer.py      # nested two-stage guillotine knapsack DP (+ optional CP-SAT)
-  colgen.py      # GLOP restricted master + column loop + integer recovery
-  bound.py       # LP lower-bound certificate ("proven optimal" / gap)
-  # Phase 3:
-  nest.py        # (free) CNC/water/laser nester
-  # Phase 4:
-  polish.py      # slicing-tree LNS/SA deep-optimize (multi-objective)
-```
+### 3.1 One PackingSolver binary per cut method
 
-## 5. Phased roadmap
+[`registry.py`](../src/cutnest/pack/registry.py) maps each cut method to a single
+strategy:
 
-### Phase 1 — the two-axis skeleton (NOW; mostly plumbing, no new algorithm)
-Make the axes first-class and serve `guillotine + ease` cleanly.
-- `Options.objective: "ease" | "yield"` (default `ease`); CLI `--objective`
-  replaces `--tiebreak`; `reuse_rank_key` → `yield_rank_key`.
-- Metrics expose `ease_rank_key` / `yield_rank_key` + an `objective → key`
-  selector.
-- Registry documents the capability matrix; `pool_for(cut_method, objective)`;
-  `free` returns an empty pool and the CLI errors gracefully (solver arrives in
-  Phase 3).
-- `orsat` stays opt-in but is documented as a placeholder to be replaced by the
-  Phase-2 CG engine (do not invest further in the monolithic model).
-- **Outcome:** track-saw + ease works cleanly; architecture shaped for the rest.
+| `cut_method` | strategy | binary | use |
+| --- | --- | --- | --- |
+| `"guillotine"` | `PackSolverStrategy` (name `packsolver`) | `packingsolver_rectangleguillotine` | track / table / panel saw |
+| `"free"` | `PackSolverFreeStrategy` (name `packsolver-free`) | `packingsolver_rectangle` | CNC / water jet / laser |
 
-### Phase 2 — the `guillotine + yield` engine + the certificate ✅ shipped
-- [`types.py`](../src/cutnest/pack/types.py) — bucket instances into part
-  types with demand (the scale lever).
-- [`pricer.py`](../src/cutnest/pack/pricer.py) — nested two-stage knapsack DP
-  (outer over strips, inner over rips); kerf reserved as in `cuts`; rotation +
-  grain folded into the orientation set. 1 mm resolution.
-- [`colgen.py`](../src/cutnest/pack/colgen.py) — `ColgenStrategy`: GLOP
-  restricted master, **column pool seeded from every shipped guillotine
-  heuristic** (`cuts`, `waste`, curated `rect-*`) plus per-type singletons, CG
-  loop driven by the pricer's duals, lexicographic integer recovery via CP-SAT
-  (min sheets, then operations). Carries `Solution.lower_bound`.
-- Columns store **absolute placed slots** (`_PlacedSlot`), so n-stage seed
-  layouts decode back to their exact valid geometry — no re-flow. This is what
-  lets the seeds come from any packer safely.
-- Registered as the opt-in `colgen` engine (gated on the `ortools` extra);
-  `--deep-budget SECONDS` adds **colgen** to the ranking (`--orsat-budget`
-  remains as a deprecated alias). The monolithic CP-SAT `orsat` engine has
-  since been **removed** outright — colgen supersedes it.
-- CLI prints the certificate: *"optimality: proven optimal (N sheets)"* or
-  *"lower bound M (gap …)"*.
-- **Verified** (all 11 bench projects, valid guillotine geometry, all parts
-  placed): colgen is **≥ the best of the whole guillotine pool everywhere**,
-  **beats it on huge-job (96 vs 97, proven optimal)**, and matches the pool's
-  n-stage wins (with-oversize 3, grain-locked 4) that two-stage colgen alone
-  missed — because those layouts are now seed columns.
+`pool_for(cut_method)` returns a one-element tuple of a fresh strategy instance.
+There is no candidate pool and no ranking — a single engine solves each job.
 
-The lower bound is **only reported when column generation converges** (the
-pricer proved no improving column); a deadline cutoff withholds it (`None`)
-rather than claim unproven optimality.
+Both strategies live in [`packsolver.py`](../src/cutnest/pack/packsolver.py).
+Each solves **per material**: it buckets instances by shape (`_bucket`, which
+groups identical `(length, width)` parts and tracks copies), writes
+PackingSolver `items.csv` / `bins.csv`, shells out to the binary with a
+certificate path, and parses the certificate back into validated `Sheet`
+geometry.
 
-Ranking interaction (added with the consolidation-first keys, §4.1): colgen
-minimizes operations in its integer recovery, which **spreads** waste across all
-sheets — so at equal sheet count it scores *worse* on `largest_reusable_offcut`
-than a shelf packer like `cuts`, which leaves a near-full recovered sheet.
-Result: colgen now wins the rank only when it actually **saves a sheet** (e.g.
-huge-job 96 < 97), not when it merely shaves saw setups at the cost of
-fragmenting a 4K-NOK panel. On the cutlistevo demo (5 sheets either way) `cuts`
-correctly wins both objectives. The `--deep-budget` run shows a timed
-elapsed/total progress bar while colgen runs in a background thread; colgen
-usually converges well inside its budget on real jobs.
+### 3.2 Shared solution model
 
-Deferred from Phase 2: the pricer is **two-stage**, so colgen only *generates*
-two-stage columns (it uses n-stage seeds but can't search deeper itself).
+[`base.py`](../src/cutnest/pack/base.py) defines the types every strategy
+produces — unchanged across the pivot, and general enough for both guillotine
+and free layouts:
 
-> **Attempted and reverted: a homogeneous 3-stage pricer** (vertical stacks of
-> identical parts). It produced valid layouts but gave **zero sheet-count
-> improvement on any benchmark** — column-seeding from the n-stage `rect`
-> packers already captures the stacking gains — while being ~4× slower on big
-> jobs and producing an **unsound lower bound** (its LP came out *above* the
-> two-stage bound, impossible for a correct superset pricer → the stacked
-> pricer is inexact). Not worth shipping. A correct n-stage pricer (general
-> guillotine DP, exact) remains the pure-Python path to beat the pool on
-> deep-guillotine jobs, but it's a larger, careful build.
+- `Placement(instance, x, y, length, width, rotated)` — one part on one sheet
+  (dimensions are the placed orientation, never inflated by kerf).
+- `Sheet(stock_id, index, length, width, placements, trim_edge)` — usable area
+  is nominal minus `2·trim_edge`; exposes `used_area` / `yield_fraction`.
+- `Solution(strategy, sheets, unplaced, lower_bound=None)`.
+- `Strategy` (Protocol): `name`, `solve(plan, options) -> Solution`, and
+  `available() -> bool` (whether the strategy's binary resolves).
 
-Also deferred: full branch-and-price (a ≤1-sheet integrality gap can remain);
-per-sheet **cost** as the master objective. On the hardest adversarial jobs
-(the cutlistevo demo's 4-at-4mm-kerf) matching a commercial nester needs that
-stronger search — see Phase 4.
+`Solution.lower_bound` is a vestigial field for a proven-optimal certificate; no
+current engine sets it (PackingSolver is an anytime tree search, not an LP
+method, so it provides no lower bound), so it is always `None` today.
 
-### Phase 3 — the `free` constraint (CNC / water / laser) ✅ MVP shipped
-- `cut_method="free"` now routes to a MaxRects (non-guillotine) nest pool:
-  `nest-{bssf,baf}-{native,area}`, registered in
-  [`registry.py`](../src/cutnest/pack/registry.py) via the generic
-  `RectpackStrategy` (algorithm-agnostic), so no separate module was needed.
-- Constraint-aware ranking: [`metrics.free_rank_key`](../src/cutnest/pack/metrics.py)
-  ranks free layouts on **sheets only** (the guillotine cut-tree ease/yield
-  metrics don't apply); the CLI selects it when `cut_method="free"`.
-- Free-safe output: the CLI summary omits the cut-tree lines (cuts, offcut,
-  reusable scrap, part-fit) for free layouts, and `render_pdf`
-  ([render/pdf.py](../src/cutnest/render/pdf.py)) skips cut-strip drawing /
-  offcut analysis when a layout isn't guillotine-decomposable. PDF/CSV/DXF all
-  render a free nest cleanly.
-- **MVP caveat**: the free packer is greedy MaxRects, so on some jobs it uses
-  *more* sheets than the guillotine beam `cuts` (e.g. the kitchen sample: 23
-  free vs 22 guillotine). A stronger free nester (better MaxRects ordering /
-  LNS / wrapping `PackingSolver`) is the natural follow-up.
+### 3.3 Kerf handling differs by binary
 
-Still open: a free-specific secondary objective (largest maximal empty
-rectangle for `(free, yield)`; toolpath/pierce count for `(free, ease)`);
-machine presets that map a machine name → `cut_method` (+ per-machine cost
-params: laser kerf ≈ 0, saw kerf, etc.).
+- **Guillotine** passes kerf to the binary via `--cut-thickness`, in scaled
+  integer form (`_to_i`, `_SCALE = 10` → 0.1 mm resolution). The solver accounts
+  for the blade width between cuts.
+- **Free** has no cut-thickness option, so kerf is **reserved by inflation**:
+  every item and every bin is grown by `kerf` before solving, then
+  `_placement_free` un-inflates each placement back to the part's true extent.
+  Packed parts therefore keep a ≥ `kerf` gap. With `kerf = 0` (e.g. a laser),
+  parts may abut.
 
-### Phase 4 — high-yield engine + deep-optimize (optional, deferred)
-The current packers are not yet commercial-grade on the tightest jobs: `nest`
-(free) is greedy, and `colgen` is two-stage so it can't reach the 3+-stage
-guillotine layouts a panel-saw optimizer (e.g. CutListEvo) uses. Closing both:
-- **Wrap [`fontanf/PackingSolver`](https://github.com/fontanf/packingsolver)** —
-  SOTA anytime tree search. Crucially it serves **both** cells: its
-  `rectangleguillotine` solver (configurable stages) lifts the *guillotine*
-  yield, and its `rectangle` solver lifts the *free* nest. Cost: a heavy C++
-  dependency to build/vendor.
-- **Extend the colgen pricer to n-stage** (guillotine) — pure-Python, no new
-  dep; the targeted fix for the two-stage ceiling.
-- **LNS / compaction nester** (free) — pure-Python; the targeted fix for the
-  greedy free gap.
-- `polish.py`: slicing-tree LNS/SA "spend N minutes" pass, multi-objective.
-- Full branch-and-price (Ryan–Foster) only if a yield user needs *certified*
-  integer optimality rather than LP-bound + good incumbent.
-- Demand-profile reuse: rank `yield`/reuse against a directory of past
-  `name.toml` projects (frequency-weighted by build quantity, keyed by
-  material+thickness) — the offcut-usefulness feature.
+PackingSolver runs with `_DEFAULT_STAGES = 3` guillotine stages and a per-call
+time limit from `resolve_time_limit(options)` (`deep_budget`, default 1.0 s,
+clamped to a 10.0 s hard max).
 
-## 6. Where each existing piece lands
+### 3.3a Rotation and grain (the `ORIENTED` column)
 
-| Piece | Disposition |
-| --- | --- |
-| `cuts.py` (beam shelf) | **Keep.** The `(guillotine, ease)` default and the CG warm-start/column seed. |
-| `waste.py` + curated `rect-*` | Keep as the interim `(guillotine, yield)` pool until Phase 2; then warm-start/fallback for CG. |
-| `orsat.py` (monolithic CP-SAT) | **Removed.** colgen superseded it; the budget flag is now `--deep-budget` (`--orsat-budget` kept as a deprecated alias). |
-| `metrics.py` ease/reuse keys | Reframed as the `ease` / `yield` secondary keys; primary switches to **total cost** when every stock is priced. |
-| `cut_tree.py` | Keep; the guillotine ease-metric + (later) pattern-ease source. Kerf-sliver discount is boundary-aware (a thin offcut at a sheet edge still counts as a cut). |
-| `--tiebreak` flag | Renamed `--objective` (ease\|yield). |
+Rotation is controlled **per item** via PackingSolver's `ORIENTED` column
+(`ORIENTED = 1` forbids the solver from rotating that item), so a single
+mechanism covers three cases:
 
-> **Soundness note (post-review hardening).** colgen now: respects
-> `stock.quantity` (spills overflow to the next stock, never emits more sheets
-> than owned); never silently drops a part (uncovered/over-capacity parts are
-> returned unplaced); checks the CP-SAT status before reading the integer
-> recovery (a deadline cutoff falls back to a feasible singleton cover instead
-> of garbage); and reports the LP lower bound **only** for single-stock-size
-> materials with integer-mm geometry that were fully placed — so the *"proven
-> optimal"* certificate can no longer be spuriously claimed. A
-> `pack/validate.py` oracle enforces all of these (geometry, accounting,
-> inventory, guillotine, bound) over every strategy in the test suite + a fuzzer.
+- **Free rotation** (`allow_rotation = true`, no grain lock) → `ORIENTED = 0`.
+- **Global no-rotation** (`allow_rotation = false`) → `ORIENTED = 1` on every
+  item, in its natural orientation.
+- **Grain lock** (`respect_grain = true`) → for each grained part,
+  `lock_rotation(inst, stock_grain)` decides the required orientation; the item
+  is pre-rotated to it (`_oriented_dims`) and marked `ORIENTED = 1`. Ungrained
+  parts stay rotatable. PackingSolver's x-axis is the stock-length axis, so a
+  part keeps its natural orientation when its grain matches the stock grain and
+  is rotated 90° when it doesn't. `_bucket` splits same-shape parts with
+  different required orientations into distinct item types. The feasibility
+  oracle's **grain** check (`validate._check_grain`) independently verifies every
+  grained, non-square placement landed in the orientation its grain requires.
 
-## 7. Risks & open decisions
+### 3.4 Binary resolution
 
-- **Pricer correctness is the whole ballgame** (Phase 2): kerf, `trim_edge`,
-  `oversize`, rotation (two orientations), grain-lock (`lock_rotation`) must fold
-  into the DP capacities exactly as `cuts._place` does, or columns are infeasible.
-- **Raster DP table size**: clamp `_SCALE` to 1 mm; use Côté–Iori normal points;
-  keep a CP-SAT single-sheet oracle + size guard as fallback.
-- **Integer gap at the root** may not always close; round-up + dive gives a
-  near-optimal incumbent and the LP bound gives the certificate. Full B&P is
-  out of scope for the prototype.
-- **Ease-weight consistency**: pattern ease cost in the master must track
-  `metrics.ease_rank_key` weights, or the engine can win its internal ease
-  objective yet lose the orchestrator rank.
-- **Vendor vs build** for `PackingSolver` (Phase 3 free/yield): decide when we
-  get there.
+`_binary(name)` resolves a PackingSolver binary in order:
 
-## 8. Provenance
+1. `$CUTNEST_PACKINGSOLVER_BIN` — a directory holding the binaries (given one
+   binary's path, the sibling is resolved by name from the same directory).
+2. `user_bin_dir()` — `$XDG_DATA_HOME/cutnest/bin` (typically
+   `~/.local/share/cutnest/bin`), where `cutnest-install-packsolver` writes by
+   default; venv-independent so any entry point on the machine finds it.
+3. `cutnest/_bin/` inside the installed package.
 
-Design synthesized from a research + design + adversarial-verification workflow
-(method survey: column generation / branch-and-price, exact guillotine DP,
-monolithic MIP/CP, metaheuristics/ML; four independent architecture proposals;
-four verified claims). Key external anchors: Gilmore–Gomory set-cover CSP;
-Mrad/Meftahi/Haouari two-stage guillotine branch-and-price (≈809 items optimal,
-avg ~14 s); Côté–Iori normal-point DP; `fontanf/PackingSolver`. Empirical
-anchor: the 96-part `cutlistevo` reproduction (CP-SAT `FEASIBLE`, bound 3 vs
-incumbent 5).
+`available()` / `available_free()` report whether the guillotine / free binary
+resolves. [`install_packsolver.py`](../src/cutnest/install_packsolver.py)
+(`cutnest-install-packsolver`) builds both binaries from upstream via CMake and
+installs them into `user_bin_dir()`.
+
+### 3.5 Self-validation (never ship a bad layout)
+
+After solving, each strategy runs the feasibility oracle
+([`validate.py`](../src/cutnest/pack/validate.py)) on its own result; on any
+violation it **degrades to all-unplaced** (`sheets=()`, every part `unplaced`)
+and logs a warning, rather than emit an infeasible plan. The oracle checks:
+
+- **bounds / geometry / overlap** — every part fits its sheet and no two parts
+  overlap (always).
+- **kerf clearance** — adjacent parts keep a blade gap (gated on
+  `cut_method == "guillotine"`).
+- **accounting** — placements + unplaced reconcile with the plan by identity.
+- **inventory** — no stock is used beyond `quantity`.
+- **guillotine decomposability** — the layout is a valid guillotine cut tree
+  (gated on `cut_method == "guillotine"`).
+- **grain** — every grained part sits in its required orientation (gated on
+  `respect_grain`).
+- **lower bound** — placed-part area does not exceed available sheet area.
+
+## 4. Prototype-first packing
+
+`--prototype` packs one full copy of each assembly marked `prototype = true`
+onto the **front** sheets, so the shop can cut and assemble a single unit before
+committing the full run. [`PrototypeFirstStrategy`](../src/cutnest/pack/prototype.py)
+wraps the inner strategy and splits instances into *prototype*
+(`assembly_index == 0` of a prototype assembly) and *bulk*:
+
+- **Guillotine inner** (`PackSolverStrategy`) → `_knapsack_solve`: solve the
+  prototype set alone to learn how many front sheets `N` it needs, then
+  `knapsack_front` densely co-packs the prototype set (profit `_HIGH_PROFIT =
+  10¹²`, so a full set is guaranteed on the front) with as much bulk as fits
+  (profit = area, so the solver fills the leftover space) onto those `N` sheets
+  using PackingSolver's `knapsack` objective. Leftover bulk then bin-packs onto
+  fresh sheets on reduced inventory. `knapsack_front` honours grain lock via the
+  same per-item `ORIENTED` mechanism ([§3.3a](#33a-rotation-and-grain-the-oriented-column)).
+- **Any other inner** (the free strategy, or the test-only `NaiveStrategy`) →
+  `_fallback`: a plain two-phase pack (prototype set, then bulk) with no joint
+  fill. `knapsack_front` is guillotine-only, so **free + prototype currently
+  uses this looser two-phase path** (see [§6](#6-known-limitations)).
+
+## 5. Parametric optimization
+
+`--optimize-params` grid-searches soft `[param.*]` dimensions for the layout
+that uses the fewest sheets, then solves once more at the winning values.
+[`params.py`](../src/cutnest/params.py) `optimize_params`:
+
+- Builds the full grid (product of each param's `min..max` by `step`) and
+  rejects it if it exceeds `--param-trials` (default 2000) — coverage is never
+  silently truncated.
+- Each trial substitutes dimensions into the raw project and solves through the
+  **same** `pool_for` engine, passing the full `options` (so a configured
+  `deep_budget` applies to trials too). There is no separate solver for trials
+  and no warm-up phase; the final solve at the winning dimensions runs the
+  normal pipeline.
+- Surfaces a clear `ParamError` when no `[param.*]` block is defined, the
+  cut method has no engine, or the engine's binary is missing.
+- Ranking: placement-first (drop nothing), then fewest sheets, then least waste.
+  Deterministic; pure Python, no third-party dependency.
+
+## 6. Known limitations
+
+- **Free + prototype is loose.** The dense knapsack-front co-pack is
+  guillotine-only; `cut_method = "free"` with `--prototype` falls back to a
+  plain two-phase pack, which leaves more waste on the front sheets.
+- **No proven-optimal certificate.** PackingSolver is an anytime tree search, so
+  CutNest reports a sheet count but no LP lower bound / optimality proof
+  (`Solution.lower_bound` is always `None`).
+- **Binaries are not bundled.** Users must build them once via
+  `cutnest-install-packsolver`. Per-platform prebuilt wheels (cibuildwheel) are
+  the live packaging follow-up, so `uv tool install cutnest` would ship them.
+
+## 7. Historical context
+
+CutNest originally pursued a **multi-engine, two-axis design**: a matrix indexed
+by `cut_method × objective` (`ease` vs `yield`), with several in-tree packers
+(`cuts` beam search, a `rectpack` `waste`/`rect-*` pool, a `nest` free packer),
+a two-stage Gilmore–Gomory **column-generation** engine (`colgen`) that emitted
+an LP "proven optimal" certificate, an `orsat` CP-SAT model, and a multi-tier
+ranking layer that picked a winner from a candidate pool.
+
+A **Phase-0 oracle benchmark** measured the in-tree guillotine pool against
+PackingSolver and gdrr-2bp over the bench projects. PackingSolver matched or beat
+the pool on every job — including closing the three one-sheet gaps the pool lost
+(two needing 3-stage layouts, one a 2-stage search-quality gap) — and reached
+its best in < 0.1 s even on ~1200-part jobs, where the Python pool took ~15 s and
+`colgen` ~25 s. So the stronger engine was also the faster one at scale.
+
+Given that, the entire in-tree packing layer, the objective axis, and the
+ranking pool were **retired** in favour of wrapping PackingSolver as the single
+engine per cut method. `Placement` / `Sheet` / `Solution`, the `validate.py`
+oracle, `cut_tree.py` (guillotine cut-tree reconstruction, used now only for
+reporting cut counts and offcuts on guillotine layouts), the offcut/reuse
+reporting metrics, `--prototype`, and `--optimize-params` were kept.
+

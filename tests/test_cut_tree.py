@@ -24,8 +24,7 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
     total_cut_length,
 )
-from cutnest.pack.cuts import CutsStrategy
-from cutnest.pack.waste import WasteStrategy
+from tests.conftest import NaiveStrategy
 
 _STOCK = Stock(
     id="t",
@@ -266,40 +265,14 @@ def _build_plan_with(instances: tuple[PartInstance, ...], stock: Stock) -> Plan:
     kerf=st.sampled_from([0.0, 3.0]),
 )
 @settings(max_examples=30, suppress_health_check=[HealthCheck.too_slow])
-def test_cut_tree_recovers_from_cuts_strategy(
+def test_cut_tree_recovers_from_naive_strategy(
     parts: list[tuple[float, float]], kerf: float
 ) -> None:
     stock = _stock_for(quantity=4)
     instances = tuple(_inst(i, length, width) for i, (length, width) in enumerate(parts))
     plan = _build_plan_with(instances, stock)
     options = Options(allow_rotation=True, kerf=kerf)
-    solution = CutsStrategy().solve(plan, options)
-    for sheet in solution.sheets:
-        tree = build_cut_tree(sheet)
-        _all_placements_appear_once(sheet, tree)
-        _leaves_partition_the_sheet(sheet, tree)
-
-
-@given(
-    parts=st.lists(
-        st.tuples(
-            st.floats(min_value=50.0, max_value=400.0, allow_nan=False, allow_infinity=False),
-            st.floats(min_value=50.0, max_value=400.0, allow_nan=False, allow_infinity=False),
-        ),
-        min_size=1,
-        max_size=8,
-    ),
-    kerf=st.sampled_from([0.0, 3.0]),
-)
-@settings(max_examples=30, suppress_health_check=[HealthCheck.too_slow])
-def test_cut_tree_recovers_from_waste_strategy(
-    parts: list[tuple[float, float]], kerf: float
-) -> None:
-    stock = _stock_for(quantity=4)
-    instances = tuple(_inst(i, length, width) for i, (length, width) in enumerate(parts))
-    plan = _build_plan_with(instances, stock)
-    options = Options(allow_rotation=True, kerf=kerf)
-    solution = WasteStrategy().solve(plan, options)
+    solution = NaiveStrategy().solve(plan, options)
     for sheet in solution.sheets:
         tree = build_cut_tree(sheet)
         _all_placements_appear_once(sheet, tree)

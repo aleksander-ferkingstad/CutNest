@@ -1,21 +1,33 @@
-"""Tests for the bench regression-gating logic in ``cutnest.bench``.
+"""Tests for the bench harness in ``cutnest.bench``.
 
-Focuses on ``_compare()``: covers the existing sheets/unplaced/yield
-gates (a couple of sanity tests) plus the new
-``LARGEST_OFFCUT_AREA_TOLERANCE`` gate, including baselines that
-predate the area field.
+Two groups:
+
+* Pure logic (no external binary): ``_compare()`` regression gates and the
+  ``_parse_args`` / ``benchmark_strategies`` wiring.
+* End-to-end execution (``run_benchmarks``): gated on the PackingSolver binary,
+  since the only bench strategy is now ``packsolver``.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from cutnest.bench import (
     LARGEST_OFFCUT_AREA_TOLERANCE,
     YIELD_TOLERANCE,
     StrategyResult,
     _compare,
+    _parse_args,
+    run_benchmarks,
 )
+from cutnest.pack import packsolver
+from cutnest.pack.registry import benchmark_strategies, implemented_strategies
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BENCH_PROJECT = REPO_ROOT / "benchmarks" / "projects" / "bookshelf-simple.toml"
 
 
 def _baseline_entry(**overrides: Any) -> dict[str, Any]:
@@ -79,7 +91,7 @@ def test_compare_fails_when_yield_drops_more_than_tolerance() -> None:
 
 
 # ---------------------------------------------------------------------------
-# New: largest-offcut-area gate.
+# Largest-offcut-area gate.
 # ---------------------------------------------------------------------------
 
 
@@ -170,3 +182,73 @@ def test_compare_uses_module_tolerance_constant() -> None:
     width_out = 1000.0 * (1 - drop_out)
     assert _compare(_baseline_entry(), _result(largest_offcut_width=width_in))[0] == "pass"
     assert _compare(_baseline_entry(), _result(largest_offcut_width=width_out))[0] == "fail"
+
+
+# ---------------------------------------------------------------------------
+# Bench strategy set + argument parsing (pure logic, no binary).
+# ---------------------------------------------------------------------------
+
+
+def test_benchmark_strategies_is_packsolver_only() -> None:
+    # The bench harness times exactly one strategy now: packsolver.
+    # The retired cuts/waste/orsat pools are gone.
+    assert benchmark_strategies() == ("packsolver",)
+
+
+def test_benchmark_strategies_are_implemented() -> None:
+    # Every default bench strategy must resolve via the registry.
+    assert set(benchmark_strategies()) <= set(implemented_strategies())
+
+
+def test_parse_args_defaults() -> None:
+    args = _parse_args([])
+    assert args.bench_dir == Path("benchmarks")
+    assert args.project is None
+    assert args.strategy is None
+    assert args.update is False
+    assert args.no_pdf is False
+
+
+def test_parse_args_strategy_and_project_are_repeatable() -> None:
+    args = _parse_args(
+        ["--strategy", "packsolver", "--project", "a", "--project", "b", "--no-pdf"]
+    )
+    assert args.strategy == ["packsolver"]
+    assert args.project == ["a", "b"]
+    assert args.no_pdf is True
+
+
+def test_parse_args_bench_dir_override(tmp_path: Path) -> None:
+    target = tmp_path / "bench"
+    args = _parse_args(["--bench-dir", str(target), "--update"])
+    assert args.bench_dir == target
+    assert args.update is True
+
+
+# ---------------------------------------------------------------------------
+# End-to-end bench execution — needs the PackingSolver binary.
+# ---------------------------------------------------------------------------
+
+pytestmark_binary = pytest.mark.skipif(
+    not packsolver.available(),
+    reason="PackingSolver binary not available (set CUTNEST_PACKINGSOLVER_BIN)",
+)
+
+
+@pytestmark_binary
+def test_run_benchmarks_packsolver_end_to_end() -> None:
+    if not BENCH_PROJECT.exists():
+        pytest.skip(f"bench project fixture missing: {BENCH_PROJECT}")
+    results = run_benchmarks([BENCH_PROJECT], ["packsolver"], pdf_dir=None)
+
+    assert set(results) == {BENCH_PROJECT.stem}
+    project_result = results[BENCH_PROJECT.stem]
+    assert project_result.parts_total > 0
+    assert "packsolver" in project_result.strategies
+
+    strat = project_result.strategies["packsolver"]
+    assert strat.error is None
+    assert strat.sheets_used >= 1
+    assert strat.parts_placed >= 1
+    # round-trips cleanly through the baseline JSON schema
+    assert "sheets_used" in strat.to_json()

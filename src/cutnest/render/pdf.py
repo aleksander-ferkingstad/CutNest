@@ -21,12 +21,16 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.metrics import reusable_cost_savings, reusable_value, total_reusable_offcut_area
+from cutnest.units import fmt_area, fmt_dims, fmt_length
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
 
 # Page margins as a fraction of the figure: [left, bottom, width, height].
 _SHEET_AXES_RECT = (0.05, 0.10, 0.90, 0.80)
+# On-screen variant: no suptitle/footer text (the GUI shows those natively as
+# crisp captions), so the drawing claims almost the whole figure.
+_SHEET_SCREEN_RECT = (0.03, 0.03, 0.94, 0.94)
 
 # Per-assembly fill palette. Quiet pastels so the dark navy part edges
 # and the red kerf strips still dominate the visual; deliberately no
@@ -46,6 +50,44 @@ _ASSEMBLY_PALETTE: tuple[str, ...] = (
 _PART_FILL_DEFAULT = _ASSEMBLY_PALETTE[0]
 _PART_EDGE_COLOR = "#1f3a5f"  # uniform dark navy for visual consistency
 
+# Saturated, deliberately non-pastel colours for edge-banding stripes (distinct
+# from the quiet part fills). Keyed by band id via a stable hash.
+_BAND_PALETTE: tuple[str, ...] = ("#e69138", "#6aa84f", "#674ea7", "#45818e", "#a64d79")
+# Part-frame edge -> placement-rectangle edge, for unrotated and 90°-rotated
+# placements. The exact side under rotation depends on cut direction (not
+# modelled); the marked edge still follows the part's length/width axis.
+_EDGE_TO_PAGE: dict[bool, dict[str, str]] = {
+    False: {"top": "top", "bottom": "bottom", "left": "left", "right": "right"},
+    True: {"top": "left", "bottom": "right", "left": "bottom", "right": "top"},
+}
+
+
+def _band_color(band_id: str) -> str:
+    return _BAND_PALETTE[sum(map(ord, band_id)) % len(_BAND_PALETTE)]
+
+
+def _draw_band_mark(
+    ax, x0: float, y0: float, length: float, width: float, band, rotated: bool
+) -> None:
+    """Draw a coloured stripe on the placement edge that carries ``band``."""
+    page_edge = _EDGE_TO_PAGE[rotated][band.edge]
+    x1, y1 = x0 + length, y0 + width
+    segments = {
+        "top": ((x0, y0), (x1, y0)),
+        "bottom": ((x0, y1), (x1, y1)),
+        "left": ((x0, y0), (x0, y1)),
+        "right": ((x1, y0), (x1, y1)),
+    }
+    (ax_, ay_), (bx_, by_) = segments[page_edge]
+    ax.plot(
+        [ax_, bx_],
+        [ay_, by_],
+        color=_band_color(band.band_id),
+        linewidth=2.5,
+        solid_capstyle="butt",
+        zorder=5,
+    )
+
 
 def _gradient_shades(base_hex: str, n: int) -> list[str]:
     """Return n hex shades, lightest first, sharing the hue/saturation of base_hex.
@@ -55,14 +97,16 @@ def _gradient_shades(base_hex: str, n: int) -> list[str]:
     """
     if n <= 1:
         return [base_hex]
-    r, g, b = int(base_hex[1:3], 16) / 255.0, int(base_hex[3:5], 16) / 255.0, int(base_hex[5:7], 16) / 255.0
+    r = int(base_hex[1:3], 16) / 255.0
+    g = int(base_hex[3:5], 16) / 255.0
+    b = int(base_hex[5:7], 16) / 255.0
     h, _l, s = colorsys.rgb_to_hls(r, g, b)
     shades = []
     for i in range(n):
         t = i / (n - 1)
         lightness = 0.93 - t * 0.28  # 0.93 (lightest) → 0.65 (darkest)
         nr, ng, nb = colorsys.hls_to_rgb(h, lightness, s)
-        shades.append("#{:02x}{:02x}{:02x}".format(round(nr * 255), round(ng * 255), round(nb * 255)))
+        shades.append(f"#{round(nr * 255):02x}{round(ng * 255):02x}{round(nb * 255):02x}")
     return shades
 
 
@@ -94,34 +138,55 @@ def _assembly_color_map(project: Project) -> dict[tuple[str, int], str]:
     return result
 
 
-def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Path:
-    """Write a printable cutting plan to `out_path` and return the resolved path."""
-    out = Path(out_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
+def render_figures(
+    solution: Solution,
+    project: Project,
+    *,
+    for_screen: bool = False,
+    include_summary: bool = True,
+) -> list[Figure]:
+    """Build the cutting-plan figures: one per sheet, plus an optional summary.
 
+    Shared by `render_pdf` (full print version) and the GUI. With
+    ``for_screen=True`` the in-figure suptitle/footer are dropped (the GUI shows
+    that text natively as crisp captions) and the drawing fills the figure.
+    With ``include_summary=False`` the trailing summary page is omitted (the GUI
+    surfaces those stats natively instead).
+    """
     kerf = project.options.kerf
     color_map = _assembly_color_map(project)
     letter_map = _assembly_letter_map(project)
     prototype_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
     total_sheets = len(solution.sheets)
-    with PdfPages(out) as pdf:
-        for sheet in solution.sheets:
-            fig = Figure(figsize=A4_LANDSCAPE)
-            _draw_sheet(
-                fig,
-                project,
-                sheet,
-                kerf=kerf,
-                color_map=color_map,
-                letter_map=letter_map,
-                prototype_ids=prototype_ids,
-                total_sheets=total_sheets,
-            )
-            pdf.savefig(fig)
+    figures: list[Figure] = []
+    for sheet in solution.sheets:
         fig = Figure(figsize=A4_LANDSCAPE)
-        _draw_summary(fig, project, solution, color_map=color_map)
-        pdf.savefig(fig)
+        _draw_sheet(
+            fig,
+            project,
+            sheet,
+            kerf=kerf,
+            color_map=color_map,
+            letter_map=letter_map,
+            prototype_ids=prototype_ids,
+            total_sheets=total_sheets,
+            for_screen=for_screen,
+        )
+        figures.append(fig)
+    if include_summary:
+        summary = Figure(figsize=A4_LANDSCAPE)
+        _draw_summary(summary, project, solution, color_map=color_map)
+        figures.append(summary)
+    return figures
 
+
+def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Path:
+    """Write a printable cutting plan to `out_path` and return the resolved path."""
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with PdfPages(out) as pdf:
+        for fig in render_figures(solution, project):
+            pdf.savefig(fig)
     return out
 
 
@@ -136,8 +201,9 @@ def _draw_sheet(
     letter_map: dict[str, str] | None = None,
     prototype_ids: frozenset[str] = frozenset(),
     total_sheets: int | None = None,
+    for_screen: bool = False,
 ) -> None:
-    ax = fig.add_axes(_SHEET_AXES_RECT)
+    ax = fig.add_axes(_SHEET_SCREEN_RECT if for_screen else _SHEET_AXES_RECT)
     ax.set_aspect("equal", adjustable="box")
     nominal_l = sheet.nominal_length
     nominal_w = sheet.nominal_width
@@ -228,10 +294,12 @@ def _draw_sheet(
     # Numbering is intentionally omitted; cut order is intuitive enough
     # and per-cut markers collide when adjacent cuts sit kerf-apart. The
     # total count goes in the footer as a complexity indicator.
-    # A free (non-guillotine / CNC) layout has no guillotine cut tree, so we
-    # draw no cut strips and omit the cut count for it.
+    # A free (CNC / water / laser) layout is not cut with guillotine passes, so
+    # we draw no cut strips and omit the cut count — even when the packing
+    # happens to be guillotine-decomposable (uniform rectangular parts often
+    # are). Gate on the requested cut method, not on whether a cut tree exists.
     cut_count: int | None = None
-    if sheet.placements:
+    if sheet.placements and project.options.cut_method == "guillotine":
         try:
             tree = build_cut_tree(sheet)
         except NonGuillotinableError:
@@ -240,6 +308,30 @@ def _draw_sheet(
             _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
             cut_count = count_cuts(tree, kerf=kerf)
 
+    # On-screen the GUI shows this title/footer text natively as crisp captions
+    # (matplotlib text looks oversized once an A4 figure is downscaled into a
+    # grid cell), so skip it here and let the drawing fill the figure.
+    if not for_screen:
+        _draw_sheet_annotations(
+            fig, project, sheet, kerf=kerf, trim=trim,
+            nominal_l=nominal_l, nominal_w=nominal_w,
+            cut_count=cut_count, total_sheets=total_sheets,
+        )
+
+
+def _draw_sheet_annotations(
+    fig: Figure,
+    project: Project,
+    sheet: Sheet,
+    *,
+    kerf: float,
+    trim: float,
+    nominal_l: float,
+    nominal_w: float,
+    cut_count: int | None,
+    total_sheets: int | None,
+) -> None:
+    """Title (top) and stats footer (bottom) for a printed sheet page."""
     # "sheet N of M" gives the cutter immediate context: which page
     # of the job they're holding, how many to go. Falls back to bare
     # "sheet N" when the total isn't known (e.g. someone calling
@@ -252,15 +344,18 @@ def _draw_sheet(
     fig.suptitle(title, fontsize=14, y=0.965)
 
     scale = _figure_scale(fig, sheet)
+    units = project.project.units
+    suffix = "in" if units == "inch" else "mm"
     extras: list[str] = []
     if trim > 0:
-        extras.append(f"trim {trim:.0f} mm")
+        extras.append(f"trim {fmt_length(trim, units)} {suffix}")
     if kerf > 0:
-        extras.append(f"kerf {kerf:.1f} mm")
+        extras.append(f"kerf {fmt_length(kerf, units)} {suffix}")
     extras_suffix = ("   |   " + "   |   ".join(extras)) if extras else ""
     cuts_seg = f"{cut_count} cuts   |   " if cut_count is not None else ""
     footer = (
-        f"{nominal_l:.0f} x {nominal_w:.0f} mm{extras_suffix}   |   "
+        f"{fmt_length(nominal_l, units)} x {fmt_length(nominal_w, units)} {suffix}{extras_suffix}"
+        "   |   "
         f"{len(sheet.placements)} parts placed   |   "
         f"{cuts_seg}"
         f"yield {sheet.yield_fraction * 100:.1f}%   |   "
@@ -325,11 +420,12 @@ def _draw_placement(
     dim_font = max(3.5, min(7.0, short_side * 0.03))
     edge_inset = max(2.0, short_side * 0.04)  # grows with the part
     dim_color = "#555"
+    units = project.project.units if project else "mm"
 
     ax.text(
         cx,
         y0 + edge_inset,
-        f"{length:.0f}",
+        fmt_length(length, units),
         ha="center",
         va="top",
         fontsize=dim_font,
@@ -338,7 +434,7 @@ def _draw_placement(
     ax.text(
         x0 + edge_inset,
         cy,
-        f"{width:.0f}",
+        fmt_length(width, units),
         ha="center",
         va="bottom",
         rotation=90,
@@ -375,6 +471,26 @@ def _draw_placement(
             color="#888",
             style="italic",
         )
+
+    # Grain arrow: a faint double-headed arrow showing the on-page grain
+    # direction. Grain runs along the part's length for grain="length" and its
+    # width for grain="width"; a 90° placement turns that axis, so the on-page
+    # arrow is horizontal iff (grain=="length") differs from `rotated`.
+    if inst.grain is not None and short_side > 40:
+        horizontal = (inst.grain == "length") != placement.rotated
+        half = (length if horizontal else width) * 0.18
+        dx, dy = (half, 0.0) if horizontal else (0.0, half)
+        ax.annotate(
+            "",
+            xy=(cx + dx, cy + dy),
+            xytext=(cx - dx, cy - dy),
+            arrowprops={"arrowstyle": "<->", "color": "#8aa0b0", "lw": 0.7},
+        )
+
+    # Band marks: a saturated stripe just inside each banded edge so the shop
+    # sees which edges get tape. The part-frame edge follows a 90° rotation.
+    for band in inst.banding:
+        _draw_band_mark(ax, x0, y0, length, width, band, placement.rotated)
 
 
 # Cuts share the kerf color: a saw cut IS a kerf-wide strip of removed
@@ -471,7 +587,7 @@ def _draw_summary(
     project: Project,
     solution: Solution,
     *,
-    color_map: dict[str, str] | None = None,
+    color_map: dict[tuple[str, int], str] | None = None,
 ) -> None:
     stats = solution.stats(stocks=project.stock)
     by_stock: dict[str, dict[str, float]] = {}
@@ -517,7 +633,7 @@ def _draw_summary(
     # `min_reusable_side` / `max_reusable_side` bounds) don't get a line.
     min_side = project.options.min_reusable_side
     max_side = project.options.max_reusable_side
-    usable_area_m2: float | None
+    usable_area_mm2: float | None
     try:
         offcuts = [
             (sheet, region)
@@ -530,8 +646,8 @@ def _draw_summary(
         # reusable threshold, and the shape-weighted estimate that the
         # ranker actually optimizes (thin/marginal pieces discounted). Both
         # in m^2; the weighted one is an "effective usable area".
-        usable_area_m2 = total_reusable_offcut_area(solution, project.options) / 1e6
-        usable_est_m2 = reusable_value(solution, project.options) / 1e6
+        usable_area_mm2 = total_reusable_offcut_area(solution, project.options)
+        usable_est_mm2 = reusable_value(solution, project.options)
         piece_count = sum(
             len(regions)
             for _, regions in recoverable_offcuts_per_sheet(
@@ -540,15 +656,20 @@ def _draw_summary(
         )
     except NonGuillotinableError:
         offcuts = []  # free / non-guillotine layout: no cut-tree offcut analysis
-        usable_area_m2 = None
-    if usable_area_m2 is not None:
-        bounds = f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
+        usable_area_mm2 = None
+    units = project.project.units
+    if usable_area_mm2 is not None:
+        if max_side is not None:
+            bounds = f"{fmt_length(min_side, units)}-{fmt_length(max_side, units)}"
+        else:
+            bounds = f">= {fmt_length(min_side, units)}"
+        suffix = "in" if units == "inch" else "mm"
         lines.append("")
         lines.append(
-            f"Reusable offcut: {usable_area_m2:.2f} m^2 in {piece_count} piece(s) "
-            f"(short side {bounds} mm)"
+            f"Reusable offcut: {fmt_area(usable_area_mm2, units)} in {piece_count} piece(s) "
+            f"(short side {bounds} {suffix})"
         )
-        lines.append(f"Est. usable:     {usable_est_m2:.2f} m^2  (shape-weighted)")
+        lines.append(f"Est. usable:     {fmt_area(usable_est_mm2, units)}  (shape-weighted)")
     if offcuts:
         lines.append("")
         lines.append("Largest offcut per sheet:")
@@ -558,7 +679,7 @@ def _draw_summary(
         for sheet, region in offcuts:
             tag = f"sheet {sheet.index + 1} ({sheet.stock_id})"
             lines.append(
-                f"  {tag:<28}  {region.length:>5.0f} x {region.width:>5.0f} mm   "
+                f"  {tag:<28}  {fmt_dims(region.length, region.width, units)}   "
                 f"ratio {region.aspect_ratio:>4.2f}"
             )
 
@@ -618,7 +739,7 @@ def _draw_assembly_legend(
         letter = (letter_map or {}).get(aid, "")
         letter_prefix = f"[{letter}] " if letter else ""
         proto_tag = " [P]" if aid in prototype_ids else ""
-        qty_tag = f"  ×{qty}" if qty > 1 else ""
+        qty_tag = f"  ×{qty}" if qty > 1 else ""  # noqa: RUF001 (deliberate display glyph)
         ax.text(
             swatch_strip_w + 0.03, y_bot + swatch_h / 2,
             f"{letter_prefix}{aid}{proto_tag}{qty_tag}",

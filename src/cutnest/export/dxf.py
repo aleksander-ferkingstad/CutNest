@@ -73,7 +73,7 @@ def write_dxf(solution: Solution, project: Project, path: str | Path) -> list[Pa
     Returns the list of paths actually written (one per sheet in
     solution order).
     """
-    del project  # reserved for future per-part metadata (cost, notes)
+    project_units = project.project.units
     target = Path(path)
 
     if target.suffix.lower() == ".dxf":
@@ -95,14 +95,18 @@ def write_dxf(solution: Solution, project: Project, path: str | Path) -> list[Pa
         # hardboard-6mm) even at a glance.
         name = f"{prefix}-{sheet.index + 1}-{sheet.stock_id}.dxf"
         out_path = out_dir / name
-        _write_sheet_dxf(sheet, out_path)
+        _write_sheet_dxf(sheet, out_path, project_units)
         written.append(out_path)
     return written
 
 
-def _write_sheet_dxf(sheet: Sheet, path: Path) -> None:
+def _write_sheet_dxf(sheet: Sheet, path: Path, project_units: str) -> None:
     doc = _new_dxf(setup=True)
-    doc.units = units.MM
+    # Emit geometry in the project's unit so CAM opens it 1:1. Internal mm are
+    # scaled to inches when requested; the DXF unit header is set to match.
+    inch = project_units == "inch"
+    scale = 1.0 / 25.4 if inch else 1.0
+    doc.units = units.IN if inch else units.MM
 
     # Define every layer up front so the file's layer table is
     # predictable even on empty / trim-less sheets — downstream
@@ -121,12 +125,15 @@ def _write_sheet_dxf(sheet: Sheet, path: Path) -> None:
     # Nominal sheet outline. Anchored at (0, 0); since DXF Y-up and
     # our top-down model both put this rectangle symmetrically about
     # the centre, no flip is needed for the outline itself.
-    _rect(msp, 0.0, 0.0, sheet_l, sheet_w, layer=_LAYER_SHEET)
+    _rect(msp, 0.0, 0.0, sheet_l * scale, sheet_w * scale, layer=_LAYER_SHEET)
 
     # Usable-area outline, drawn only if there's a trim band to show.
     trim = sheet.trim_edge
     if trim > 0:
-        _rect(msp, trim, trim, sheet.length, sheet.width, layer=_LAYER_TRIM)
+        _rect(
+            msp, trim * scale, trim * scale, sheet.length * scale, sheet.width * scale,
+            layer=_LAYER_TRIM,
+        )
 
     for placement in sheet.placements:
         # Top-left of the placement, in nominal-sheet coordinates.
@@ -136,17 +143,20 @@ def _write_sheet_dxf(sheet: Sheet, path: Path) -> None:
         # edge in DXF sits at (sheet_height - top_edge_top_down - height).
         x_bl = x_tl
         y_bl = sheet_w - y_tl_top_down - placement.width
-        _rect(msp, x_bl, y_bl, placement.length, placement.width, layer=_LAYER_PARTS)
+        _rect(
+            msp, x_bl * scale, y_bl * scale, placement.length * scale, placement.width * scale,
+            layer=_LAYER_PARTS,
+        )
 
         # Label: part name + 1-based copy index so the operator can
         # cross-reference the CSV (`assembly` + `copy` columns).
         inst = placement.instance
         label = f"{inst.part_name} #{inst.assembly_index + 1}"
         short_side = min(placement.length, placement.width)
-        height = max(_LABEL_MIN_HEIGHT, min(_LABEL_MAX_HEIGHT, short_side * _LABEL_SCALE))
+        height = max(_LABEL_MIN_HEIGHT, min(_LABEL_MAX_HEIGHT, short_side * _LABEL_SCALE)) * scale
         text = msp.add_text(label, dxfattribs={"layer": _LAYER_LABELS, "height": height})
         text.set_placement(
-            (x_bl + placement.length / 2, y_bl + placement.width / 2),
+            ((x_bl + placement.length / 2) * scale, (y_bl + placement.width / 2) * scale),
             align=TextEntityAlignment.MIDDLE_CENTER,
         )
 

@@ -1,0 +1,39 @@
+name: wheels
+
+# Build per-platform wheels that bundle the PackingSolver binaries (built from
+# source via cibuildwheel's before-all step; see pyproject [tool.cibuildwheel]
+# and scripts/ci_build_packsolver.py). Artifacts only — no PyPI publish yet.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build_wheels:
+    name: wheels on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest    # manylinux_2_28 x86_64
+          - os: macos-14         # macOS arm64 (Apple silicon)
+          - os: macos-13         # macOS x86_64 (Intel)
+          - os: windows-latest   # win_amd64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # macOS/Windows GitHub runners ship CMake + git + a C++ toolchain; the
+      # Linux build installs CMake inside the manylinux container (before-all).
+      - name: Build wheels
+        uses: pypa/cibuildwheel@v2.21.3
+        # All configuration lives in pyproject.toml [tool.cibuildwheel].
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: ./wheelhouse/*.whl
+          if-no-files-found: error

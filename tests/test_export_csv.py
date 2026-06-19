@@ -8,11 +8,24 @@ from pathlib import Path
 from cutnest.expand import expand
 from cutnest.export.csv import COLUMNS, write_csv
 from cutnest.loader import load_project
-from cutnest.pack.cuts import CutsStrategy
-from cutnest.pack.waste import WasteStrategy
+from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
+IMPERIAL = REPO_ROOT / "benchmarks" / "projects" / "imperial.toml"
+
+
+def test_write_csv_inch_project_uses_inch_columns_and_values(tmp_path: Path) -> None:
+    project = load_project(IMPERIAL)
+    solution = NaiveStrategy().solve(expand(project), project.options)
+
+    header, rows = _read(write_csv(solution, project, tmp_path / "cuts.csv"))
+
+    assert "length_in" in header and "x_in" in header
+    assert not any(c.endswith("_mm") for c in header)
+    placed = [r for r in rows if r["sheet"] != "unplaced"]
+    # The 72-inch side panel shows as decimal inches, not 1828 mm.
+    assert any(abs(float(r["native_length_in"]) - 72.0) < 0.01 for r in placed)
 
 
 def _read(path: Path) -> tuple[list[str], list[dict[str, str]]]:
@@ -24,7 +37,7 @@ def _read(path: Path) -> tuple[list[str], list[dict[str, str]]]:
 
 def test_write_csv_header_matches_columns_contract(tmp_path: Path) -> None:
     project = load_project(SAMPLE_CUTLIST)
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
 
     out = write_csv(solution, project, tmp_path / "cuts.csv")
 
@@ -34,7 +47,7 @@ def test_write_csv_header_matches_columns_contract(tmp_path: Path) -> None:
 
 def test_write_csv_row_count_matches_placed_plus_unplaced(tmp_path: Path) -> None:
     project = load_project(SAMPLE_CUTLIST)
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
 
     out = write_csv(solution, project, tmp_path / "cuts.csv")
     _, rows = _read(out)
@@ -45,7 +58,7 @@ def test_write_csv_row_count_matches_placed_plus_unplaced(tmp_path: Path) -> Non
 
 def test_write_csv_per_placement_fields_match_solution(tmp_path: Path) -> None:
     project = load_project(SAMPLE_CUTLIST)
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
 
     out = write_csv(solution, project, tmp_path / "cuts.csv")
     _, rows = _read(out)
@@ -84,7 +97,7 @@ def test_write_csv_coordinates_include_trim_edge_offset(tmp_path: Path) -> None:
     """x/y in the CSV should be absolute on the nominal sheet, i.e.
     they include the trim band offset just like the PDF does."""
     project = load_project(SAMPLE_CUTLIST)
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
 
     # If trim_edge is zero this test is trivially true — but the test
     # still proves there's no double-subtraction bug introduced later.
@@ -108,7 +121,7 @@ def test_write_csv_unplaced_rows_have_empty_position(tmp_path: Path) -> None:
     for stock in project.stock.values():
         stock.quantity = 1
 
-    solution = CutsStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
     assert solution.unplaced, "test setup expected at least one unplaced part"
 
     out = write_csv(solution, project, tmp_path / "cuts.csv")
@@ -128,7 +141,7 @@ def test_write_csv_unplaced_rows_have_empty_position(tmp_path: Path) -> None:
 
 def test_write_csv_rows_ordered_top_down_left_to_right(tmp_path: Path) -> None:
     project = load_project(SAMPLE_CUTLIST)
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
 
     out = write_csv(solution, project, tmp_path / "cuts.csv")
     _, rows = _read(out)
@@ -148,7 +161,7 @@ def test_write_csv_rows_ordered_top_down_left_to_right(tmp_path: Path) -> None:
 
 def test_write_csv_creates_parent_directory(tmp_path: Path) -> None:
     project = load_project(SAMPLE_CUTLIST)
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
 
     nested = tmp_path / "deep" / "nested" / "cuts.csv"
     out = write_csv(solution, project, nested)

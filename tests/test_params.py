@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from cutnest.cli import main
 from cutnest.loader import ProjectError, load_project, load_raw
 from cutnest.model import Param
+from cutnest.pack import packsolver
 from cutnest.params import (
     ParamError,
     grid_combinations,
@@ -24,6 +25,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
 PARAM_SAMPLE = FIXTURES / "param_sample.toml"
 SAMPLE_CUTLIST = FIXTURES / "sample_cutlist.toml"
+
+# Tests that actually run the sweep/solve path need the PackingSolver binary.
+requires_binary = pytest.mark.skipif(
+    not packsolver.available(),
+    reason="PackingSolver binary not available ($CUTNEST_PACKINGSOLVER_BIN)",
+)
 
 
 # --- Param model ------------------------------------------------------------
@@ -138,6 +145,7 @@ def test_grid_combinations_enumerates_full_product() -> None:
 # --- optimizer --------------------------------------------------------------
 
 
+@requires_binary
 def test_optimize_finds_fewer_sheets() -> None:
     project = load_project(PARAM_SAMPLE)
     raw = load_raw(PARAM_SAMPLE)
@@ -151,6 +159,7 @@ def test_optimize_finds_fewer_sheets() -> None:
     assert result.best.values["len"] <= 598  # below the 2-per-sheet threshold
 
 
+@requires_binary
 def test_optimize_records_full_grid_coverage() -> None:
     project = load_project(PARAM_SAMPLE)
     raw = load_raw(PARAM_SAMPLE)
@@ -172,18 +181,20 @@ def test_optimize_no_params_raises() -> None:
         optimize_params(raw, project.param, project.options, max_trials=2000)
 
 
-def test_optimize_unsupported_objective_cut_method_raises_clear_error() -> None:
-    # objective='sequential' has no strategy for cut_method='free' (empty pool).
-    # The sweep must say so explicitly, not mislabel the baseline as infeasible.
+def test_optimize_missing_binary_raises_clear_error(monkeypatch) -> None:
+    # When the engine's PackingSolver binary is missing, the sweep must say so
+    # explicitly, not mislabel the baseline as infeasible.
+    from cutnest.pack import packsolver
+
+    monkeypatch.setattr(packsolver, "available_free", lambda: False)
     project = load_project(PARAM_SAMPLE)
     raw = load_raw(PARAM_SAMPLE)
-    options = project.options.model_copy(
-        update={"cut_method": "free", "objective": "sequential"}
-    )
-    with pytest.raises(ParamError, match="no strategy for cut_method"):
+    options = project.options.model_copy(update={"cut_method": "free"})
+    with pytest.raises(ParamError, match="PackingSolver binary for cut_method"):
         optimize_params(raw, project.param, options, max_trials=2000)
 
 
+@requires_binary
 def test_optimize_progress_callback_fires_per_trial() -> None:
     project = load_project(PARAM_SAMPLE)
     raw = load_raw(PARAM_SAMPLE)
@@ -208,6 +219,7 @@ def test_resolve_project_applies_override() -> None:
 # --- CLI --------------------------------------------------------------------
 
 
+@requires_binary
 def test_cli_optimize_params_reduces_sheets(tmp_path: Path) -> None:
     runner = CliRunner()
     result = runner.invoke(
@@ -248,6 +260,7 @@ def test_cli_param_trials_cap_rejects_large_grid(tmp_path: Path) -> None:
     assert "over the 3 cap" in result.output
 
 
+@requires_binary
 def test_cli_nominal_run_ignores_params(tmp_path: Path) -> None:
     # Without --optimize-params the nominal dimensions are used as-is.
     runner = CliRunner()

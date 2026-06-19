@@ -1,0 +1,52 @@
+[project]
+name = "kitchen-cabinets"
+units = "mm"
+
+[options]
+kerf = 0.0
+part_spacing = 0.0
+cut_method = "guillotine"
+objective = "sheets"
+cut_stages = 3
+first_cut = "any"
+allow_rotation = true
+respect_grain = false
+trim_edge = 0.0
+min_reusable_side = 100.0
+deep_budget = 0.0
+
+[stock.plywood-18mm]
+material = "plywood-18mm"
+length = 2420.0
+width = 1200.0
+thickness = 18.0
+quantity = 10
+
+[stock.hardboard-6mm]
+material = "hardboard-6mm"
+length = 2440.0
+width = 1220.0
+thickness = 6.0
+quantity = 3
+
+[assembly.60cm-cabinet]
+stock = "plywood-18mm"
+quantity = 5
+prototype = false
+parts = [
+    { name = "back brace", length = 100.0, width = 564.0, quantity = 2 },
+    { name = "top brace", length = 100.0, width = 574.0, quantity = 2 },
+    { name = "bottom panel", length = 600.0, width = 574.0, quantity = 1 },
+    { name = "side panel", length = 720.0, width = 600.0, quantity = 2 },
+]
+
+[assembly.80cm-cabinet]
+stock = "plywood-18mm"
+quantity = 3
+prototype = false
+parts = [
+    { name = "back brace", length = 100.0, width = 764.0, quantity = 2 },
+    { name = "top brace", length = 100.0, width = 774.0, quantity = 2 },
+    { name = "bottom panel", length = 600.0, width = 774.0, quantity = 1 },
+    { name = "side panel", length = 720.0, width = 800.0, quantity = 2 },
+]

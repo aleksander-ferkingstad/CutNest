@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from cutnest.model import Project
 from cutnest.params import ParamError, substitute_params
+from cutnest.units import to_mm
 
 
 class ProjectError(Exception):
@@ -21,17 +22,24 @@ def load_raw(path: str | Path) -> dict[str, Any]:
 
     The parametric optimizer needs the unresolved dict so it can re-substitute
     each candidate dimension set; normal callers should use `load_project`.
+
+    Dimensions are normalised to mm here (when ``units = "inch"``) so every
+    downstream consumer — validation and the param sweep alike — works in mm.
     """
     p = Path(path)
     try:
         with p.open("rb") as f:
-            return tomllib.load(f)
+            raw = tomllib.load(f)
     except FileNotFoundError as e:
         raise ProjectError(f"project file not found: {p}") from e
     except OSError as e:
         raise ProjectError(f"cannot read project file {p}: {e}") from e
     except tomllib.TOMLDecodeError as e:
         raise ProjectError(f"invalid TOML in {p}: {e}") from e
+    try:
+        return to_mm(raw)
+    except (ValueError, ZeroDivisionError, TypeError) as e:
+        raise ProjectError(f"invalid measurement in {p}: {e}") from e
 
 
 def load_project(path: str | Path) -> Project:
