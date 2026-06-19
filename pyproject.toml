@@ -86,7 +86,7 @@ build = "cp311-*"
 build-frontend = "build"
 # Build the binaries once per platform, into the package so the wheel includes
 # them. macOS/Windows runners ship cmake + git; Linux installs them below.
-before-all = "python {project}/scripts/ci_build_packsolver.py {project}/src/cutnest/_bin"
+before-all = "python {project}/scripts/ci_build_packsolver.py {project}/src/cutnest/_bin --jobs 2"
 # Confirm the bundled binaries resolve from the installed wheel.
 test-command = "python -c \"import cutnest.pack.packsolver as p; assert p.available() and p.available_free(), 'bundled PackingSolver binaries not found in wheel'\""
 
@@ -94,7 +94,7 @@ test-command = "python -c \"import cutnest.pack.packsolver as p; assert p.availa
 # AlmaLinux 8 base (glibc 2.28): broad compatibility, and dnf ships a recent
 # enough cmake. The manylinux toolchain (gcc) is already on PATH.
 manylinux-x86_64-image = "manylinux_2_28"
-before-all = "dnf install -y cmake make git lapack-devel blas-devel bzip2-devel zlib-devel && python3 {project}/scripts/ci_build_packsolver.py {project}/src/cutnest/_bin"
+before-all = "dnf install -y cmake make git lapack-devel blas-devel bzip2-devel zlib-devel && python3 {project}/scripts/ci_build_packsolver.py {project}/src/cutnest/_bin --jobs 2"
 # No compiled extension module to audit; the executable is bundled as data and
 # the explicit platform tag (hatch_build.py) already targets the manylinux base.
 repair-wheel-command = ""

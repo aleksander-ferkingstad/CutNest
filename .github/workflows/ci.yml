@@ -40,7 +40,10 @@ jobs:
 
       - name: Build binaries
         if: steps.cache.outputs.cache-hit != 'true'
-        run: python3 scripts/ci_build_packsolver.py packsolver-bin
+        # --jobs 2 caps parallelism to the runner's core count. Bare `cmake
+        # --build --parallel` means unlimited make jobs, and compiling HiGHS +
+        # Boost in parallel exhausts the 7 GB runner RAM (OOM-kills gmake).
+        run: python3 scripts/ci_build_packsolver.py packsolver-bin --jobs 2
 
       - name: Upload binaries
         uses: actions/upload-artifact@v4
