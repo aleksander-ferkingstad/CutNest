@@ -2,7 +2,22 @@ name: wheels
 
 # Build per-platform wheels that bundle the PackingSolver binaries (built from
 # source via cibuildwheel's before-all step; see pyproject [tool.cibuildwheel]
-# and scripts/ci_build_packsolver.py). Artifacts only — no PyPI publish yet.
+# and scripts/ci_build_packsolver.py), plus a source distribution.
+#
+# On a tag push (v*): build all wheels + sdist, then publish to PyPI via OIDC
+# Trusted Publishing (no API token).
+# On workflow_dispatch: build only, no publish.
+#
+# --- ONE-TIME SETUP (before the first tag) -----------------------------
+# 1. https://pypi.org/manage/account/publishing/ → add a pending publisher:
+#       PyPI Project Name:  cutnest
+#       Owner:              aleksander-ferkingstad
+#       Repository name:    CutNest
+#       Workflow filename:  wheels.yml
+#       Environment name:   pypi
+# 2. Repo Settings → Environments → New environment → `pypi` (no secrets).
+# 3. git tag vX.Y.Z && git push origin vX.Y.Z
+# -----------------------------------------------------------------------
 
 on:
   workflow_dispatch:
@@ -37,3 +52,44 @@ jobs:
           name: wheels-${{ matrix.os }}
           path: ./wheelhouse/*.whl
           if-no-files-found: error
+
+  build_sdist:
+    name: source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: Build sdist
+        run: uv build --sdist
+
+      - name: Upload sdist
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish to PyPI
+    needs: [build_wheels, build_sdist]
+    runs-on: ubuntu-latest
+    # Tag pushes only — never on manual workflow_dispatch builds.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment:
+      name: pypi
+      url: https://pypi.org/project/cutnest/
+    permissions:
+      id-token: write  # required for OIDC Trusted Publishing
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/
+          merge-multiple: true
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
