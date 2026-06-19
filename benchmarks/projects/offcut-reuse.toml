@@ -1,0 +1,37 @@
+[project]
+name  = "offcut-reuse"
+units = "mm"
+
+# Offcut inventory: feed reclaimed scrap from a previous run back in as free
+# stock. The solver consumes offcuts before opening fresh sheets, closing the
+# reuse loop. Declare each [offcut.<id>] from the reusable offcuts a prior run
+# reported (same material + thickness). Offcuts are free; the report shows how
+# many were used.
+
+[stock.plywood-18mm]
+material  = "plywood"
+length    = 2440
+width     = 1220
+thickness = 18
+quantity  = 10
+cost      = 450
+
+# Three reclaimed ~1 m squares on the rack. Each large panel needs roughly its
+# own bin, so consuming an offcut (free) directly avoids opening a fresh sheet.
+[offcut.scrap-a]
+material  = "plywood"
+length    = 1000
+width     = 1000
+thickness = 18
+quantity  = 3
+
+[assembly.big-panels]
+stock    = "plywood"
+quantity = 6
+parts = [
+    { id = 1, name = "panel", length = 900, width = 900, quantity = 1 },
+]
+
+[options]
+kerf       = 3.0
+cut_method = "guillotine"

@@ -11,16 +11,10 @@ from cutnest.model import Grain, Options, Stock
 
 
 def lock_rotation(inst: PartInstance, stock_grain: Grain | None) -> bool | None:
-    """Return rotation lock for a grain-constrained part, or None if free.
+    """Return rotation lock for a grain-constrained part, or ``None`` if unconstrained.
 
-    * ``None`` — no constraint (part has no declared grain).
-    * ``False`` — part must NOT be rotated (its declared grain already
-      matches the stock grain along the length axis).
-    * ``True`` — part MUST be rotated 90° to align grain with stock.
-
-    Stocks with no declared grain are treated as ``"length"`` (the
-    common convention for sheet goods — face grain runs along the long
-    side).
+    ``False`` = keep upright (grain matches stock); ``True`` = rotate 90°.
+    Stocks with no declared grain are treated as ``"length"``.
     """
     if inst.grain is None:
         return None
@@ -30,13 +24,7 @@ def lock_rotation(inst: PartInstance, stock_grain: Grain | None) -> bool | None:
 
 @dataclass(frozen=True)
 class Placement:
-    """One part placed on one sheet.
-
-    ``length``/``width`` are the part's actual dimensions in the
-    orientation it was placed (not inflated by kerf). The kerf strip
-    between this part and its neighbours lives in the empty space
-    around the placement, not inside it.
-    """
+    """One part placed on one sheet. ``length``/``width`` are the placed orientation's true dims."""
 
     instance: PartInstance
     x: float
@@ -47,12 +35,10 @@ class Placement:
 
     @property
     def part_length(self) -> float:
-        """Original part length (without kerf inflation)."""
         return self.instance.length if not self.rotated else self.instance.width
 
     @property
     def part_width(self) -> float:
-        """Original part width (without kerf inflation)."""
         return self.instance.width if not self.rotated else self.instance.length
 
 
@@ -97,6 +83,8 @@ class Solution:
     strategy: str
     sheets: tuple[Sheet, ...]
     unplaced: tuple[PartInstance, ...]
+    # Always None: PackingSolver is an anytime tree search with no LP lower bound.
+    lower_bound: int | None = None
 
     @property
     def sheets_used(self) -> int:
@@ -153,3 +141,7 @@ class Strategy(Protocol):
     name: str
 
     def solve(self, plan: Plan, options: Options) -> Solution: ...
+
+    def available(self) -> bool:
+        """Whether this strategy can run (e.g. its external binary resolves)."""
+        ...

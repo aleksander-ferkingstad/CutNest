@@ -184,10 +184,10 @@ def _run_strategy(
 
 
 def _project_parts_total(project_path: Path) -> int:
-    """How many `PartInstance`s the project expands to (sum across stocks)."""
+    """How many `PartInstance`s the project expands to (sum across materials)."""
     project = load_project(project_path)
     plan = expand(project)
-    return sum(len(parts) for parts in plan.by_stock.values())
+    return sum(len(parts) for parts in plan.by_material.values())
 
 
 def run_benchmarks(
@@ -377,7 +377,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="NAME",
         help=(
             "Run only this strategy. Repeatable. Default: the curated "
-            "``benchmark_strategies()`` set (cuts, waste, [orsat]). Accepts "
+            "``benchmark_strategies()`` set (cuts, waste). Accepts "
             "any name from ``implemented_strategies()`` -- the rectpack "
             "family alone has ~90 entries so they aren't enumerated here."
         ),
@@ -425,12 +425,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         strategies = list(args.strategy)
     else:
-        # The curated bench set: the two hand-written strategies plus
-        # ``orsat`` when its optional dep is installed. The full
-        # implemented list now contains the ~90 rectpack variants too;
-        # those are useful as ranking-pool candidates, not as headline
-        # benchmark rows, so they're excluded by default.
-        strategies = [s for s in benchmark_strategies() if s != "orsat"]
+        # The curated bench set: the two hand-written strategies. The full
+        # implemented list also contains the ~90 rectpack variants and the
+        # opt-in ``colgen`` engine; those are useful as ranking-pool
+        # candidates, not as headline benchmark rows, so they're excluded
+        # by default.
+        strategies = list(benchmark_strategies())
 
     pdf_dir = None if args.no_pdf else output_dir
     print(

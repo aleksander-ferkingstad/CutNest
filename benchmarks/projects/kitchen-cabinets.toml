@@ -10,16 +10,16 @@ units = "mm"            # only "mm" is supported for now; other units will
 # Use a separate block per material/thickness (e.g. "stock.birch-12mm").
 
 [stock.plywood-18mm]
-material  = "plywood"
+material  = "plywood-18mm"
 length    = 2420
 width     = 1200
 thickness = 18
 quantity  = 10
 # grain   = "length"    # optional: face grain runs along "length" or "width"
-# cost    = 450         # optional: per-sheet cost, used by optimizer = "waste"
+# cost    = 450         # optional: per-sheet cost, surfaced in CLI summary
 
 [stock.hardboard-6mm]
-material  = "hardboard"
+material  = "hardboard-6mm"
 length    = 2440
 width     = 1220
 thickness = 6
@@ -43,6 +43,7 @@ quantity  = 3
 
 [assembly.60cm-cabinet]
 stock = "plywood-18mm"
+quantity = 5
 parts = [
     { id = 1, name = "back brace",   length = 100, width = 564, quantity = 2 },
     { id = 2, name = "top brace",    length = 100, width = 574, quantity = 2 },
@@ -53,6 +54,7 @@ parts = [
 
 [assembly.80cm-cabinet]
 stock = "plywood-18mm"
+quantity = 3
 parts = [
     { id = 1, name = "back brace",   length = 100, width = 764, quantity = 2 },
     { id = 2, name = "top brace",    length = 100, width = 774, quantity = 2 },
@@ -64,36 +66,11 @@ parts = [
 ]
 
 
-# ---------- Targets ----------
-# What you actually want to produce. Order matters for the
-# "first-assembly" and "per-assembly" optimizers.
-
-[[targets]]
-assembly = "60cm-cabinet"
-quantity = 5
-
-[[targets]]
-assembly = "80cm-cabinet"
-quantity = 3
-
-
 # ---------- Solver options ----------
 [options]
-# optimizer strategies:
-#   "waste"          – minimize total material waste (default).
-#   "cuts"           – minimize number/length of cuts; favours guillotine-
-#                      friendly layouts that are quick and easy to cut.
-#   "per-assembly"   – pack parts so each sheet contains as many *complete*
-#                      assemblies as possible. Lets you cut, assemble and
-#                      verify one cabinet at a time before continuing,
-#                      reducing the cost of a mistake.
-#   "first-assembly" – pack the first target on as few sheets as possible,
-#                      then bulk-pack the remaining targets with the
-#                      "waste" strategy *reusing the offcuts* from the
-#                      first batch. Good when you want to start cutting
-#                      and assembling immediately while still getting an
-#                      efficient layout for the rest.
-optimizer      = "cuts"
+# objective = "ease"   # secondary tiebreaker after sheet count.
+#                      # "ease" (default) – fewer cuts / operations at the saw.
+#                      # "yield" – prefer larger reusable offcuts.
 
 kerf           = 2.2                # saw blade width
 cut_method     = "guillotine"       # "guillotine" or "free"

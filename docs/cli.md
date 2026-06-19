@@ -1,0 +1,99 @@
+[← Back to README](../README.md)
+
+# CLI
+
+CutNest ships a single `cutnest` command (built on [click]). It loads the
+project, optionally sweeps `[param.*]` dimensions, solves with the packing
+engine, validates the result, and writes the plan (PDF, plus optional CSV/DXF).
+
+```text
+cutnest [OPTIONS]
+
+  Solve the cut list described by --project.
+
+Options:
+  -p, --project FILE      Project file to solve.  [required]
+  -o, --output FILE       Write the cutting plan PDF to PATH
+                          (default: <project>.pdf next to the project).
+  --test-fit              Lay out exactly one of each assembly (prototype run).
+  --csv FILE              Also write a per-part CSV cut list.
+  --dxf PATH              Also write one DXF per sheet (file or dir).
+  --time-budget SECONDS   Solver time budget for PackingSolver (anytime;
+                          it reaches its best in well under a second on
+                          most jobs). (--deep-budget is a deprecated alias.)
+  --prototype             Pack one copy of each prototype assembly first.
+  --optimize-params       Grid-search [param.*] dimensions for fewest sheets.
+  --param-trials INTEGER  Max param combinations to evaluate (default 2000).
+  -v, --verbose           Show solver warnings and per-sheet statistics.
+  --version               Show version and exit.
+  --help                  Show this message and exit.
+```
+
+[click]: https://click.palletsprojects.com/
+
+## Common invocations
+
+```sh
+cutnest -p demo.toml                 # solve, write demo.pdf next to it
+cutnest -p demo.toml --test-fit      # lay out one of each assembly only
+cutnest -p demo.toml --csv cuts.csv  # also dump a per-part CSV cut list
+cutnest -p demo.toml --dxf dxf/      # also dump one DXF per sheet for CAM/CNC
+cutnest --help                       # full CLI surface
+```
+
+`--test-fit` and `--prototype` are assembly-aware workflows — see
+[Assemblies](assemblies.md).
+
+## Per-part CSV
+
+`--csv PATH` writes a row-per-placement CSV alongside the PDF. Schema:
+
+```
+sheet,stock,assembly,copy,part_id,part_name,x_mm,y_mm,length_mm,width_mm,rotated,native_length_mm,native_width_mm,grain
+1,plywood-18mm,80cm-cabinet,1,4,side panel,10,10,720,800,FALSE,720,800,
+1,plywood-18mm,80cm-cabinet,1,4,side panel,732,10,800,720,TRUE,720,800,
+...
+```
+
+Coordinates include the trim-edge offset so x/y are absolute on the nominal
+sheet (matching what the PDF prints). Rows are ordered `(stock, sheet, y, x)` for
+natural reading. Unplaced parts (if any) get tail rows with `sheet=unplaced` and
+empty position columns.
+
+## Per-sheet DXF
+
+`--dxf PATH` writes one DXF file per sheet, ready to load into a CAM package
+(Carbide Create, Fusion 360, LightBurn, VCarve, etc.) and turn straight into
+toolpaths. PATH is treated as a directory by default and populated with
+`sheet-<N>-<stock>.dxf`; passing a `*.dxf` path instead uses its stem as a
+per-job filename prefix (e.g. `out/job.dxf` writes
+`out/job-sheet-1-plywood-18mm.dxf` and friends).
+
+Layer convention (stable; one operation per layer for CAM mapping):
+
+| Layer    | Geometry                                                  |
+| -------- | --------------------------------------------------------- |
+| `SHEET`  | Nominal stock outline (raw sheet edge).                   |
+| `TRIM`   | Usable area after the squaring trim cuts.                 |
+| `PARTS`  | One closed polyline per placed part — cut these.          |
+| `LABELS` | Part name + copy number, centred inside each part.        |
+
+Units are mm (`$INSUNITS = 4`). Unplaced parts are omitted — they have no
+position to write, and the CSV / PDF outputs already record them.
+
+## Comparing two runs
+
+When tuning algorithms or fiddling with options, snapshot a `baseline.json`
+aside, make your change, regenerate, and diff:
+
+```sh
+cp benchmarks/baseline.json /tmp/before.json
+# ...make a change to the packer / options...
+uv run cutnest-bench --update --no-pdf            # rewrites benchmarks/baseline.json
+uv run cutnest-diff /tmp/before.json benchmarks/baseline.json --only-changes
+```
+
+`cutnest-diff` prints per-project per-strategy deltas for sheets, cuts, yield,
+largest offcut, offcut ratio, and unplaced parts. Improvements are green ✓,
+regressions red ✗, and the exit code is `1` when any metric regressed (handy as
+a CI gate).

@@ -11,10 +11,8 @@ quantity = 5
 
 # Assembly has no `stock` and the part doesn't override either.
 [assembly.cab]
+quantity = 1
 parts = [
     { name = "panel", length = 100, width = 100, quantity = 1 },
 ]
 
-[[targets]]
-assembly = "cab"
-quantity = 1

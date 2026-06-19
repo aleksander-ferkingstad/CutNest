@@ -1,302 +1,92 @@
-# CutNest
+<h1 align="center">CutNest</h1>
 
-> **⚠️ Work in progress.** This project is in early design. The file format,
-> CLI, and internals **will** change without notice until a first tagged
-> release. Don't build anything on top of it yet.
+<p align="center"><b>Cut-list optimizer for plywood and other sheet goods.</b></p>
 
-CutNest is a cut-list optimizer for plywood (and other sheet goods). You
-describe the sheets you have, the parts you need, and the assemblies they
-belong to — CutNest figures out how to lay everything out on as few sheets
-as possible, with options that favour either material savings, easier
-cutting, or assembly-by-assembly workflows.
+CutNest packs the parts you need onto the sheet stock you have, using as little
+material as possible, and gives you a shop-ready cutting plan as PDF, CSV, and
+per-sheet DXF — for track saws, panel saws, and CNC routers alike.
 
-## Install
+<!--
+  PLACEHOLDER IMAGE — docs/images/hero.png
+  Hero shot: the GUI with a solved plan on screen, or a page of the generated
+  PDF cutting plan. Whichever reads best at a glance.
+-->
+<p align="center">
+  <img src="docs/images/hero.png" alt="A solved CutNest cutting plan" width="90%">
+</p>
+
+## Features
+
+- **Two cutting modes** — guillotine for track/table/panel saws (edge-to-edge
+  cuts, 2- or 3-stage, selectable first-cut direction) and free nesting for CNC
+  routers, lasers, and waterjets.
+- **Minimizes sheets or cost** — optimize for the fewest sheets or the cheapest
+  stock spend, powered by the SOTA [PackingSolver][ps] tree-search engine.
+- **Kerf & spacing aware** — separate blade kerf from part-to-part clearance.
+- **Grain & rotation** — lock parts to grain direction, or let the packer rotate
+  freely for the best yield.
+- **Mixed stock & materials** — multiple sheet sizes, per-part material
+  overrides, and per-sheet pricing.
+- **Edge banding** — thickness-correct (parts are cut undersize to finish
+  on-dimension), with a banding bill of materials.
+- **Offcut reuse** — tracks reusable scrap and feeds reclaimed offcuts back in as
+  free input stock.
+- **Assemblies & prototyping** — group parts into assemblies (a cabinet, a
+  drawer) and lay out a single test-fit or prototype unit before committing the
+  full run.
+- **Parametric dimensions** — give a dimension a tolerance and let CutNest tune
+  it for better yield.
+- **mm or inch input** — including fractional inches like `23 1/2`.
+- **Shop-ready output** — multi-page PDF plan (with grain arrows + banding
+  marks), per-part CSV, and CAM-ready per-sheet DXF.
+- **GUI or CLI** — a point-and-click app or a scriptable command line; both
+  round-trip the same TOML project.
+
+## Quick start
+
+**1. Install** — needs [uv](https://docs.astral.sh/uv/):
 
 ```sh
 uv tool install git+https://github.com/aleksander-ferkingstad/CutNest.git
 ```
 
-That installs the `cutnest` CLI on your `PATH`. CutNest isn't on PyPI yet —
-use a Git URL for now. For a hackable checkout instead, see
-[Development](#development).
+Puts the `cutnest` and `cutnest-gui` commands on your `PATH`. Not on PyPI yet.
+Other install methods and building the solver engine: **[Install & engine](docs/install.md)**.
 
-## Minimal example
-
-A project is a single TOML file. The smallest one that actually solves:
-
-```toml
-[project]
-name  = "demo"
-units = "mm"
-
-[stock.ply]
-material  = "plywood"
-length    = 2440
-width     = 1220
-thickness = 18
-quantity  = 5
-
-[assembly.box]
-stock = "ply"
-parts = [
-    { name = "side", length = 600, width = 400, quantity = 2 },
-    { name = "back", length = 600, width = 400, quantity = 1 },
-]
-
-[[targets]]
-assembly = "box"
-quantity = 3
-```
-
-Solve it:
+**2. Launch the GUI** in your browser:
 
 ```sh
-cutnest demo.toml -o demo.pdf
+cutnest-gui
 ```
 
-CutNest writes a multi-page PDF cut list and prints a one-screen summary:
+Add your sheet stock and parts in the editable grids, hit **Optimize**, and
+download the cutting plan as PDF, the cut list as CSV, and per-sheet DXF. No
+files to hand-write. More: **[GUI](docs/gui.md)**.
 
-```text
-wrote demo.pdf
-  strategy:       cuts
-  sheets used:    1
-  parts placed:   9
-  parts unplaced: 0
-  overall yield:  72.6%
-  total cuts:     11
-  largest offcut: 1800 x 400 mm (ratio 4.50, sheet 1, ply)
-  strategy ranking (sheets / fit / largest_reusable):
-   * cuts: 1 / 1 / 720000 mm^2
-     waste: 1 / 1 / 480000 mm^2
-```
-
-By default the runner solves with every strategy that supports your
-`cut_method`, then picks the winner by
-`(sheets, part_fit_count, largest_reusable_offcut_area)`. The ranking
-block shows you why.
-
-For the full file format see [Project file](#project-file-cutlisttoml);
-for extra exports (CSV, DXF) and the test-fit workflow see
-[CLI](#cli) and [Quickstart](#quickstart).
-
-## Why assemblies?
-
-Most cut-list optimizers treat every part as independent and pack them all
-together to minimize waste. That's optimal on paper, but in a small shop it
-means you have to cut every sheet before you can assemble anything — and if
-you got a dimension wrong, you've wasted a lot of material.
-
-CutNest groups parts into **assemblies** (e.g. one cabinet carcass). You
-then declare how many of each assembly you want to build. This unlocks a
-few less common workflows aimed at prototyping and incremental builds:
-
-- **`--test-fit`** (CLI flag, not an optimizer) — lays out exactly *one* of
-  each target assembly so you can cut and assemble a single prototype to
-  validate the design before committing the full run. Pairs with any
-  optimizer. Example use case: you're planning 8 kitchen cabinets but want
-  to build one first and make sure your design is good before cutting the
-  rest.
-- **`waste`** — pure material-efficiency: a guillotine packer (`rectpack`)
-  tries to fit parts into the smallest number of sheets, even if that means
-  awkward, non-aligned cuts.
-- **`cuts`** — track-saw-friendly shelf layout: parts are grouped into
-  horizontal strips of similar height, so the whole job decomposes into a
-  few long cross-cuts followed by short rip-cuts within each strip. Uses a
-  bit more material than `waste` but is dramatically faster and safer to
-  actually cut by hand.
-
-## Project file (`cutlist.toml`)
-
-A project is a single TOML file with four sections: **stock**,
-**assemblies**, **targets**, and **options**.
-
-```toml
-[project]
-name  = "kitchen-cabinets"
-units = "mm"
-
-[stock.plywood-18mm]
-material  = "plywood"
-length    = 2420
-width     = 1200
-thickness = 18
-quantity  = 10
-
-[assembly.60cm-cabinet]
-stock = "plywood-18mm"
-parts = [
-    { name = "side panel",   length = 720, width = 600, quantity = 2 },
-    { name = "bottom panel", length = 600, width = 574, quantity = 1 },
-    # ...
-]
-
-[[targets]]
-assembly = "60cm-cabinet"
-quantity = 5
-
-[options]
-kerf           = 2.2
-cut_method     = "guillotine"
-allow_rotation = true
-```
-
-See [cutlist.toml](https://github.com/aleksander-ferkingstad/CutNest/blob/main/cutlist.toml)
-for a full annotated example.
-
-### Sections
-
-| Section            | Purpose                                                              |
-| ------------------ | -------------------------------------------------------------------- |
-| `[project]`        | Project name and units. `units = "mm"` is the only supported value for now. |
-| `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
-| `[assembly.<id>]`  | A named group of parts that belong together. `stock` is the default stock for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
-| `[[targets]]`      | What to actually produce: an `assembly` name and a `quantity`. |
-| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side`. The runner picks a strategy automatically; the legacy `optimizer` key still works for one release but is deprecated. |
-
-### Validation rules
-
-The project file is validated before the solver runs. A project is
-rejected if any of the following hold:
-
-- A `[[targets]]` block references an `assembly` that isn't defined.
-- An `[assembly.<id>]` (or any of its parts) references a `stock` that
-  isn't defined.
-- An `[assembly.<id>]` block has no top-level `stock` *and* at least one
-  of its parts omits `stock` (no default + no override = ambiguous).
-- A part's `length` or `width` exceeds the usable area of its chosen
-  stock (after `kerf` and `trim_edge` are accounted for) and either
-  `allow_rotation = false` or both axes still don't fit.
-- `quantity` on stock, parts, or targets is zero or negative.
-
-### Precedence
-
-When a value can be set in more than one place, the most specific value
-wins:
-
-- **Stock for a part**: per-part `stock` > assembly-level `stock`.
-- **Oversize for a part**: per-part `oversize` > any future project-level
-  default. Specifying `oversize = N` is equivalent to
-  `oversize = { length = N, width = N }`.
-- **`test_fit`**: only set via the `--test-fit` CLI flag; it is not a
-  field in the project file.
-
-## CLI
-
-CutNest ships a single `cutnest` command (built on [click]). For each
-run, every strategy implemented for the project's `cut_method` is
-solved and the winner is picked by
-`(sheets, part_fit_count, largest_reusable_offcut_area)`.
-
-```text
-cutnest [OPTIONS] PROJECT_FILE
-
-  Solve the cut list described in PROJECT_FILE (a TOML file, default
-  ./cutlist.toml).
-
-Options:
-  -o, --output PATH       Write the cutting plan PDF to PATH
-                          (default: <project>.pdf next to PROJECT_FILE).
-  --test-fit              Lay out exactly one of each target assembly
-                          (prototype run).
-  --csv PATH              Also write a per-part CSV cut list.
-  --dxf PATH              Also write one DXF per sheet (file or dir).
-  -v, --verbose           Show solver warnings and per-sheet statistics.
-  --version               Show version and exit.
-  --help                  Show this message and exit.
-```
-
-[click]: https://click.palletsprojects.com/
-
-## Status
-
-A working v0 end-to-end pipeline is in place: parse → expand → pack →
-render to a multi-page A4-landscape PDF. Two packing strategies are
-implemented for the `guillotine` cut method:
-
-- **`cuts`** — a first-fit decreasing-height shelf packer that produces
-  clean horizontal strips, ideal for cutting with a track saw.
-- **`waste`** — a guillotine packer built on `rectpack` that minimises
-  the number of sheets used, at the cost of more complex cut sequences.
-
-For each run, every strategy implemented for the project's `cut_method`
-is solved and the winner is picked by lex-ranking on
-`(sheets, part_fit_count, largest_reusable_offcut_area)` — fewer sheets
-first, then more of the project's part shapes that still fit in the
-leftovers, then the biggest single reusable offcut. The ranking is
-printed in the CLI summary so it's clear *why* a strategy won.
-
-### Quickstart
+**3. Or use the CLI** — a whole project is one TOML file:
 
 ```sh
-uv sync                       # install runtime + dev deps
-uv run cutnest                # reads ./cutlist.toml, writes ./cutlist.pdf
-uv run cutnest --test-fit     # lay out one of each assembly only
-uv run cutnest --csv cuts.csv # also dump a per-part CSV cut list
-uv run cutnest --dxf dxf/     # also dump one DXF per sheet for CAM/CNC
-uv run cutnest --help         # full CLI surface
+cutnest -p demo.toml -o demo.pdf
 ```
 
-### Per-part CSV
+See the **[project file format](docs/project-file.md)** for the TOML, and the
+**[CLI](docs/cli.md)** for every flag and the CSV/DXF exports.
 
-`--csv PATH` writes a row-per-placement CSV alongside the PDF. Schema:
+## Docs
 
-```
-sheet,stock,assembly,copy,part_id,part_name,x_mm,y_mm,length_mm,width_mm,rotated,native_length_mm,native_width_mm,grain
-1,plywood-18mm,80cm-cabinet,1,4,side panel,10,10,720,800,FALSE,720,800,
-1,plywood-18mm,80cm-cabinet,1,4,side panel,732,10,800,720,TRUE,720,800,
-...
-```
+| Topic | |
+| ----- | --- |
+| **[Install & engine](docs/install.md)** | Install options, the PackingSolver binary, development setup. |
+| **[Project file](docs/project-file.md)** | The `cutlist.toml` format: stock, assemblies, options, grain, validation. |
+| **[CLI](docs/cli.md)** | Every flag, plus the CSV and DXF exports. |
+| **[GUI](docs/gui.md)** | The point-and-click Streamlit front end. |
+| **[Assemblies & prototypes](docs/assemblies.md)** | `--test-fit` and `--prototype` workflows. |
+| **[Optimizer architecture](docs/optimizer-architecture.md)** | How the pack pipeline works. |
+| **[Parametric dimensions](docs/plan-parametric-dimensions.md)** | Tune soft dimensions for fewer sheets. |
+| **[Packaging / wheels](docs/packaging-wheels.md)** | How prebuilt wheels bundle the engine. |
 
-Coordinates include the trim-edge offset so x/y are absolute on the
-nominal sheet (matching what the PDF prints). Rows are ordered
-`(stock, sheet, y, x)` for natural reading. Unplaced parts (if any)
-get tail rows with `sheet=unplaced` and empty position columns.
+## License
 
-### Per-sheet DXF
+MIT — see [LICENSE](LICENSE).
 
-`--dxf PATH` writes one DXF file per sheet, ready to load into a CAM
-package (Carbide Create, Fusion 360, LightBurn, VCarve, etc.) and
-turn straight into toolpaths. PATH is treated as a directory by
-default and populated with `sheet-<N>-<stock>.dxf`; passing a
-`*.dxf` path instead uses its stem as a per-job filename prefix
-(e.g. `out/job.dxf` writes `out/job-sheet-1-plywood-18mm.dxf` and
-friends).
-
-Layer convention (stable; one operation per layer for CAM mapping):
-
-| Layer    | Geometry                                                  |
-| -------- | --------------------------------------------------------- |
-| `SHEET`  | Nominal stock outline (raw sheet edge).                   |
-| `TRIM`   | Usable area after the squaring trim cuts.                 |
-| `PARTS`  | One closed polyline per placed part — cut these.          |
-| `LABELS` | Part name + copy number, centred inside each part.        |
-
-Units are mm (`$INSUNITS = 4`). Unplaced parts are omitted — they
-have no position to write, and the CSV / PDF outputs already record
-them.
-
-### Comparing two runs
-
-When tuning algorithms or fiddling with options, snapshot a
-`baseline.json` aside, make your change, regenerate, and diff:
-
-```sh
-cp benchmarks/baseline.json /tmp/before.json
-# ...make a change to the packer / options...
-uv run cutnest-bench --update --no-pdf            # rewrites benchmarks/baseline.json
-uv run cutnest-diff /tmp/before.json benchmarks/baseline.json --only-changes
-```
-
-`cutnest-diff` prints per-project per-strategy deltas for sheets,
-cuts, yield, largest offcut, offcut ratio, and unplaced parts.
-Improvements are green ✓, regressions red ✗, and the exit code is
-`1` when any metric regressed (handy as a CI gate).
-
-### Development
-
-```sh
-uv run pytest                 # tests (incl. hypothesis property tests)
-uv run ruff check             # lint
-uv run ruff format            # format
-uv run pyright                # static type check
-```
+[ps]: https://github.com/fontanf/packingsolver

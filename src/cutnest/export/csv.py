@@ -23,57 +23,53 @@ from pathlib import Path
 from cutnest.expand import PartInstance
 from cutnest.model import Project
 from cutnest.pack.base import Solution
+from cutnest.units import fmt_length, length_suffix
 
-# Column order is part of the file's contract. Add new columns at the
-# end so downstream consumers that index by position keep working.
-COLUMNS: tuple[str, ...] = (
-    "sheet",
-    "stock",
-    "assembly",
-    "copy",
-    "part_id",
-    "part_name",
-    "x_mm",
-    "y_mm",
-    "length_mm",
-    "width_mm",
-    "rotated",
-    "native_length_mm",
-    "native_width_mm",
-    "grain",
-)
+# Column order is part of the file's contract. Add new columns at the end so
+# downstream consumers that index by position keep working. Dimension columns
+# are suffixed with the project's unit (``_mm`` / ``_in``); values are written
+# in that unit (integer mm, or decimal inches).
+_BASE_COLUMNS: tuple[str, ...] = ("sheet", "stock", "assembly", "copy", "part_id", "part_name")
+
+
+def _columns(units: str) -> tuple[str, ...]:
+    s = length_suffix(units)
+    return (
+        *_BASE_COLUMNS,
+        f"x_{s}", f"y_{s}", f"length_{s}", f"width_{s}",
+        "rotated",
+        f"native_length_{s}", f"native_width_{s}",
+        "grain",
+    )
+
+
+# The millimetre column contract (the default). Inch projects use `_in` columns.
+COLUMNS: tuple[str, ...] = _columns("mm")
 
 
 def write_csv(solution: Solution, project: Project, path: str | Path) -> Path:
     """Write the solution's per-part cut list to ``path`` and return it.
 
-    Coordinates include the sheet's trim-edge offset so x / y are
-    absolute on the nominal sheet (i.e. they match the numbers a
-    cutter would mark with a tape measure from the sheet's top-left
-    corner before squaring it).
-
-    ``project`` is reserved for future per-row enrichment (e.g.
-    pulling in stock thickness or per-assembly notes) and currently
-    only used to keep the writer's signature symmetric with
-    ``render_pdf``.
+    Coordinates include the sheet's trim-edge offset so x / y are absolute on
+    the nominal sheet (i.e. they match the numbers a cutter would mark with a
+    tape measure from the sheet's top-left corner before squaring it), and are
+    written in the project's unit (``[project].units``).
     """
-    del project  # currently unused; see docstring
+    units = project.project.units
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
     with out.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(COLUMNS)
-        writer.writerows(_iter_placed_rows(solution))
-        writer.writerows(_iter_unplaced_rows(solution))
+        writer.writerow(_columns(units))
+        writer.writerows(_iter_placed_rows(solution, units))
+        writer.writerows(_iter_unplaced_rows(solution, units))
 
     return out
 
 
-def _fmt_int(v: float | int | None) -> str:
-    if v is None:
-        return ""
-    return f"{round(v)}"
+def _cell(v: float | None, units: str) -> str:
+    return "" if v is None else fmt_length(v, units)
 
 
 def _fmt_bool(v: bool) -> str:
@@ -82,7 +78,7 @@ def _fmt_bool(v: bool) -> str:
     return "TRUE" if v else "FALSE"
 
 
-def _instance_tail(inst: PartInstance) -> tuple[str, str, str, str, str, str, str]:
+def _instance_tail(inst: PartInstance, units: str) -> tuple[str, str, str, str, str, str, str]:
     """Fields that come from the `PartInstance` itself, identical for
     placed and unplaced rows."""
     return (
@@ -91,19 +87,21 @@ def _instance_tail(inst: PartInstance) -> tuple[str, str, str, str, str, str, st
         "" if inst.part_id is None else str(inst.part_id),
         inst.part_name,
         # native dimensions live on the instance regardless of placement.
-        _fmt_int(inst.length),
-        _fmt_int(inst.width),
+        _cell(inst.length, units),
+        _cell(inst.width, units),
         inst.grain or "",
     )
 
 
-def _iter_placed_rows(solution: Solution) -> Iterator[tuple[str, ...]]:
+def _iter_placed_rows(solution: Solution, units: str) -> Iterator[tuple[str, ...]]:
     for sheet in solution.sheets:
         trim = sheet.trim_edge
         # Sort placements top-down, left-to-right for natural reading.
         for placement in sorted(sheet.placements, key=lambda p: (p.y, p.x)):
             inst = placement.instance
-            assembly, copy, part_id, part_name, native_l, native_w, grain = _instance_tail(inst)
+            assembly, copy, part_id, part_name, native_l, native_w, grain = _instance_tail(
+                inst, units
+            )
             yield (
                 str(sheet.index + 1),
                 sheet.stock_id,
@@ -111,10 +109,10 @@ def _iter_placed_rows(solution: Solution) -> Iterator[tuple[str, ...]]:
                 copy,
                 part_id,
                 part_name,
-                _fmt_int(placement.x + trim),
-                _fmt_int(placement.y + trim),
-                _fmt_int(placement.length),
-                _fmt_int(placement.width),
+                _cell(placement.x + trim, units),
+                _cell(placement.y + trim, units),
+                _cell(placement.length, units),
+                _cell(placement.width, units),
                 _fmt_bool(placement.rotated),
                 native_l,
                 native_w,
@@ -122,12 +120,12 @@ def _iter_placed_rows(solution: Solution) -> Iterator[tuple[str, ...]]:
             )
 
 
-def _iter_unplaced_rows(solution: Solution) -> Iterator[tuple[str, ...]]:
+def _iter_unplaced_rows(solution: Solution, units: str) -> Iterator[tuple[str, ...]]:
     for inst in solution.unplaced:
-        assembly, copy, part_id, part_name, native_l, native_w, grain = _instance_tail(inst)
+        assembly, copy, part_id, part_name, native_l, native_w, grain = _instance_tail(inst, units)
         yield (
             "unplaced",
-            inst.stock_id,
+            inst.material,
             assembly,
             copy,
             part_id,

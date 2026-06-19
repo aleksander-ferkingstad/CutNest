@@ -10,11 +10,9 @@ thickness = 18
 quantity = 5
 
 [assembly.cab]
-stock = "plywood-18mm"
+stock = "plywood"
+quantity = 1
 parts = [
     { name = "monster", length = 3000, width = 1500, quantity = 1 },
 ]
 
-[[targets]]
-assembly = "cab"
-quantity = 1

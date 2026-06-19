@@ -17,7 +17,7 @@ units = "mm"
 # partition shape, but unpriced).
 
 [stock.plywood-18mm]
-material  = "plywood"
+material  = "plywood-18mm"
 length    = 2440
 width     = 1220
 thickness = 18
@@ -25,7 +25,7 @@ quantity  = 4
 cost      = 450    # NOK per sheet -- "industrial" price tier
 
 [stock.hardboard-3mm]
-material  = "hardboard"
+material  = "hardboard-3mm"
 length    = 2440
 width     = 1220
 thickness = 3
@@ -35,6 +35,7 @@ cost      = 120    # NOK per sheet -- 27% of the plywood price, roughly
 
 [assembly.drawer-box]
 stock = "plywood-18mm"
+quantity = 12
 parts = [
     { id = 1, name = "side",   length = 500, width = 150, quantity = 2 },
     { id = 2, name = "front",  length = 400, width = 150, quantity = 1 },
@@ -45,13 +46,7 @@ parts = [
 ]
 
 
-[[targets]]
-assembly = "drawer-box"
-quantity = 12
-
-
 [options]
-optimizer      = "cuts"
 kerf           = 2.2
 cut_method     = "guillotine"
 allow_rotation = true

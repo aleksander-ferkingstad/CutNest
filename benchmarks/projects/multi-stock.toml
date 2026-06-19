@@ -7,14 +7,14 @@ units = "mm"
 # stock id and aggregate the per-stock sheet counts correctly.
 
 [stock.plywood-18mm]
-material  = "plywood"
+material  = "plywood-18mm"
 length    = 2440
 width     = 1220
 thickness = 18
 quantity  = 5
 
 [stock.hardboard-6mm]
-material  = "hardboard"
+material  = "hardboard-6mm"
 length    = 2440
 width     = 1220
 thickness = 6
@@ -23,6 +23,7 @@ quantity  = 3
 
 [assembly.cabinet]
 stock = "plywood-18mm"
+quantity = 6
 parts = [
     { name = "side",   length = 720, width = 600, quantity = 2 },
     { name = "top",    length = 800, width = 400, quantity = 1 },
@@ -31,13 +32,7 @@ parts = [
 ]
 
 
-[[targets]]
-assembly = "cabinet"
-quantity = 6
-
-
 [options]
-optimizer      = "cuts"
 kerf           = 3.0
 cut_method     = "guillotine"
 allow_rotation = true

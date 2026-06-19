@@ -11,7 +11,7 @@ units = "mm"
 # packer pre-rotates locked parts and disables global rectpack rotation.
 
 [stock.oak-18mm]
-material  = "oak"
+material  = "oak-18mm"
 length    = 2440
 width     = 1220
 thickness = 18
@@ -20,6 +20,7 @@ grain     = "length"
 
 [assembly.shelf-unit]
 stock = "oak-18mm"
+quantity = 3
 parts = [
     # grain="length" -> sits as-is (long edge along the sheet length).
     { id = 1, name = "side",       length = 1800, width = 300, quantity = 2, grain = "length" },
@@ -33,12 +34,7 @@ parts = [
     { id = 5, name = "divider",    length = 280,  width = 600, quantity = 2, grain = "length" },
 ]
 
-[[targets]]
-assembly = "shelf-unit"
-quantity = 3
-
 [options]
-optimizer      = "cuts"
 kerf           = 3.0
 cut_method     = "guillotine"
 allow_rotation = true

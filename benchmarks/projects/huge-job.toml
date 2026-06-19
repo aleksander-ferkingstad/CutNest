@@ -14,7 +14,7 @@ units = "mm"
 # beam being huge.
 
 [stock.plywood-18mm]
-material  = "plywood"
+material  = "plywood-18mm"
 length    = 2440
 width     = 1220
 thickness = 18
@@ -26,6 +26,7 @@ quantity  = 150    # roomy headroom -- this project should place
 
 [assembly.base-cabinet]
 stock = "plywood-18mm"
+quantity = 150
 parts = [
     { id = 1, name = "side panel",  length = 720, width = 580, quantity = 2 },
     { id = 2, name = "top panel",   length = 600, width = 580, quantity = 1 },
@@ -37,13 +38,7 @@ parts = [
 # >=1000 scaling target with margin to spare.
 
 
-[[targets]]
-assembly = "base-cabinet"
-quantity = 150
-
-
 [options]
-optimizer      = "cuts"
 kerf           = 2.2
 cut_method     = "guillotine"
 allow_rotation = true

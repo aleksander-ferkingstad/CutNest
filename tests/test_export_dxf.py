@@ -14,16 +14,30 @@ from cutnest.expand import expand
 from cutnest.export.dxf import write_dxf
 from cutnest.loader import load_project
 from cutnest.model import Project
+from cutnest.pack import packsolver
 from cutnest.pack.base import Sheet, Solution
-from cutnest.pack.cuts import CutsStrategy
-from cutnest.pack.waste import WasteStrategy
+from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
+IMPERIAL = REPO_ROOT / "benchmarks" / "projects" / "imperial.toml"
+
+
+def test_dxf_inch_project_sets_inch_units(tmp_path: Path) -> None:
+    from ezdxf import units as ez_units
+    from ezdxf.filemanagement import readfile
+
+    project = load_project(IMPERIAL)
+    solution = NaiveStrategy().solve(expand(project), project.options)
+    paths = write_dxf(solution, project, tmp_path)
+
+    doc = readfile(str(paths[0]))
+    assert doc.units == ez_units.IN  # mm projects use ez_units.MM
 
 
 def _solve() -> tuple[Solution, Project]:
-    project = load_project(REPO_ROOT / "cutlist.toml")
-    solution = WasteStrategy().solve(expand(project), project.options)
+    project = load_project(SAMPLE_CUTLIST)
+    solution = NaiveStrategy().solve(expand(project), project.options)
     return solution, project
 
 
@@ -167,9 +181,9 @@ def test_write_dxf_trim_band_drawn_when_trim_edge_positive(tmp_path: Path) -> No
 def test_write_dxf_no_trim_layer_geometry_when_trim_edge_zero(tmp_path: Path) -> None:
     """When trim_edge == 0, the layer must still exist (predictable
     structure) but carry no geometry."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     project.options.trim_edge = 0
-    solution = WasteStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
 
     files = write_dxf(solution, project, tmp_path / "dxf")
 
@@ -230,7 +244,7 @@ def test_write_dxf_dxf_suffix_path_uses_stem_as_prefix(tmp_path: Path) -> None:
 def test_write_dxf_skips_unplaced_parts(tmp_path: Path) -> None:
     """Unplaced parts have no position. They must not produce DXF
     files or geometry; CSV / PDF already record them."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     # Force unplaced parts by shrinking every stock to a single sheet.
     # Dropping the secondary stock outright would break parts that
     # explicitly target it (e.g. hardboard drawer bottoms) -- expand
@@ -238,7 +252,7 @@ def test_write_dxf_skips_unplaced_parts(tmp_path: Path) -> None:
     for stock in project.stock.values():
         stock.quantity = 1
 
-    solution = CutsStrategy().solve(expand(project), project.options)
+    solution = NaiveStrategy().solve(expand(project), project.options)
     assert solution.unplaced, "test setup expected at least one unplaced part"
 
     files = write_dxf(solution, project, tmp_path / "dxf")
@@ -250,7 +264,7 @@ def test_write_dxf_skips_unplaced_parts(tmp_path: Path) -> None:
 def test_write_dxf_handles_sheet_with_no_placements(tmp_path: Path) -> None:
     """An empty sheet still writes a file with the layer scaffold,
     sheet outline, and (if applicable) trim band — but zero parts."""
-    project = load_project(REPO_ROOT / "cutlist.toml")
+    project = load_project(SAMPLE_CUTLIST)
     stock = next(iter(project.stock.values()))
     empty_sheet = Sheet(
         stock_id=stock.id,
@@ -271,6 +285,10 @@ def test_write_dxf_handles_sheet_with_no_placements(tmp_path: Path) -> None:
     assert len(_entities_on_layer(files[0], "TRIM")) == 1
 
 
+@pytest.mark.skipif(
+    not packsolver.available(),
+    reason="CLI solve path needs the PackingSolver binary",
+)
 def test_cli_dxf_flag_writes_files(tmp_path: Path) -> None:
     runner = CliRunner()
     out_dir = tmp_path / "dxf"
@@ -278,7 +296,7 @@ def test_cli_dxf_flag_writes_files(tmp_path: Path) -> None:
 
     result = runner.invoke(
         main,
-        [str(REPO_ROOT / "cutlist.toml"), "-o", str(pdf), "--dxf", str(out_dir)],
+        ["-p", str(SAMPLE_CUTLIST), "-o", str(pdf), "--dxf", str(out_dir)],
     )
 
     assert result.exit_code == 0, result.output

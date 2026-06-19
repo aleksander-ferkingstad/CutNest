@@ -1,39 +1,54 @@
-"""Solution-level metrics used by the lex-rank strategy picker.
+"""Solution-level metrics for the CLI summary and PDF.
 
-The CLI runs every strategy implemented for the project's ``cut_method``
-and ranks the resulting solutions by
-``(sheets_used, -part_fit_count, -largest_reusable_offcut_area)``.
-
-Each metric here scores a single solution against the project so the
-orchestrator can sort cheaply. Keeping them in one module makes the
-ranking key trivially auditable: if you want to change how the system
-breaks ties, this is the only file to edit.
+Descriptive metrics over the guillotine cut tree: recoverable offcuts, part-fit
+count, cost savings, and saw-pass count. All apply only to guillotine layouts.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 
-from cutnest.model import Grain, Options, Project
+from cutnest.model import Banding, Grain, Options, Project, Stock
 from cutnest.pack.base import Solution
 from cutnest.pack.cut_tree import (
+    NonGuillotinableError,
     count_cuts_per_sheet,
-    count_operations_per_sheet,
     largest_offcut_per_sheet,
     recoverable_offcuts_per_sheet,
-    total_cut_length_per_sheet,
 )
 
 
 @dataclass(frozen=True)
-class _Template:
-    """A unique part shape: post-oversize dimensions plus optional grain.
+class BandTotal:
+    """Edge-banding usage for one band type across the placed parts."""
 
-    Dimensions match what the packer sees (raw part + 2 * oversize on
-    each axis) so the fit check answers the practical question "could
-    the saw actually produce this part from this offcut?" rather than
-    a nominal-dimension approximation.
-    """
+    band_id: str
+    name: str | None
+    meters: float
+    cost: float | None  # None when the band declares no per-meter cost
+
+
+def banding_bom(solution: Solution, catalog: dict[str, Banding]) -> list[BandTotal]:
+    """Linear meters (and cost) of edge banding for the *placed* parts, per band
+    id. Empty when no part is banded. Sorted by band id for stable output."""
+    millimeters: dict[str, float] = defaultdict(float)
+    for sheet in solution.sheets:
+        for placement in sheet.placements:
+            for band in placement.instance.banding:
+                millimeters[band.band_id] += band.run
+    totals: list[BandTotal] = []
+    for bid, total_mm in millimeters.items():
+        band = catalog.get(bid)
+        meters = total_mm / 1000.0
+        cost = band.cost * meters if (band and band.cost is not None) else None
+        totals.append(BandTotal(bid, band.name if band else None, meters, cost))
+    return sorted(totals, key=lambda b: b.band_id)
+
+
+@dataclass(frozen=True)
+class _Template:
+    """Unique part shape: (length, width, grain) post-oversize, matching packer dimensions."""
 
     length: float
     width: float
@@ -41,14 +56,7 @@ class _Template:
 
 
 def _unique_templates(project: Project) -> list[_Template]:
-    """Distinct (length, width, grain) tuples across all assemblies.
-
-    Two parts with identical shape and grain count once -- the metric
-    is "how many distinct shapes could be cut from the leftovers", not
-    "how many parts could be cut". A project with 10 copies of one
-    door is no more or less reusable-scrap-friendly than a project
-    with 1.
-    """
+    """Distinct (length, width, grain) shapes across all assemblies (each shape counted once)."""
     seen: set[_Template] = set()
     out: list[_Template] = []
     for asm in project.assembly.values():
@@ -69,14 +77,7 @@ def _template_fits(
     stock_grain: Grain | None,
     options: Options,
 ) -> bool:
-    """Can ``tmpl`` be cut from a rectangle of (offcut_length, offcut_width)?
-
-    Honours ``options.allow_rotation`` and -- when ``options.respect_grain``
-    is on and the template has a declared grain -- aligns the template's
-    grain with the parent stock's grain. Stocks with no declared grain
-    are treated as ``"length"``, matching the convention in
-    :func:`cutnest.pack.base.lock_rotation`.
-    """
+    """True iff ``tmpl`` fits in (offcut_length, offcut_width), honouring rotation and grain."""
     upright_ok = True
     rotated_ok = options.allow_rotation
     if options.respect_grain and tmpl.grain is not None:
@@ -88,33 +89,23 @@ def _template_fits(
             rotated_ok = False
         else:
             # Template's grain runs along its own width; only a rotated
-            # placement aligns it with the stock's length.
+            # placement aligns it with the stock's length. Grain lock
+            # overrides ``allow_rotation`` here -- the packer always rotates
+            # to honour grain (see ``base.lock_rotation`` / ``cuts._orientations``)
+            # -- so the fit check must allow rotation too, else it would
+            # under-count offcuts the saw could actually use.
             upright_ok = False
-            if not options.allow_rotation:
-                return False
+            rotated_ok = True
     if upright_ok and tmpl.length <= offcut_length and tmpl.width <= offcut_width:
         return True
     return rotated_ok and tmpl.width <= offcut_length and tmpl.length <= offcut_width
 
 
 def part_fit_count(solution: Solution, project: Project, options: Options) -> int:
-    """How many (part_template, recoverable_offcut) pairs admit a fit.
+    """Number of (part_template, recoverable_offcut) pairs that admit a fit.
 
-    For every unique part template in the project, count the number of
-    recoverable offcuts (filtered by ``min_reusable_side`` /
-    ``max_reusable_side``) it could be cut from -- honouring rotation
-    and grain. Sum across all templates.
-
-    Use as the secondary lex-rank key after ``sheets_used``: when two
-    layouts tie on sheets, prefer the one whose leftovers cover more
-    of the project's part variety. The project's *next* job is likely
-    to draw from the same template set, so scrap shaped like a
-    template is more valuable than scrap of arbitrary geometry.
-
-    The count is symmetric in template/offcut count: a project with 10
-    templates and 3 offcuts can score up to 30; a project with 3
-    templates and 10 offcuts can also score up to 30. Both regimes
-    are equally good when the metric saturates.
+    For each unique part shape, count offcuts it could be cut from (honouring
+    rotation and grain). Sum across all templates.
     """
     templates = _unique_templates(project)
     if not templates:
@@ -135,12 +126,7 @@ def part_fit_count(solution: Solution, project: Project, options: Options) -> in
 
 
 def largest_reusable_offcut_area(solution: Solution, options: Options) -> float:
-    """Area (mm^2) of the biggest recoverable offcut, or 0.0 if none.
-
-    Tertiary lex-rank key after ``sheets_used`` and ``part_fit_count``:
-    when both higher keys tie, prefer the layout that leaves the
-    single biggest piece of usable scrap.
-    """
+    """Area (mm^2) of the biggest recoverable offcut, or 0.0 if none."""
     best = 0.0
     for _, region in largest_offcut_per_sheet(
         solution.sheets,
@@ -152,97 +138,106 @@ def largest_reusable_offcut_area(solution: Solution, options: Options) -> float:
     return best
 
 
-def lex_rank_key(solution: Solution, project: Project, options: Options) -> tuple[int, int, float]:
-    """Lex-rank key for ``sorted()``: smaller is better.
+def total_reusable_offcut_area(solution: Solution, options: Options) -> float:
+    """Total area (mm^2) of all recoverable offcuts across the solution."""
+    total = 0.0
+    for _, regions in recoverable_offcuts_per_sheet(
+        solution.sheets,
+        min_side=options.min_reusable_side,
+        max_side=options.max_reusable_side,
+    ):
+        for region in regions:
+            total += region.area
+    return total
 
-    Tuple is ``(sheets_used, -part_fit_count, -largest_reusable_area)``
-    -- negating the latter two so a single ascending sort puts the
-    best candidate first. Equal tuples preserve the caller's
-    insertion order under Python's stable sort.
+
+def reusable_cost_savings(
+    solution: Solution, stocks: dict[str, Stock], options: Options
+) -> float | None:
+    """Cost value (same currency as ``Stock.cost``) of recoverable offcuts.
+
+    Returns ``None`` when any stock used in the solution has no cost, or when
+    the layout is non-guillotine (no cut-tree offcut analysis available).
+    Returns ``0.0`` when no offcuts qualify as reusable.
     """
-    return (
-        solution.sheets_used,
-        -part_fit_count(solution, project, options),
-        -largest_reusable_offcut_area(solution, options),
-    )
+    reusable_by_stock: dict[str, float] = {}
+    try:
+        for sheet, regions in recoverable_offcuts_per_sheet(
+            solution.sheets,
+            min_side=options.min_reusable_side,
+            max_side=options.max_reusable_side,
+        ):
+            for region in regions:
+                reusable_by_stock[sheet.stock_id] = (
+                    reusable_by_stock.get(sheet.stock_id, 0.0) + region.area
+                )
+    except NonGuillotinableError:
+        return None
+
+    if not reusable_by_stock:
+        return 0.0
+
+    total_area_by_stock: dict[str, float] = {}
+    for sheet in solution.sheets:
+        total_area_by_stock[sheet.stock_id] = (
+            total_area_by_stock.get(sheet.stock_id, 0.0) + sheet.total_area
+        )
+    sheets_per_stock = solution.sheets_per_stock()
+
+    savings = 0.0
+    for stock_id, reusable_area in reusable_by_stock.items():
+        stock = stocks.get(stock_id)
+        if stock is None or stock.cost is None:
+            return None
+        total_area = total_area_by_stock.get(stock_id, 0.0)
+        n_sheets = sheets_per_stock.get(stock_id, 0)
+        if total_area > 0:
+            total_stock_cost = stock.cost * n_sheets
+            savings += total_stock_cost * (reusable_area / total_area)
+
+    return savings
+
+
+# Reusability weighting for `reusable_value` (see module docstring). An
+# offcut's value is its area times f = size_factor * aspect_factor, both in
+# [0, 1]:
+#   size_factor ramps 0 -> 1 over [min_reusable_side, min_reusable_side + RAMP],
+#     so a piece reaches full size-credit RAMP mm above the floor;
+#   aspect_factor decays as the piece gets thinner (long/short ratio).
+# A deliberately simple, demand-free curve -- tune these two constants, or
+# (later) swap f for a job-history demand estimate. With RAMP -> 0 and K = 0
+# this degenerates to a binary gate (plain usable-area total).
+_REUSE_RAMP_MM = 300.0
+_REUSE_ASPECT_K = 0.2
+
+
+def _reuse_factor(short_side: float, long_side: float, floor: float) -> float:
+    """Reusability weight ``f in [0, 1]`` for one offcut. See module docstring."""
+    size = 0.0 if short_side <= floor else min(1.0, (short_side - floor) / _REUSE_RAMP_MM)
+    aspect = long_side / short_side if short_side > 0 else 1.0
+    aspect_factor = 1.0 / (1.0 + _REUSE_ASPECT_K * (aspect - 1.0))
+    return size * aspect_factor
+
+
+def reusable_value(solution: Solution, options: Options) -> float:
+    """Reusability-weighted offcut score: sum of ``area * f`` where ``f``
+    discounts thin/small pieces."""
+    floor = options.min_reusable_side
+    total = 0.0
+    for _, regions in recoverable_offcuts_per_sheet(
+        solution.sheets,
+        min_side=options.min_reusable_side,
+        max_side=options.max_reusable_side,
+    ):
+        for region in regions:
+            short = min(region.length, region.width)
+            long_side = max(region.length, region.width)
+            total += region.area * _reuse_factor(short, long_side, floor)
+    return total
 
 
 def total_cuts_count(solution: Solution, options: Options) -> int:
-    """Sum of saw passes across all sheets, kerf-sliver discounted.
-
-    Second ease-tiebreaker in :func:`ease_rank_key` after sheet count
-    and setup operations: when two layouts tie on sheets and ops, the
-    one with fewer physical cuts wins. ``options.kerf`` is passed
-    through so the count reflects real saw passes rather than
-    tree-node bookkeeping.
-    """
+    """Sum of saw passes (guillotine cuts) across all sheets, kerf-sliver
+    discounted. Reported in the CLI summary as a workflow-cost signal;
+    ``options.kerf`` is passed through so the count reflects real passes."""
     return sum(c for _, c in count_cuts_per_sheet(solution.sheets, kerf=options.kerf))
-
-
-def total_operations_count(solution: Solution, options: Options) -> int:
-    """Sum of distinct setup operations across all sheets.
-
-    First ease-tiebreaker in :func:`ease_rank_key` after sheet count.
-    An *operation* is a maximal subtree of the guillotine cut tree
-    whose internal cuts all share an axis -- physically, one fence
-    setup followed by one or more parallel rips. Setup time dominates
-    cut time on every human-operated saw, so operations is the
-    strongest operator-effort signal we have.
-
-    Ordering choice: operations sits *above* :func:`total_cuts_count`
-    in the ease key because a shelf layout with 30 cuts and 5
-    operations is much easier at the saw than a deep guillotine
-    layout with 25 cuts and 12 operations, even though the latter
-    has fewer cuts. ``options.kerf`` is forwarded so kerf-thin
-    sliver peels don't fake up phantom operations.
-    """
-    return sum(ops for _, ops in count_operations_per_sheet(solution.sheets, kerf=options.kerf))
-
-
-def total_cut_length_mm(solution: Solution, options: Options) -> float:
-    """Sum of saw travel (mm) across all sheets, kerf-sliver discounted.
-
-    Third ease-tiebreaker in :func:`ease_rank_key`. Two layouts can
-    tie on cut count but differ in travel: a layout that rips the
-    full sheet length to make strips first costs less saw travel
-    than one that interleaves short crosscuts with long rips, even
-    when the cut count is identical.
-    """
-    return sum(
-        length for _, length in total_cut_length_per_sheet(solution.sheets, kerf=options.kerf)
-    )
-
-
-def ease_rank_key(
-    solution: Solution, project: Project, options: Options
-) -> tuple[int, int, int, float, int, float]:
-    """Lex-rank key that prioritises ease of cutting over scrap shape.
-
-    Tuple is
-    ``(sheets_used, total_operations, total_cuts, total_cut_length_mm,
-       -part_fit_count, -largest_reusable_area)`` -- smaller is better.
-
-    Sheet count stays the primary key: this never trades material for
-    cut-ease. It only changes how ties on sheets are broken, swapping
-    in (fewer operations, fewer cuts, less saw travel) ahead of the
-    scrap-shape signals.
-
-    Operations is the structural-easiness signal that distinguishes
-    shelf-shaped layouts from deep guillotine layouts even when they
-    tie on cut count. It sits above raw cut count because setup time
-    dominates cut time at every human-operated saw.
-
-    Use case: when several strategies pack onto the same number of
-    sheets, the operator usually prefers the layout that's faster and
-    less error-prone at the saw, even if the offcut shape is slightly
-    worse. Pair this key with the layout by passing ``--rank-by ease``
-    on the CLI.
-    """
-    return (
-        solution.sheets_used,
-        total_operations_count(solution, options),
-        total_cuts_count(solution, options),
-        total_cut_length_mm(solution, options),
-        -part_fit_count(solution, project, options),
-        -largest_reusable_offcut_area(solution, options),
-    )

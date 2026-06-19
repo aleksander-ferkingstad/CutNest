@@ -7,7 +7,7 @@ units = "mm"
 # 96 parts, 6 unique sizes, single 2440x2000 stock at qty 5.
 
 [stock.sheet]
-material  = "plywood"
+material  = "sheet"
 length    = 2440
 width     = 2000
 thickness = 18
@@ -16,6 +16,7 @@ quantity  = 5
 
 [assembly.batch]
 stock = "sheet"
+quantity = 1
 parts = [
     { name = "p1", length = 650, width = 450, quantity = 18 },
     { name = "p2", length = 732, width = 650, quantity = 12 },
@@ -26,13 +27,7 @@ parts = [
 ]
 
 
-[[targets]]
-assembly = "batch"
-quantity = 1
-
-
 [options]
-optimizer      = "cuts"
 kerf           = 3.0
 cut_method     = "guillotine"
 allow_rotation = true

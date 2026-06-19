@@ -1,0 +1,33 @@
+[project]
+name = "param-demo"
+units = "mm"
+
+# One 1200 x 600 sheet. The part is 600 wide (== sheet width) and `param.len`
+# long. Two parts fit end-to-end only when 2*len + kerf <= 1200, i.e. len <= 598.
+# Nominal len = 605 packs 1 per sheet (4 sheets); the optimizer should find a
+# len <= 598 that packs 2 per sheet (2 sheets).
+[stock.ply]
+material  = "ply"
+length    = 1200
+width     = 600
+thickness = 18
+quantity  = 10
+
+[param.len]
+value = 605   # nominal: deliberately just over the 2-per-sheet threshold
+min   = 580
+max   = 610
+step  = 10
+
+[assembly.panel]
+stock = "ply"
+quantity = 1
+parts = [
+    { id = 1, name = "panel", length = "param.len", width = 600, quantity = 4 },
+]
+
+[options]
+kerf           = 4
+cut_method     = "guillotine"
+allow_rotation = true
+trim_edge      = 0

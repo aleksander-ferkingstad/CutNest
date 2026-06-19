@@ -7,54 +7,115 @@ import sys
 from pathlib import Path
 
 import click
+from tqdm import tqdm
 
 from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.export.csv import write_csv
 from cutnest.export.dxf import write_dxf
-from cutnest.loader import ProjectError, load_project
-from cutnest.pack.base import Strategy
+from cutnest.loader import ProjectError, load_project, load_raw
+from cutnest.model import Options, Project
 from cutnest.pack.cut_tree import (
     count_cuts_per_sheet,
     largest_offcut_per_sheet,
     recoverable_offcuts_per_sheet,
 )
-from cutnest.pack.metrics import (
-    ease_rank_key,
-    largest_reusable_offcut_area,
-    lex_rank_key,
-    part_fit_count,
-    total_cut_length_mm,
-    total_cuts_count,
-    total_operations_count,
-)
-from cutnest.pack.registry import (
-    get_strategy,
-    strategies_for,
-)
+from cutnest.pack.metrics import banding_bom, part_fit_count, reusable_cost_savings
+from cutnest.pack.prototype import PrototypeFirstStrategy
+from cutnest.pack.registry import pool_for
+from cutnest.params import OptimizeResult, ParamError, optimize_params
 from cutnest.render.pdf import render_pdf
+from cutnest.units import FEET_PER_METER, fmt_area, fmt_dims, fmt_length, length_suffix
 
-# Top-K rows shown in the ranking summary. The full pool can be ~95
-# strategies (the rectpack guillotine family contributes most of
-# them), so we cap the printed table at the first few and tell the
-# user how many we elided. Tweakable here without touching anything
-# else; tests assert against the header text, not the exact K.
-_RANKING_PRINT_TOP_K = 4
 
-# Strategy names that are *always* shown in the ranking table even if
-# they fall outside the top-K, and that ``--debug-pdfs`` always
-# renders. These are the hand-written / opt-in strategies whose
-# relative performance the user almost always wants to see; the
-# rectpack family is treated as a diverse ranking pool, not a list
-# of "canonical" choices.
-_CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "orsat"})
+# --- output styling ---------------------------------------------------------
+# click.echo strips these ANSI codes automatically when stdout is not a TTY
+# (piped to a file or captured by tests), so redirected output stays plain.
+def _dim(s: str) -> str:
+    return click.style(s, dim=True)
+
+
+def _good(s: str) -> str:
+    return click.style(s, fg="green")
+
+
+def _warn(s: str) -> str:
+    return click.style(s, fg="yellow")
+
+
+def _head(s: str) -> str:
+    return click.style(s, fg="cyan", bold=True)
+
+
+def _stat(label: str, value: str, *, value_fg: str | None = None, bold: bool = False) -> None:
+    """Print ``  label   value`` with the label dimmed and the value optionally coloured."""
+    padded = _dim(label.ljust(16))
+    styled = click.style(value, fg=value_fg, bold=bold) if (value_fg or bold) else value
+    click.echo(f"  {padded}{styled}")
+
+
+def _report_param_result(project: Project, result: OptimizeResult) -> None:
+    """Print the nominal-vs-optimized comparison from a param sweep."""
+    click.echo(
+        _head("param optimization") + _dim(f"  (grid search, {result.grid_total} combinations)")
+    )
+    for name in sorted(project.param):
+        nv = result.nominal.values[name]
+        bv = result.best.values[name]
+        if abs(nv - bv) > 1e-9:
+            change = _good(f"{nv:g} -> {bv:g} mm")
+        else:
+            change = _dim(f"{nv:g} mm (unchanged)")
+        click.echo(f"    {_dim(name + ':')} {change}")
+    ny = result.nominal.solution.stats()["total_yield"] * 100
+    by = result.best.solution.stats()["total_yield"] * 100
+    _stat("baseline:", f"{result.nominal.sheets} sheets, {ny:.1f}% yield")
+    if result.improved:
+        saved = result.nominal.sheets - result.best.sheets
+        if saved > 0:
+            note = f"  (saved {saved} sheet{'s' if saved != 1 else ''})"
+        else:
+            note = "  (same sheets, less waste)"
+        _stat("optimized:", f"{result.best.sheets} sheets, {by:.1f}% yield{note}", value_fg="green")
+    else:
+        click.echo("  " + _dim("no improvement: nominal dimensions already best (baseline kept)"))
+    click.echo()
+
+
+def _optimize_project_params(
+    project_file: Path, project: Project, options: Options, *, max_trials: int
+) -> Project:
+    """Grid-search the project's [param.*] dimensions and return the project
+    resolved at the winning values. Exits(2) on a user-facing error."""
+    raw = load_raw(project_file)
+    with tqdm(total=None, desc="params searching…", unit="combo", leave=False) as bar:
+
+        def _on_trial(run: int, total: int) -> None:
+            bar.total = total
+            bar.n = run
+            bar.refresh()
+
+        try:
+            result = optimize_params(
+                raw, project.param, options, max_trials=max_trials, on_trial=_on_trial
+            )
+        except ParamError as e:
+            bar.close()
+            click.echo(f"error: {e}", err=True)
+            sys.exit(2)
+
+    _report_param_result(project, result)
+    return result.best.project
 
 
 @click.command()
-@click.argument(
-    "project_file",
+@click.option(
+    "-p",
+    "--project",
+    "project_file_opt",
     type=click.Path(dir_okay=False, path_type=Path),
-    default=Path("cutlist.toml"),
+    required=True,
+    help="Project file to solve.",
 )
 @click.option(
     "-o",
@@ -91,65 +152,52 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "orsat"})
     ),
 )
 @click.option(
-    "--force-strategy",
-    "force_strategy",
-    type=str,
-    default=None,
-    hidden=True,
-    help=(
-        "Benchmarking only: skip the lex-rank picker and pin a single strategy. "
-        "Accepts any name from ``implemented_strategies()`` -- the rectpack "
-        "family alone contributes ~90 names so they're not enumerated here."
-    ),
-)
-@click.option(
-    "--orsat-budget",
-    "orsat_budget_cli",
+    "--time-budget",
+    "--deep-budget",
+    "time_budget_cli",
     type=click.FloatRange(min=0),
     default=None,
     help=(
-        "Add the CP-SAT (orsat) strategy with this per-stock time budget "
-        "in seconds. Default 0 (orsat disabled). Requires the cutnest[orsat] "
-        "extra. Overrides [options].orsat_budget when set."
+        "Solver time budget in seconds for the PackingSolver engine (anytime "
+        "tree search; it reaches its best in well under a second on most jobs, "
+        "so a couple of seconds is plenty). Overrides [options].deep_budget. "
+        "(--deep-budget is a deprecated alias.)"
     ),
 )
 @click.option(
-    "--orsat-no-warm-start",
-    "orsat_no_warm_start",
+    "--prototype",
+    "prototype_first",
     is_flag=True,
     default=False,
-    hidden=True,
     help=(
-        "Debug only: skip the cuts warm-start when running orsat. Useful for "
-        "verifying CP-SAT's answer is independent of the heuristic; strictly "
-        "worse than warm-started orsat at any finite time budget."
+        "Prototype-first mode: pack one copy of each assembly that has "
+        "'prototype = true' in the TOML onto the first sheets, then pack "
+        "the rest normally. Lets you assemble and validate one of each "
+        "type before committing to the full cut. No-op if no assemblies "
+        "are marked prototype."
     ),
 )
 @click.option(
-    "--rank-by",
-    "rank_by",
-    type=click.Choice(["default", "ease"]),
-    default="default",
-    help=(
-        "How to break ties when strategies tie on sheets used. "
-        "'default' = (sheets / fit / largest_reusable) -- prefer layouts "
-        "that leave the most usable scrap. "
-        "'ease' = (sheets / cuts / cut_length / fit / largest_reusable) -- "
-        "prefer layouts that are quicker and less error-prone at the saw. "
-        "Sheet count is always the primary key; this flag never trades "
-        "material for cut-ease."
-    ),
-)
-@click.option(
-    "--debug-pdfs",
-    "debug_pdfs",
+    "--optimize-params",
+    "optimize_params_flag",
     is_flag=True,
     default=False,
-    hidden=True,
     help=(
-        "Debug only: also render one PDF per losing strategy next to the "
-        "winner's output, named <stem>.<strategy>.pdf. No-op when a single "
-        "strategy was pinned via --force-strategy or [options].optimizer."
+        "Grid-search the [param.*] dimensions for the layout that uses the "
+        "fewest sheets (ties broken by least waste), then solve at those "
+        "values. No-op-with-error if no [param.*] blocks are defined."
+    ),
+)
+@click.option(
+    "--param-trials",
+    "param_trials",
+    type=click.IntRange(min=1),
+    default=2000,
+    show_default=True,
+    help=(
+        "Maximum number of param combinations to evaluate. The full grid "
+        "(product of each param's min..max by step) must not exceed this; a "
+        "larger grid is rejected so coverage is never silently truncated."
     ),
 )
 @click.option(
@@ -161,93 +209,82 @@ _CANONICAL_STRATEGIES: frozenset[str] = frozenset({"cuts", "waste", "orsat"})
 )
 @click.version_option(__version__, package_name="cutnest")
 def main(
-    project_file: Path,
+    project_file_opt: Path,
     output: Path | None,
     test_fit: bool,
     csv_path: Path | None,
     dxf_path: Path | None,
-    force_strategy: str | None,
-    orsat_budget_cli: float | None,
-    orsat_no_warm_start: bool,
-    rank_by: str,
-    debug_pdfs: bool,
+    time_budget_cli: float | None,
+    prototype_first: bool,
+    optimize_params_flag: bool,
+    param_trials: int,
     verbose: bool,
 ) -> None:
-    """Solve the cut list described in PROJECT_FILE (default ./cutlist.toml)."""
+    """Solve the cut list described by --project."""
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
         format="%(levelname)s: %(message)s",
     )
 
+    resolved_project_file = project_file_opt
+
     try:
-        project = load_project(project_file)
+        project = load_project(resolved_project_file)
     except ProjectError as e:
         click.echo(str(e), err=True)
         sys.exit(2)
 
-    plan = expand(project, test_fit=test_fit)
+    # Solver time budget: CLI flag wins over [options].deep_budget.
+    budget = time_budget_cli if time_budget_cli is not None else project.options.deep_budget
+    options = project.options.model_copy(update={"deep_budget": budget})
 
-    # Effective orsat budget: CLI flag wins over [options].orsat_budget.
-    # Then inject back into options so OrsatStrategy.solve() sees the
-    # right value.
-    effective_budget = (
-        orsat_budget_cli if orsat_budget_cli is not None else project.options.orsat_budget
-    )
-    options = project.options.model_copy(update={"orsat_budget": effective_budget})
-
-    # Decide which strategies to run. A ``--force-strategy`` flag or the
-    # deprecated ``[options].optimizer`` pin both skip the lex rank and
-    # use a single named strategy; otherwise we run every strategy
-    # implemented for the project's ``cut_method`` and rank the
-    # resulting solutions. Orsat is added on top of the heuristic
-    # candidates only when its budget is positive.
-    pinned = force_strategy or options.optimizer
-    if pinned is not None:
-        try:
-            candidates: list[Strategy] = [get_strategy(pinned)]
-        except ValueError as e:
-            # ``click.Choice`` used to gate this with a generic 'invalid
-            # choice' message; we now accept any string and validate
-            # here so the help text doesn't have to enumerate ~95 names.
-            click.echo(f"error: {e}", err=True)
-            sys.exit(2)
-        if pinned == "orsat" and orsat_no_warm_start:
-            candidates[0].warm_start = False  # pyright: ignore[reportAttributeAccessIssue]
-    else:
-        candidates = list(strategies_for(options.cut_method))
-        if not candidates:
+    if optimize_params_flag:
+        if not project.param:
             click.echo(
-                f"error: no strategies implemented for cut_method {options.cut_method!r}",
+                "error: --optimize-params needs at least one [param.<id>] block",
                 err=True,
             )
             sys.exit(2)
-        if effective_budget > 0:
-            try:
-                orsat = get_strategy("orsat")
-            except ValueError:
-                click.echo(
-                    "error: --orsat-budget requires the ortools extra "
-                    "(install with `uv tool install cutnest[orsat]`).",
-                    err=True,
-                )
-                sys.exit(2)
-            if orsat_no_warm_start:
-                orsat.warm_start = False  # pyright: ignore[reportAttributeAccessIssue]
-            candidates.append(orsat)
+        project = _optimize_project_params(
+            resolved_project_file, project, options, max_trials=param_trials
+        )
 
-    # Run every candidate, then rank by the active key. Sheet count is
-    # always primary, so this never trades material for tiebreaker
-    # signals. The default key prefers usable scrap shape; ``--rank-by
-    # ease`` swaps in (cuts, cut_length) ahead of the scrap signals
-    # for operators who'd rather have a faster, less error-prone job
-    # at the saw when sheet count is already tied. Python's stable
-    # sort preserves the registry's preferred-first order on ties.
-    key_fn = ease_rank_key if rank_by == "ease" else lex_rank_key
-    ranked = [(strat, strat.solve(plan, options)) for strat in candidates]
-    ranked.sort(key=lambda pair: key_fn(pair[1], project, options))
-    _, solution = ranked[0]
+    plan = expand(project, test_fit=test_fit)
 
-    out_path = output if output is not None else project_file.with_suffix(".pdf")
+    pool = pool_for(options.cut_method)
+    if not pool:
+        click.echo(
+            f"error: no packing engine for cut_method {options.cut_method!r}",
+            err=True,
+        )
+        sys.exit(2)
+    strategy = pool[0]
+    if not strategy.available():
+        click.echo(
+            "error: the PackingSolver binary was not found. Build and install "
+            "it locally with `cutnest-install-packsolver` (requires git, cmake, "
+            "and a C++ toolchain). It installs into ~/.local/share/cutnest/bin/ "
+            "so every CutNest entry point on the machine picks it up, "
+            "regardless of which Python environment ran the install. "
+            "Alternatively, point $CUTNEST_PACKINGSOLVER_BIN at an existing "
+            "PackingSolver binary directory.",
+            err=True,
+        )
+        sys.exit(2)
+
+    if prototype_first:
+        proto_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
+        if not proto_ids:
+            click.echo(
+                "warning: --prototype has no effect: no assemblies have 'prototype = true'",
+                err=True,
+            )
+        else:
+            strategy = PrototypeFirstStrategy(strategy, proto_ids)
+
+    solution = strategy.solve(plan, options)
+
+    out_path = output if output is not None else resolved_project_file.with_suffix(".pdf")
     render_pdf(solution, project, out_path)
 
     if csv_path is not None:
@@ -259,146 +296,100 @@ def main(
         for p in dxf_files:
             click.echo(f"wrote {p}")
 
-    # Debug fan-out: render the losing canonical candidates next to
-    # the winner so they can be diffed visually. Naturally a no-op
-    # when only one candidate ran (pinned), since ``ranked[1:]`` is
-    # empty. Limited to the canonical set (cuts/waste/orsat) because
-    # the rectpack family contributes ~90 losers, which would
-    # explode debug-pdf output without much added insight. Suffix
-    # keeps the winner at the user-requested path so non-debug
-    # callers see no surprises.
-    if debug_pdfs:
-        for loser_strat, loser_solution in ranked[1:]:
-            if loser_strat.name not in _CANONICAL_STRATEGIES:
-                continue
-            loser_path = out_path.with_stem(f"{out_path.stem}.{loser_strat.name}")
-            render_pdf(loser_solution, project, loser_path)
-            click.echo(f"wrote {loser_path}")
-
+    is_guillotine = options.cut_method == "guillotine"
+    units = project.project.units
     stats = solution.stats(stocks=project.stock)
-    click.echo(f"wrote {out_path}")
-    click.echo(f"  strategy:       {stats['strategy']}")
-    click.echo(f"  sheets used:    {stats['sheets_used']}")
-    click.echo(f"  parts placed:   {stats['parts_placed']}")
-    click.echo(f"  parts unplaced: {stats['parts_unplaced']}")
-    click.echo(f"  overall yield:  {stats['total_yield'] * 100:.1f}%")
-    if stats.get("total_cost") is not None:
-        click.echo(f"  total cost:     {stats['total_cost']:.2f}")
-
-    # Total saw passes across all sheets, computed from the guillotine
-    # cut tree. Complements the yield % with a workflow-cost signal:
-    # same yield + fewer cuts = faster, safer job at the saw. Pass
-    # the project's kerf so the count discounts kerf-thin sliver
-    # peels that don't represent extra physical passes.
-    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf))
-    click.echo(f"  total cuts:     {cuts_total}")
-
-    # Largest recoverable offcut across the whole solution. Complements
-    # the yield % with a usable-piece signal: same yield + bigger offcut
-    # = more material the cutter can save. Filtered by the
-    # `min_reusable_side` / `max_reusable_side` bounds so kerf slivers
-    # and pieces too big to count as scrap don't appear here.
-    min_side = project.options.min_reusable_side
-    max_side = project.options.max_reusable_side
-    per_sheet = largest_offcut_per_sheet(solution.sheets, min_side=min_side, max_side=max_side)
-    best = max(
-        ((sheet, region) for sheet, region in per_sheet if region is not None),
-        key=lambda pair: pair[1].area,
-        default=None,
+    click.echo(_dim("wrote ") + str(out_path))
+    click.echo()
+    click.echo(_head("result"))
+    if units != "mm":
+        _stat("units:", units)
+    _stat("strategy:", str(stats["strategy"]), value_fg="green", bold=True)
+    _stat("sheets used:", str(stats["sheets_used"]), bold=True)
+    _stat("parts placed:", str(stats["parts_placed"]))
+    _stat(
+        "parts unplaced:",
+        str(stats["parts_unplaced"]),
+        value_fg="red" if stats["parts_unplaced"] else None,
     )
-    if best is not None:
-        sheet, region = best
-        click.echo(
-            f"  largest offcut: {region.length:.0f} x {region.width:.0f} mm "
-            f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, "
-            f"{sheet.stock_id})"
+    _stat("overall yield:", f"{stats['total_yield'] * 100:.1f}%")
+    offcut_ids = project.offcut_ids
+    if offcut_ids:
+        used = sum(1 for s in solution.sheets if s.stock_id in offcut_ids)
+        available = sum(project.stock[i].quantity for i in offcut_ids)
+        _stat("offcuts used:", f"{used} of {available} reclaimed piece(s)")
+    if stats.get("total_cost") is not None:
+        buy_cost = stats["total_cost"]
+        _stat("buy cost:", f"{buy_cost:.2f}")
+        savings = reusable_cost_savings(solution, project.stock, project.options)
+        if savings is not None:
+            _stat(
+                "effective cost:",
+                _good(f"{buy_cost - savings:.2f}") + _dim("  (after reusable offcuts)"),
+            )
+
+    # Cut-tree metrics: only for guillotine layouts.
+    if is_guillotine:
+        cuts_total = sum(
+            c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf)
         )
+        _stat("total cuts:", str(cuts_total))
 
-    # Reusable scrap roll-up across the whole solution. Two layouts with
-    # the same overall yield can differ wildly in *recoverable* scrap:
-    # one big square-ish piece per sheet beats many small fragments at
-    # the offcut rack. Only printed when `min_reusable_side` is set,
-    # because at the 0 default every kerf sliver counts as "recoverable"
-    # and the number is meaningless.
-    if min_side > 0:
-        reusable = [
-            r
-            for _, regions in recoverable_offcuts_per_sheet(
-                solution.sheets, min_side=min_side, max_side=max_side
-            )
-            for r in regions
-        ]
-        total_area_m2 = sum(r.area for r in reusable) / 1e6
-        bounds = f"{min_side:.0f}-{max_side:.0f}" if max_side is not None else f">= {min_side:.0f}"
-        click.echo(
-            f"  reusable scrap: {len(reusable)} piece(s), "
-            f"{total_area_m2:.2f} m^2 total "
-            f"(short side {bounds} mm)"
+        min_side = project.options.min_reusable_side
+        max_side = project.options.max_reusable_side
+        per_sheet = largest_offcut_per_sheet(solution.sheets, min_side=min_side, max_side=max_side)
+        best = max(
+            ((sheet, region) for sheet, region in per_sheet if region is not None),
+            key=lambda pair: pair[1].area,
+            default=None,
         )
-
-        # Companion shape-fit signal: how many of the project's part
-        # shapes could be cut from those leftovers. Same gating as the
-        # area roll-up above -- at the 0 default the count would be
-        # dominated by kerf-sliver noise and tell the user nothing.
-        fit = part_fit_count(solution, project, project.options)
-        click.echo(f"  part fit count: {fit}  (templates x recoverable offcuts)")
-
-    # If more than one strategy ran, expose the full ranking so the
-    # user can see how close the runner-up came. Helpful for debugging
-    # "why did it pick this one?" and for spotting when one strategy
-    # is silently dominating the suite. All metrics are always shown
-    # so cross-strategy comparison doesn't require a second run; the
-    # column order tracks the active ``--rank-by`` so the tiebreakers
-    # actually in use sit just after sheet count. With the rectpack
-    # family the pool is large, so we cap the table at the first
-    # ``_RANKING_PRINT_TOP_K`` rows and print a count for the rest.
-    if len(ranked) > 1:
-        if rank_by == "ease":
-            click.echo(
-                "  strategy ranking by ease "
-                "(sheets / operations / cuts / cut_len / fit / largest_reusable):"
+        if best is not None:
+            sheet, region = best
+            _stat(
+                "largest offcut:",
+                f"{fmt_dims(region.length, region.width, units)} "
+                + _dim(
+                    f"(ratio {region.aspect_ratio:.2f}, sheet {sheet.index + 1}, {sheet.stock_id})"
+                ),
             )
-        else:
-            click.echo(
-                "  strategy ranking "
-                "(sheets / fit / largest_reusable / operations / cuts / cut_len):"
-            )
-        top_k = ranked[:_RANKING_PRINT_TOP_K]
-        # Always append rows for canonical strategies that fell
-        # outside the top-K, so the user can see how cuts/waste/orsat
-        # compare even when the rectpack family dominates the head
-        # of the list. Preserves original rank order in each group.
-        top_k_names = {pair[0].name for pair in top_k}
-        canonical_extras = [
-            pair
-            for pair in ranked
-            if pair[0].name in _CANONICAL_STRATEGIES and pair[0].name not in top_k_names
-        ]
-        shown = top_k + canonical_extras
-        hidden_count = len(ranked) - len(shown)
-        winner_strategy = ranked[0][0]
-        for strat, sol in shown:
-            sheets_n = sol.sheets_used
-            fit = part_fit_count(sol, project, project.options)
-            area = largest_reusable_offcut_area(sol, project.options)
-            ops = total_operations_count(sol, project.options)
-            cuts = total_cuts_count(sol, project.options)
-            length = total_cut_length_mm(sol, project.options)
-            marker = "*" if strat is winner_strategy else " "
-            if rank_by == "ease":
-                click.echo(
-                    f"   {marker} {strat.name}: "
-                    f"{sheets_n} / {ops} / {cuts} / {length:.0f} mm / "
-                    f"{fit} / {area:.0f} mm^2"
+
+        if min_side > 0:
+            reusable = [
+                r
+                for _, regions in recoverable_offcuts_per_sheet(
+                    solution.sheets, min_side=min_side, max_side=max_side
                 )
+                for r in regions
+            ]
+            total_area = sum(r.area for r in reusable)
+            if max_side is not None:
+                bounds = f"{fmt_length(min_side, units)}-{fmt_length(max_side, units)}"
             else:
-                click.echo(
-                    f"   {marker} {strat.name}: "
-                    f"{sheets_n} / {fit} / {area:.0f} mm^2 / "
-                    f"{ops} / {cuts} / {length:.0f} mm"
-                )
-        if hidden_count > 0:
-            click.echo(f"   ... and {hidden_count} more candidate(s)")
+                bounds = f">= {fmt_length(min_side, units)}"
+            _stat(
+                "reusable scrap:",
+                f"{len(reusable)} piece(s), {fmt_area(total_area, units)} total "
+                + _dim(f"(short side {bounds} {length_suffix(units)})"),
+            )
+
+            fit = part_fit_count(solution, project, project.options)
+            _stat("part fit count:", f"{fit}" + _dim("  (templates x recoverable offcuts)"))
+
+    # Edge-banding BOM (independent of cut method): linear meters + cost per band.
+    bands = banding_bom(solution, project.banding)
+    if bands:
+        total_band_cost = 0.0
+        priced = False
+        for b in bands:
+            run = f"{b.meters * FEET_PER_METER:.2f} ft" if units == "inch" else f"{b.meters:.2f} m"
+            line = run
+            if b.cost is not None:
+                line += _dim(f"  ({b.cost:.2f})")
+                total_band_cost += b.cost
+                priced = True
+            _stat(f"band {b.name or b.band_id}:", line)
+        if priced:
+            _stat("banding cost:", f"{total_band_cost:.2f}")
 
     if verbose:
         for sheet in solution.sheets:
@@ -409,7 +400,13 @@ def main(
             )
 
     if solution.unplaced:
-        click.echo(f"warning: {len(solution.unplaced)} part(s) could not be placed", err=True)
+        click.echo(
+            click.style(
+                f"warning: {len(solution.unplaced)} part(s) could not be placed",
+                fg="red",
+            ),
+            err=True,
+        )
         sys.exit(1)
 
 

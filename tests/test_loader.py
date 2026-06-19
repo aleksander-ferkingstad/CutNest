@@ -36,9 +36,6 @@ def test_loads_full_sample_fixture() -> None:
     assert set(project.stock) == {"plywood-18mm", "hardboard-6mm"}
     assert set(project.assembly) == {"60cm-cabinet", "80cm-cabinet"}
     assert project.stock["plywood-18mm"].quantity == 10
-    # The fixture no longer pins `optimizer`, so the runner will
-    # auto-rank all strategies for the chosen cut_method.
-    assert project.options.optimizer is None
     assert project.options.kerf == pytest.approx(2.2)
     assert [t.assembly for t in project.targets] == ["60cm-cabinet", "80cm-cabinet"]
 
@@ -52,7 +49,7 @@ def test_oversize_int_normalizes_to_pair() -> None:
 def test_per_part_stock_override() -> None:
     project = load_project(FULL_SAMPLE)
     back = next(p for p in project.assembly["60cm-cabinet"].parts if p.name == "back")
-    assert back.stock == "hardboard-6mm"
+    assert back.stock == "hardboard"
     resolved = project.resolved_stock_for("60cm-cabinet", back)
     assert resolved.id == "hardboard-6mm"
 
@@ -68,8 +65,7 @@ def test_default_stock_used_when_part_has_none() -> None:
 @pytest.mark.parametrize(
     ("fixture", "needle"),
     [
-        ("missing_assembly.toml", "unknown assembly"),
-        ("missing_stock.toml", "unknown stock"),
+        ("missing_stock.toml", "unknown material"),
         ("part_too_big.toml", "does not fit"),
         ("no_resolvable_stock.toml", "no stock"),
         ("zero_quantity.toml", "greater than 0"),
@@ -162,16 +158,10 @@ def test_options_max_reusable_side_equal_to_min_is_ok() -> None:
     assert opts.min_reusable_side == opts.max_reusable_side == 100.0
 
 
-def test_options_optimizer_default_is_none_for_auto_rank() -> None:
-    # The runner reads `optimizer is None` as "auto-rank every
-    # implemented strategy" -- so the default must stay None.
-    assert Options().optimizer is None
-
-
-def test_options_legacy_optimizer_value_emits_deprecation_warning() -> None:
-    # The old key still parses for one release and pins the run to that
-    # strategy, but the validator emits a DeprecationWarning pointing
-    # users at the new --force-strategy flag + auto-ranking default.
-    with pytest.warns(DeprecationWarning, match="optimizer"):
-        opts = Options.model_validate({"optimizer": "cuts"})
-    assert opts.optimizer == "cuts"
+def test_options_optimizer_key_is_rejected() -> None:
+    # The deprecated `optimizer` pin was removed in v2: the runner
+    # always auto-ranks the strategy pool, so the key is now an unknown
+    # option and `extra="forbid"` rejects it rather than silently
+    # honouring a stale pin.
+    with pytest.raises(ValidationError):
+        Options.model_validate({"optimizer": "cuts"})

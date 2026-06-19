@@ -1,0 +1,1052 @@
+"""Streamlit GUI for CutNest — a form-driven front end for non-coders.
+
+Mirrors the `cutlist.toml` schema as custom editable grids (stock, offcuts,
+assemblies & parts, params) plus plain controls for project/options, then shows
+the cutting plan inline. Works in millimetres or inches; the project is
+normalised to mm for solving, so files round-trip with the `cutnest` CLI.
+
+The grids are built from individual input widgets (not `st.data_editor`) so a
+single click edits a cell, Tab moves to the next field, and each row has its own
+delete button alongside a dedicated add button.
+
+Launch with `cutnest-gui` (optionally `cutnest-gui path/to/project.toml`, which
+opens that file and auto-saves edits back to it), or
+`streamlit run .../gui/app.py`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import sys
+import tempfile
+import tomllib
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import streamlit as st
+
+from cutnest.export.csv import write_csv
+from cutnest.export.dxf import write_dxf
+from cutnest.gui.core import (
+    EngineUnavailable,
+    coerce_dim,
+    project_from_raw,
+    raw_to_toml,
+    rows_to_table,
+    solve,
+)
+from cutnest.loader import ProjectError
+from cutnest.model import Options
+from cutnest.pack.cut_tree import (
+    NonGuillotinableError,
+    recoverable_offcuts_per_sheet,
+)
+from cutnest.pack.metrics import (
+    banding_bom,
+    reusable_cost_savings,
+    total_cuts_count,
+    total_reusable_offcut_area,
+)
+from cutnest.render.pdf import render_figures, render_pdf
+from cutnest.units import MM_PER_INCH, fmt_area, fmt_dims, fmt_run_meters, length_suffix
+
+GRAIN_CHOICES = ["", "length", "width"]
+EDGE_OPTIONS = ["top", "bottom", "left", "right"]
+UNIT_LABELS = {"mm": "Millimetres (mm)", "inch": "Inches (in)"}
+SETUP_VIEW = "📐 Setup"
+RESULTS_VIEW = "📊 Results"
+# Grid columns holding physical lengths — converted when the unit toggle flips
+# (mirrors cutnest.units._DIMENSION_KEYS for the GUI's editable state).
+_GRID_NUM_DIMS = {
+    "g_stock": ("length", "width", "thickness"),
+    "g_offcut": ("length", "width", "thickness"),
+    "g_param": ("value", "min", "max", "step"),
+}
+_PART_DIMS = ("length", "width")  # text columns: may also hold "param.<id>"
+_OPT_DIM_KEYS = (
+    "opt_kerf",
+    "opt_part_spacing",
+    "opt_trim_edge",
+    "opt_min_reusable",
+    "opt_max_reusable",
+)
+_GRID_KEYS = ("g_stock", "g_offcut", "g_param", "g_asm")  # + g_parts__<aid>
+
+
+# --- unit conversion (display only; solving always normalises to mm) --------
+def _conv_num(value: float, old: str, new: str) -> float:
+    mm = value * MM_PER_INCH if old == "inch" else float(value)
+    # mm to 2 dp (0.01 mm is below saw tolerance), inches to 4 dp; keeps
+    # mm<->inch<->mm round-trips from drifting (2440 -> 96.063 -> 2440.0).
+    return round(mm / MM_PER_INCH, 4) if new == "inch" else round(mm, 2)
+
+
+def _fmt_num(value: float) -> str:
+    """A compact string for a text dimension cell ("600", "23.622")."""
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def _conv_text_cell(s: Any, old: str, new: str) -> Any:
+    """Convert a part length/width text cell, leaving param refs / fractions."""
+    text = str(s).strip()
+    if not text or text.startswith("param."):
+        return s
+    try:
+        return _fmt_num(_conv_num(float(text), old, new))
+    except ValueError:
+        return s  # fractional like "23 1/2" — leave for the inch parser
+
+
+def _num_or_none(value: Any) -> float | None:
+    """Parse an optional numeric cell ('' -> None, else float, else None)."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+# --- default / blank state --------------------------------------------------
+def _blank_stock() -> list[dict]:
+    return [
+        {
+            "id": "ply18",
+            "material": "plywood",
+            "length": 2440.0,
+            "width": 1220.0,
+            "thickness": 18.0,
+            "quantity": 10,
+            "grain": "",
+            "cost": "",
+        }
+    ]
+
+
+def _blank_parts() -> list[dict]:
+    return [
+        {
+            "name": "side",
+            "length": "600",
+            "width": "300",
+            "quantity": 2,
+            "stock": "",
+            "grain": "",
+            "banding": [],
+        }
+    ]
+
+
+def _default_options() -> dict[str, Any]:
+    o = Options().model_dump()
+    o["max_reusable_side"] = 0.0  # GUI sentinel: 0 = no cap (-> None)
+    return o
+
+
+def _next_uid() -> int:
+    ss = st.session_state
+    ss["_uid_seq"] = ss.get("_uid_seq", 0) + 1
+    return ss["_uid_seq"]
+
+
+def _with_uids(rows: list[dict]) -> list[dict]:
+    return [{**r, "_uid": _next_uid()} for r in rows]
+
+
+def _init_state() -> None:
+    """Seed every session_state key exactly once."""
+    ss = st.session_state
+    ss.setdefault("_uid_seq", 0)
+    ss.setdefault("pname", "My project")
+    ss.setdefault("units", "mm")
+    ss.setdefault("band_thickness", 0.0)
+    if "g_stock" not in ss:
+        ss["g_stock"] = _with_uids(_blank_stock())
+    ss.setdefault("g_offcut", [])
+    ss.setdefault("g_param", [])
+    if "g_asm" not in ss:
+        ss["g_asm"] = _with_uids(
+            [{"id": "cabinet", "stock": "plywood", "quantity": 1, "prototype": False}]
+        )
+    if "g_parts__cabinet" not in ss:
+        ss["g_parts__cabinet"] = _with_uids(_blank_parts())
+    for field, val in _default_options().items():
+        ss.setdefault(f"opt_{field}", val)
+    ss.setdefault("run_test_fit", False)
+    ss.setdefault("run_prototype", False)
+    ss.setdefault("view", SETUP_VIEW)
+    ss.setdefault("pending_solve", False)
+
+
+# --- load a TOML project into state -----------------------------------------
+def _part_store_keys() -> list[str]:
+    ids = [(m.get("id") or "").strip() for m in st.session_state.get("g_asm", [])]
+    return [f"g_parts__{i}" for i in ids if i]
+
+
+def _prune_widget_keys() -> None:
+    """Drop the per-cell widget keys for every grid so the widgets re-seed from
+    the underlying row data on the next run (used after load / unit switch)."""
+    ss = st.session_state
+    prefixes = tuple(f"{k}~" for k in (*_GRID_KEYS, *_part_store_keys()))
+    for k in [k for k in ss if isinstance(k, str) and k.startswith(prefixes)]:
+        del ss[k]
+
+
+def _stock_row(sid: str, s: dict) -> dict:
+    return {
+        "id": sid,
+        "material": s.get("material", "unknown"),
+        "length": s.get("length"),
+        "width": s.get("width"),
+        "thickness": s.get("thickness"),
+        "quantity": s.get("quantity"),
+        "grain": s.get("grain") or "",
+        "cost": s.get("cost"),
+    }
+
+
+def _offcut_row(oid: str, o: dict) -> dict:
+    return {
+        "id": oid,
+        "material": o.get("material", "unknown"),
+        "length": o.get("length"),
+        "width": o.get("width"),
+        "thickness": o.get("thickness"),
+        "quantity": o.get("quantity"),
+        "cost": o.get("cost"),
+    }
+
+
+def _param_row(pid: str, p: dict) -> dict:
+    return {
+        "id": pid,
+        "value": p.get("value"),
+        "min": p.get("min"),
+        "max": p.get("max"),
+        "step": p.get("step", 5.0),
+    }
+
+
+def _part_row(p: dict) -> dict:
+    return {
+        "name": p.get("name"),
+        "length": str(p.get("length")),
+        "width": str(p.get("width")),
+        "quantity": p.get("quantity"),
+        "stock": p.get("stock") or "",
+        "grain": p.get("grain") or "",
+        "banding": list((p.get("banding") or {}).keys()),
+    }
+
+
+def _load_options_into_state(raw: dict[str, Any]) -> None:
+    ss = st.session_state
+    opts = _default_options()
+    opts.update(raw.get("options", {}))
+    if opts.get("max_reusable_side") is None:
+        opts["max_reusable_side"] = 0.0
+    for field, val in opts.items():
+        ss[f"opt_{field}"] = val
+
+
+def _load_raw_into_state(raw: dict[str, Any]) -> None:
+    """Populate editable state from a parsed TOML dict (in its own units)."""
+    ss = st.session_state
+    ss.pname = raw.get("project", {}).get("name", "Imported project")
+    ss.units = raw.get("project", {}).get("units", "mm")
+    bands = raw.get("banding", {})
+    ss.band_thickness = next((b.get("thickness", 0.0) for b in bands.values()), 0.0) or 0.0
+
+    ss.g_stock = _with_uids([_stock_row(sid, s) for sid, s in raw.get("stock", {}).items()])
+    ss.g_offcut = _with_uids([_offcut_row(oid, o) for oid, o in raw.get("offcut", {}).items()])
+    ss.g_param = _with_uids([_param_row(pid, p) for pid, p in raw.get("param", {}).items()])
+
+    for k in [k for k in ss if isinstance(k, str) and k.startswith("g_parts__")]:
+        del ss[k]
+    assemblies = raw.get("assembly", {})
+    ss.g_asm = _with_uids(
+        [
+            {
+                "id": aid,
+                "stock": asm.get("stock") or "",
+                "quantity": asm.get("quantity", 1),
+                "prototype": asm.get("prototype", False),
+            }
+            for aid, asm in assemblies.items()
+        ]
+    )
+    for aid, asm in assemblies.items():
+        ss[f"g_parts__{aid}"] = _with_uids([_part_row(p) for p in asm.get("parts", [])])
+
+    _load_options_into_state(raw)
+    _prune_widget_keys()
+
+
+# --- unit toggle ------------------------------------------------------------
+def _switch_units(old: str, new: str) -> None:
+    """Convert every dimension field in place from `old` to `new` units, then
+    drop the widget keys so the inputs re-seed from the converted values."""
+    ss = st.session_state
+    for key, cols in _GRID_NUM_DIMS.items():
+        for row in ss.get(key, []):
+            for c in cols:
+                if isinstance(row.get(c), (int, float)):
+                    row[c] = _conv_num(row[c], old, new)
+    for k in _part_store_keys():
+        for row in ss.get(k, []):
+            for c in _PART_DIMS:
+                row[c] = _conv_text_cell(row.get(c, ""), old, new)
+    for ok in _OPT_DIM_KEYS:
+        if isinstance(ss.get(ok), (int, float)):
+            ss[ok] = _conv_num(ss[ok], old, new)
+    if isinstance(ss.get("band_thickness"), (int, float)) and ss["band_thickness"]:
+        ss["band_thickness"] = _conv_num(ss["band_thickness"], old, new)
+    ss.units = new
+    _prune_widget_keys()
+
+
+# --- assemble a TOML-shaped dict from state ---------------------------------
+def _opt(value: Any) -> Any:
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+def _parts_from_rows(rows: list[dict[str, Any]], band_id: str | None) -> list[dict[str, Any]]:
+    parts = []
+    for p in rows:
+        name = (p.get("name") or "").strip()
+        if not name:
+            continue
+        part = {
+            "name": name,
+            "length": coerce_dim(p.get("length")),
+            "width": coerce_dim(p.get("width")),
+            "quantity": p.get("quantity"),
+            "stock": _opt(p.get("stock")),
+            "grain": _opt(p.get("grain")),
+        }
+        edges = p.get("banding") or []
+        if band_id and edges:
+            part["banding"] = dict.fromkeys(edges, band_id)
+        parts.append(part)
+    return parts
+
+
+def _options_from_state() -> dict[str, Any]:
+    ss = st.session_state
+    out = {f: ss.get(f"opt_{f}") for f in _default_options() if f != "max_reusable_side"}
+    cap = ss.get("opt_max_reusable") or 0.0
+    out["max_reusable_side"] = cap if cap > 0 else None
+    return out
+
+
+def _assemble_raw() -> dict[str, Any]:
+    ss = st.session_state
+    band_thickness = ss.get("band_thickness", 0.0) or 0.0
+    band_id = "edgeband" if band_thickness > 0 else None
+
+    raw: dict[str, Any] = {
+        "project": {"name": ss.pname, "units": ss.units},
+        "options": _options_from_state(),
+        "stock": rows_to_table(
+            ss.g_stock,
+            lambda r: {
+                "material": r.get("material") or "unknown",
+                "length": r.get("length"),
+                "width": r.get("width"),
+                "thickness": r.get("thickness"),
+                "quantity": r.get("quantity"),
+                "grain": _opt(r.get("grain")),
+                "cost": _num_or_none(r.get("cost")),
+            },
+        ),
+        "assembly": {
+            aid: {
+                "stock": _opt(meta.get("stock")),
+                "quantity": meta.get("quantity", 1),
+                "prototype": meta.get("prototype", False),
+                "parts": _parts_from_rows(ss.get(f"g_parts__{aid}", []), band_id),
+            }
+            for meta in ss.g_asm
+            if (aid := (meta.get("id") or "").strip())
+        },
+    }
+    offcut = rows_to_table(
+        ss.g_offcut,
+        lambda r: {
+            "material": r.get("material") or "unknown",
+            "length": r.get("length"),
+            "width": r.get("width"),
+            "thickness": r.get("thickness"),
+            "quantity": r.get("quantity"),
+            "cost": _num_or_none(r.get("cost")),
+        },
+    )
+    if offcut:
+        raw["offcut"] = offcut
+    param = rows_to_table(
+        ss.g_param,
+        lambda r: {
+            "value": r.get("value"),
+            "min": r.get("min"),
+            "max": r.get("max"),
+            "step": r.get("step", 5.0),
+        },
+    )
+    if param:
+        raw["param"] = param
+    # A single global band, applied to whichever edges each part selected.
+    if band_id and any(p.get("banding") for k in _part_store_keys() for p in ss.get(k, [])):
+        raw["banding"] = {band_id: {"thickness": band_thickness, "name": "edge band"}}
+    return raw
+
+
+# --- custom editable grid ---------------------------------------------------
+def _init_cell(col: dict, row: dict) -> Any:
+    v = row.get(col["key"])
+    kind = col["kind"]
+    if kind == "num":
+        return float(v) if isinstance(v, (int, float)) else 0.0
+    if kind == "int":
+        return int(v) if isinstance(v, (int, float)) else 1
+    if kind == "check":
+        return bool(v)
+    if kind == "multiselect":
+        return list(v) if isinstance(v, list) else []
+    if kind == "select":
+        return v if v in col["options"] else col["options"][0]
+    return "" if v is None else str(v)
+
+
+def _cell_widget(col: dict, wk: str) -> None:
+    kind = col["kind"]
+    label = col["label"]
+    common = {"key": wk, "label_visibility": "collapsed"}
+    if kind == "num":
+        st.number_input(label, min_value=col.get("min", 0.0), step=col.get("step", 1.0), **common)
+    elif kind == "int":
+        st.number_input(label, min_value=col.get("min", 1), step=1, **common)
+    elif kind == "check":
+        st.checkbox(label, **common)
+    elif kind == "select":
+        st.selectbox(label, col["options"], **common)
+    elif kind == "multiselect":
+        st.multiselect(label, col["options"], placeholder="none", **common)
+    else:  # text
+        st.text_input(label, placeholder=col.get("placeholder", ""), **common)
+
+
+def custom_grid(state_key: str, columns: list[dict], *, add_label: str) -> list[dict]:
+    """A spreadsheet-style editor built from plain widgets: single-click to edit,
+    Tab between fields, a 🗑 button per row and a dedicated add button. Rows carry
+    a stable ``_uid`` so widget keys survive add/delete without mis-mapping."""
+    ss = st.session_state
+    rows: list[dict] = ss.setdefault(state_key, [])
+    widths = [c["w"] for c in columns] + [0.45]
+
+    with st.container(border=True):
+        head = st.columns(widths, vertical_alignment="bottom")
+        for col, hc in zip(columns, head, strict=False):
+            hc.caption(col["label"])
+        for row in rows:
+            uid = row["_uid"]
+            cells = st.columns(widths, vertical_alignment="center")
+            for col, cc in zip(columns, cells, strict=False):
+                wk = f"{state_key}~{uid}~{col['key']}"
+                if wk not in ss:
+                    ss[wk] = _init_cell(col, row)
+                with cc:
+                    _cell_widget(col, wk)
+                row[col["key"]] = ss[wk]
+            if cells[-1].button("🗑", key=f"{state_key}~del~{uid}", help="Delete this row"):
+                ss[state_key] = [r for r in rows if r["_uid"] != uid]
+                st.rerun()
+        if st.button(add_label, key=f"{state_key}~add"):
+            rows.append({"_uid": _next_uid(), **{c["key"]: _init_cell(c, {}) for c in columns}})
+            st.rerun()
+    return rows
+
+
+def _txt(key: str, label: str, w: float, **kw: Any) -> dict:
+    return {"key": key, "label": label, "kind": "text", "w": w, **kw}
+
+
+def _numc(key: str, label: str, w: float = 1.0, **kw: Any) -> dict:
+    return {"key": key, "label": label, "kind": "num", "w": w, **kw}
+
+
+# --- setup tab --------------------------------------------------------------
+def _render_setup() -> None:
+    ss = st.session_state
+    suf = length_suffix(ss.units)
+    ss.pname = st.text_input("Project name", value=ss.pname)
+
+    st.subheader("Stock")
+    st.caption("Sheet material the saw draws from. `material` groups the sheets a part may use.")
+    custom_grid(
+        "g_stock",
+        [
+            _txt("id", "ID", 1.1),
+            _txt("material", "Material", 1.3),
+            _numc("length", f"Length ({suf})"),
+            _numc("width", f"Width ({suf})"),
+            _numc("thickness", f"Thick ({suf})"),
+            {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7},
+            {
+                "key": "grain",
+                "label": "Grain",
+                "kind": "select",
+                "options": GRAIN_CHOICES,
+                "w": 1.0,
+            },
+            _txt("cost", "Cost/sheet", 1.0, placeholder="—"),
+        ],
+        add_label="+ Add stock",
+    )
+
+    with st.expander("Reclaimed offcuts (optional) — free scrap fed back as stock"):
+        custom_grid(
+            "g_offcut",
+            [
+                _txt("id", "ID", 1.1),
+                _txt("material", "Material", 1.3),
+                _numc("length", f"Length ({suf})"),
+                _numc("width", f"Width ({suf})"),
+                _numc("thickness", f"Thick ({suf})"),
+                {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7},
+                _txt("cost", "Cost", 1.0, placeholder="—"),
+            ],
+            add_label="+ Add offcut",
+        )
+
+    _render_assemblies(suf)
+    _render_banding(suf)
+
+    with st.expander("Tunable dimensions / params (optional)"):
+        st.caption(
+            "Reference these from a part's length/width as `param.<id>`; "
+            "`cutnest --optimize-params` searches them."
+        )
+        custom_grid(
+            "g_param",
+            [
+                _txt("id", "ID", 1.2),
+                _numc("value", f"Nominal ({suf})"),
+                _numc("min", f"Min ({suf})"),
+                _numc("max", f"Max ({suf})"),
+                _numc("step", f"Step ({suf})"),
+            ],
+            add_label="+ Add param",
+        )
+
+    _render_options(suf)
+
+
+def _render_assemblies(suf: str) -> None:
+    ss = st.session_state
+    st.subheader("Assemblies & parts")
+    st.caption("An assembly is a group of parts (e.g. one cabinet). Pick one to edit its parts.")
+    asm = _assembly_grid()
+    asm_ids = [m["id"] for m in asm if (m.get("id") or "").strip()]
+    if not asm_ids:
+        return
+    if ss.get("asm_pick") not in asm_ids:
+        ss.asm_pick = asm_ids[0]
+    chosen = st.selectbox("Edit parts for assembly", asm_ids, key="asm_pick")
+    st.caption(
+        f"Parts in **{chosen}**. Length/width accept a number, a fraction "
+        f"(e.g. `23 1/2` in inch mode) or a `param.<id>` reference. "
+        f"'Banded edges' glue edge-banding on the chosen sides (set the thickness below)."
+    )
+    custom_grid(
+        f"g_parts__{chosen}",
+        [
+            _txt("name", "Name", 1.4),
+            _txt("length", f"Length ({suf})", 1.0),
+            _txt("width", f"Width ({suf})", 1.0),
+            {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7},
+            _txt("stock", "Material override", 1.2),
+            {
+                "key": "grain",
+                "label": "Grain",
+                "kind": "select",
+                "options": GRAIN_CHOICES,
+                "w": 0.9,
+            },
+            {
+                "key": "banding",
+                "label": "Banded edges",
+                "kind": "multiselect",
+                "options": EDGE_OPTIONS,
+                "w": 1.8,
+            },
+        ],
+        add_label="+ Add part",
+    )
+
+
+def _assembly_grid() -> list[dict]:
+    return custom_grid(
+        "g_asm",
+        [
+            _txt("id", "ID", 1.3),
+            _txt("stock", "Default material", 1.4),
+            {"key": "quantity", "label": "Qty to build", "kind": "int", "w": 1.0},
+            {"key": "prototype", "label": "Prototype?", "kind": "check", "w": 0.9},
+        ],
+        add_label="+ Add assembly",
+    )
+
+
+def _render_banding(suf: str) -> None:
+    ss = st.session_state
+    with st.expander("Edge banding"):
+        st.caption(
+            "One global band glued to whichever part edges you select above. "
+            "A banded edge is cut smaller by the band thickness so the part "
+            "finishes on size. Set 0 to disable banding."
+        )
+        ss.band_thickness = st.number_input(
+            f"Edge banding thickness ({suf})  ·  0 = off",
+            min_value=0.0,
+            value=float(ss.get("band_thickness", 0.0) or 0.0),
+            step=0.1,
+        )
+
+
+def _render_options(suf: str) -> None:
+    with st.expander("Solver options"):
+        c1, c2 = st.columns(2)
+        with c1:
+            st.selectbox("Cut method", ["guillotine", "free"], key="opt_cut_method")
+            st.selectbox(
+                "Guillotine stages",
+                [2, 3],
+                key="opt_cut_stages",
+                help="2 = head saw (rip then crosscut), 3 = panel saw.",
+            )
+            st.selectbox(
+                "First cut direction",
+                ["any", "horizontal", "vertical"],
+                key="opt_first_cut",
+                help="Force the first guillotine cut's orientation (rip vs crosscut first).",
+            )
+            st.selectbox(
+                "Minimize",
+                ["sheets", "cost"],
+                key="opt_objective",
+                help="'cost' needs every stock priced.",
+            )
+            st.number_input(f"Kerf ({suf})", min_value=0.0, key="opt_kerf")
+            st.number_input(
+                f"Part spacing ({suf})",
+                min_value=0.0,
+                key="opt_part_spacing",
+                help="Extra clearance between parts on top of the kerf (CNC tabs / tool radius).",
+            )
+        with c2:
+            st.checkbox("Allow rotation", key="opt_allow_rotation")
+            st.checkbox("Respect grain", key="opt_respect_grain")
+            st.number_input(f"Edge trim ({suf})", min_value=0.0, key="opt_trim_edge")
+            st.number_input(
+                f"Min reusable offcut side ({suf})", min_value=0.0, key="opt_min_reusable"
+            )
+            st.number_input(
+                f"Max reusable offcut side ({suf}, 0 = no cap)",
+                min_value=0.0,
+                key="opt_max_reusable",
+            )
+            st.number_input(
+                "Solver time budget (s)",
+                min_value=0.0,
+                max_value=10.0,
+                key="opt_deep_budget",
+                help="0 uses the 1 s default; higher searches longer (10 s cap).",
+            )
+        st.divider()
+        st.checkbox(
+            "Test fit (one of each)",
+            key="run_test_fit",
+            help="Lay out a single copy of each assembly.",
+        )
+        st.checkbox(
+            "Prototype-first",
+            key="run_prototype",
+            help="Pack assemblies marked 'prototype' onto the first sheets.",
+        )
+
+
+# --- results tab ------------------------------------------------------------
+def _fig_png(fig, dpi: int = 150) -> bytes:
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+    return buf.getvalue()
+
+
+def _pdf_bytes(solution, project) -> bytes:
+    with tempfile.TemporaryDirectory() as td:
+        return Path(render_pdf(solution, project, Path(td) / "plan.pdf")).read_bytes()
+
+
+def _exports(solution, project) -> None:
+    c1, c2, c3 = st.columns(3)
+    c1.download_button(
+        "⬇ PDF plan",
+        _pdf_bytes(solution, project),
+        file_name="cutting-plan.pdf",
+        mime="application/pdf",
+        width="stretch",
+    )
+    with tempfile.TemporaryDirectory() as td:
+        csv_path = Path(td) / "cutlist.csv"
+        write_csv(solution, project, csv_path)
+        c2.download_button(
+            "⬇ CSV cut list",
+            csv_path.read_bytes(),
+            file_name="cutlist.csv",
+            mime="text/csv",
+            width="stretch",
+        )
+        dxf_files = write_dxf(solution, project, Path(td) / "dxf")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for f in dxf_files:
+                zf.write(f, arcname=Path(f).name)
+        c3.download_button(
+            "⬇ DXF (zip)",
+            buf.getvalue(),
+            file_name="dxf.zip",
+            mime="application/zip",
+            width="stretch",
+        )
+
+
+def _stats_panel(solution, project) -> None:
+    u = project.project.units
+    stats = solution.stats(stocks=project.stock)
+    opts = project.options
+    cols = st.columns(4)
+    cols[0].metric("Sheets used", stats["sheets_used"])
+    cols[1].metric("Parts placed", stats["parts_placed"])
+    cols[2].metric("Parts unplaced", stats["parts_unplaced"])
+    cols[3].metric("Overall yield", f"{stats['total_yield'] * 100:.1f}%")
+
+    extra = st.columns(4)
+    if stats.get("total_cost") is not None:
+        buy = stats["total_cost"]
+        extra[0].metric("Buy cost", f"{buy:.2f}")
+        savings = reusable_cost_savings(solution, project.stock, project.options)
+        if savings:
+            extra[1].metric(
+                "Effective cost",
+                f"{buy - savings:.2f}",
+                delta=f"-{savings:.2f}",
+                delta_color="inverse",
+                help="after reusable offcuts",
+            )
+    if opts.cut_method == "guillotine":
+        extra[2].metric("Total cuts", total_cuts_count(solution, opts))
+    try:
+        area = total_reusable_offcut_area(solution, opts)
+        pieces = sum(
+            len(r)
+            for _, r in recoverable_offcuts_per_sheet(
+                solution.sheets, min_side=opts.min_reusable_side, max_side=opts.max_reusable_side
+            )
+        )
+        if pieces:
+            extra[3].metric("Reusable scrap", fmt_area(area, u), help=f"{pieces} piece(s)")
+    except NonGuillotinableError:
+        pass
+
+    if solution.unplaced:
+        st.error(
+            f"{len(solution.unplaced)} part(s) could not be placed — they don't fit any stock."
+        )
+    if project.offcut_ids:
+        used = sum(1 for s in solution.sheets if s.stock_id in project.offcut_ids)
+        avail = sum(project.stock[i].quantity for i in project.offcut_ids)
+        st.caption(f"Reclaimed offcuts used: {used} of {avail} piece(s).")
+
+    _by_stock_table(solution, project)
+    _banding_table(solution, project, u)
+
+
+def _by_stock_table(solution, project) -> None:
+    agg: dict[str, dict[str, float]] = {}
+    for s in solution.sheets:
+        a = agg.setdefault(s.stock_id, {"sheets": 0, "used": 0.0, "total": 0.0, "parts": 0})
+        a["sheets"] += 1
+        a["used"] += s.used_area
+        a["total"] += s.total_area
+        a["parts"] += len(s.placements)
+    if not agg:
+        return
+    rows = [
+        {
+            "stock": sid,
+            "sheets": f"{int(a['sheets'])}/{project.stock[sid].quantity}",
+            "parts": int(a["parts"]),
+            "yield": f"{(a['used'] / a['total'] * 100) if a['total'] else 0:.1f}%",
+        }
+        for sid, a in agg.items()
+    ]
+    with st.expander("By stock", expanded=True):
+        st.dataframe(rows, hide_index=True, width="stretch")
+
+
+def _banding_table(solution, project, u: str) -> None:
+    bands = banding_bom(solution, project.banding)
+    if not bands:
+        return
+    with st.expander("Edge-banding BOM", expanded=True):
+        st.dataframe(
+            [
+                {
+                    "band": b.name or b.band_id,
+                    "length": fmt_run_meters(b.meters, u),
+                    "cost": "" if b.cost is None else f"{b.cost:.2f}",
+                }
+                for b in bands
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+
+
+def _plan_grid(solution, project) -> None:
+    u = project.project.units
+    figs = render_figures(solution, project, for_screen=True, include_summary=False)
+    n = len(figs)
+    st.write("### Cutting plan")
+    ncols = 2
+    for start in range(0, n, ncols):
+        cols = st.columns(ncols, gap="medium", vertical_alignment="top")
+        for j, col in enumerate(cols):
+            i = start + j
+            if i >= n:
+                break
+            sheet = solution.sheets[i]
+            with col:
+                st.image(_fig_png(figs[i]), width="stretch")
+                st.caption(
+                    f"Sheet {i + 1}/{n} · {sheet.stock_id} · "
+                    f"{fmt_dims(sheet.nominal_length, sheet.nominal_width, u)} · "
+                    f"{len(sheet.placements)} parts · {sheet.yield_fraction * 100:.0f}% yield"
+                )
+
+
+# --- auto-save --------------------------------------------------------------
+def _initial_toml_path() -> Path | None:
+    for arg in sys.argv[1:]:
+        if arg.endswith(".toml"):
+            return Path(arg).expanduser().resolve()
+    return None
+
+
+def _auto_save(toml_text: str) -> None:
+    """Auto-save the project to its target path whenever the content changes.
+
+    A browser upload never reveals the file's real disk location, so dropped
+    files are pointed at ``CWD/<name>`` (see `_handle_upload`); launching with a
+    path saves in place. The first render for any target is adopted as a baseline
+    so merely opening a file never rewrites it — only later edits are written.
+    """
+    ss = st.session_state
+    path: Path | None = ss.get("toml_path")
+    digest = hashlib.sha256(toml_text.encode("utf-8")).hexdigest()
+    if path is None:
+        status = "Not auto-saving — pick a save location below, or download a copy."
+    elif ss.get("_saved_hash") is None:
+        ss._saved_hash = digest  # baseline: opening must not rewrite the file
+        status = f"✓ Auto-saving edits to `{path}`"
+    elif ss._saved_hash != digest:
+        try:
+            path.write_text(toml_text, encoding="utf-8")
+            ss._saved_hash = digest
+            status = f"✓ Auto-saved to `{path}`"
+        except OSError as e:
+            status = f"⚠️ Could not auto-save to {path}: {e}"
+    else:
+        status = f"✓ Auto-saving edits to `{path}`"
+    _save_controls(toml_text, status=status)
+
+
+def _save_controls(toml_text: str, *, status: str) -> None:
+    """Status line plus an expander to retarget the save location / download."""
+    ss = st.session_state
+    st.caption(status)
+    with st.expander("Change save location · download a copy"):
+        current = str(ss.get("toml_path") or "")
+        new = st.text_input(
+            "Save to (absolute path)",
+            value=current,
+            placeholder=str(Path.cwd() / "cutlist.toml"),
+            help="Edits are written here automatically.",
+        )
+        if st.button("Set save location") and new.strip():
+            p = Path(new).expanduser()
+            if not p.is_absolute() or not p.parent.is_dir():
+                st.error("Enter an absolute path inside an existing folder.")
+            else:
+                try:
+                    p.write_text(toml_text, encoding="utf-8")
+                    ss.toml_path = p
+                    ss._saved_hash = hashlib.sha256(toml_text.encode("utf-8")).hexdigest()
+                    st.toast(f"Saved to {p}", icon="✅")
+                    st.rerun()
+                except OSError as e:
+                    st.error(f"Could not save to {p}: {e}")
+        fname = ss.toml_path.name if ss.get("toml_path") else "cutlist.toml"
+        st.download_button("⬇ Download a copy", toml_text, file_name=fname, mime="text/plain")
+
+
+# --- app shell --------------------------------------------------------------
+def _open_path_once() -> None:
+    """If launched with a .toml path, load it once and remember the path."""
+    ss = st.session_state
+    if "toml_path" in ss:
+        return
+    p = _initial_toml_path()
+    ss.toml_path = p
+    if p is not None and p.is_file():
+        try:
+            _load_raw_into_state(tomllib.loads(p.read_text("utf-8")))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
+            st.error(f"Could not read {p}: {e}")
+
+
+def _handle_upload() -> None:
+    ss = st.session_state
+    uploaded = st.file_uploader(
+        "Open a project — drag & drop a .toml here, or click Browse",
+        type=["toml"],
+        help="Drop a cutlist.toml onto this box, or browse for one. It loads automatically.",
+    )
+    if uploaded is None or ss.get("_loaded_file_id") == uploaded.file_id:
+        return
+    try:
+        _load_raw_into_state(tomllib.loads(uploaded.getvalue().decode("utf-8")))
+        ss._loaded_file_id = uploaded.file_id
+        # The browser hides the upload's real path, so target the working dir
+        # under the same name; the user can retarget under "Change save location".
+        ss.toml_path = (Path.cwd() / uploaded.name).resolve()
+        ss.pop("_saved_hash", None)
+        st.success(f"Loaded {uploaded.name} — auto-saving to {ss.toml_path}")
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        st.error(f"Could not read TOML: {e}")
+
+
+def _toolbar() -> bool:
+    """Render the upload row + a units / optimize row; return True if Optimize clicked."""
+    ss = st.session_state
+    _handle_upload()  # full-width dropzone so drag & drop is obvious
+    units_col, _, run_col = st.columns([2, 2, 1.4], vertical_alignment="bottom")
+    with units_col:
+        chosen = st.radio(
+            "Units",
+            ["mm", "inch"],
+            format_func=lambda x: UNIT_LABELS[x],
+            index=["mm", "inch"].index(ss.units),
+            horizontal=True,
+        )
+        if chosen != ss.units:
+            _switch_units(ss.units, chosen)
+            st.rerun()
+    with run_col:
+        return st.button("⚙ Optimize", type="primary", width="stretch")
+
+
+def _run_solve() -> None:
+    """Build, validate and solve the project; stash result/error in state."""
+    ss = st.session_state
+    try:
+        project = project_from_raw(_assemble_raw())
+        solution = solve(
+            project, project.options, test_fit=ss.run_test_fit, prototype_first=ss.run_prototype
+        )
+    except (ProjectError, EngineUnavailable) as e:
+        ss.result, ss.result_error = None, str(e)
+    else:
+        ss.result, ss.result_error = (solution, project), None
+
+
+def _solve_with_status() -> None:
+    """Run the solve inside a live status box so the user sees it working, then
+    a clear done/failed result. Called on the Results view right after the user
+    presses Optimize (which navigates here)."""
+    ss = st.session_state
+    with st.status("Optimizing — packing your parts onto sheets…", expanded=True) as status:
+        st.write("Running the packing solver…")
+        _run_solve()
+        if ss.result_error:
+            status.update(label="Optimization failed — see details below", state="error")
+        else:
+            sol, _ = ss.result
+            status.update(
+                label=f"Done — {sol.sheets_used} sheet(s), {sol.parts_placed} part(s) placed",
+                state="complete", expanded=False,
+            )
+    ss.pending_solve = False
+    if not ss.result_error:
+        sol, _ = ss.result
+        st.toast(f"Optimized: {sol.sheets_used} sheets, {sol.parts_placed} parts", icon="✅")
+
+
+def _render_results() -> None:
+    ss = st.session_state
+    if ss.get("pending_solve"):
+        _solve_with_status()
+    if ss.get("result_error"):
+        st.error(ss.result_error)
+    elif ss.get("result"):
+        solution, project = ss.result
+        _stats_panel(solution, project)
+        _exports(solution, project)
+        _plan_grid(solution, project)
+    else:
+        st.info("Set up your project, then press **⚙ Optimize** — the plan appears here.")
+
+
+def main() -> None:
+    st.set_page_config(page_title="CutNest", layout="wide")
+    st.markdown(
+        "<style>.block-container{max-width:1180px;margin:auto;padding-top:2.2rem;}</style>",
+        unsafe_allow_html=True,
+    )
+    _init_state()
+    _open_path_once()
+    ss = st.session_state
+
+    st.title("CutNest")
+    st.caption("Sheet cut-list optimizer — describe your stock and parts, get a cutting plan.")
+
+    if _toolbar():  # Optimize pressed -> jump to Results and solve there
+        ss.pending_solve = True
+        ss.view = "📊 Results"
+        st.rerun()
+
+    # A controllable view switcher (st.tabs can't be navigated programmatically,
+    # so we drive the active section ourselves to auto-show the result).
+    st.segmented_control("View", [SETUP_VIEW, RESULTS_VIEW], key="view",
+                         label_visibility="collapsed", width="stretch")
+    st.divider()
+    if (ss.get("view") or SETUP_VIEW) == RESULTS_VIEW:
+        _render_results()
+    else:
+        _render_setup()
+        try:
+            _auto_save(raw_to_toml(_assemble_raw()))
+        except Exception as e:  # serialization must never crash the page
+            st.caption(f"(auto-save unavailable: {e})")
+
+
+if __name__ == "__main__":
+    main()

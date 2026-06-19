@@ -16,6 +16,7 @@ quantity  = 5
 
 [assembly.bookshelf]
 stock = "plywood"
+quantity = 3
 parts = [
     { name = "side",    length = 1800, width = 300, quantity = 2 },
     { name = "shelf",   length = 740,  width = 280, quantity = 5 },
@@ -24,13 +25,7 @@ parts = [
 ]
 
 
-[[targets]]
-assembly = "bookshelf"
-quantity = 3
-
-
 [options]
-optimizer      = "cuts"
 kerf           = 3.0
 cut_method     = "guillotine"
 allow_rotation = true

@@ -24,8 +24,7 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
     total_cut_length,
 )
-from cutnest.pack.cuts import CutsStrategy
-from cutnest.pack.waste import WasteStrategy
+from tests.conftest import NaiveStrategy
 
 _STOCK = Stock(
     id="t",
@@ -44,7 +43,7 @@ def _inst(idx: int, length: float, width: float) -> PartInstance:
         target_index=idx,
         part_id=idx,
         part_name=f"p{idx}",
-        stock_id=_STOCK.id,
+        material=_STOCK.material,
         length=length,
         width=width,
     )
@@ -249,7 +248,8 @@ def _build_plan_with(instances: tuple[PartInstance, ...], stock: Stock) -> Plan:
     return Plan(
         instances=instances,
         stocks={stock.id: stock},
-        by_stock={stock.id: instances},
+        by_material={stock.material: instances},
+        stocks_by_material={stock.material: [stock]},
     )
 
 
@@ -265,40 +265,14 @@ def _build_plan_with(instances: tuple[PartInstance, ...], stock: Stock) -> Plan:
     kerf=st.sampled_from([0.0, 3.0]),
 )
 @settings(max_examples=30, suppress_health_check=[HealthCheck.too_slow])
-def test_cut_tree_recovers_from_cuts_strategy(
+def test_cut_tree_recovers_from_naive_strategy(
     parts: list[tuple[float, float]], kerf: float
 ) -> None:
     stock = _stock_for(quantity=4)
     instances = tuple(_inst(i, length, width) for i, (length, width) in enumerate(parts))
     plan = _build_plan_with(instances, stock)
     options = Options(allow_rotation=True, kerf=kerf)
-    solution = CutsStrategy().solve(plan, options)
-    for sheet in solution.sheets:
-        tree = build_cut_tree(sheet)
-        _all_placements_appear_once(sheet, tree)
-        _leaves_partition_the_sheet(sheet, tree)
-
-
-@given(
-    parts=st.lists(
-        st.tuples(
-            st.floats(min_value=50.0, max_value=400.0, allow_nan=False, allow_infinity=False),
-            st.floats(min_value=50.0, max_value=400.0, allow_nan=False, allow_infinity=False),
-        ),
-        min_size=1,
-        max_size=8,
-    ),
-    kerf=st.sampled_from([0.0, 3.0]),
-)
-@settings(max_examples=30, suppress_health_check=[HealthCheck.too_slow])
-def test_cut_tree_recovers_from_waste_strategy(
-    parts: list[tuple[float, float]], kerf: float
-) -> None:
-    stock = _stock_for(quantity=4)
-    instances = tuple(_inst(i, length, width) for i, (length, width) in enumerate(parts))
-    plan = _build_plan_with(instances, stock)
-    options = Options(allow_rotation=True, kerf=kerf)
-    solution = WasteStrategy().solve(plan, options)
+    solution = NaiveStrategy().solve(plan, options)
     for sheet in solution.sheets:
         tree = build_cut_tree(sheet)
         _all_placements_appear_once(sheet, tree)
@@ -481,6 +455,18 @@ def test_count_cuts_kerf_default_matches_raw_node_count() -> None:
     # 1 separating cut + 1 kerf-peel = 2 raw branches.
     assert count_cuts(tree) == 2
     assert count_cuts(tree, kerf=2.2) == 1
+
+
+def test_count_cuts_keeps_thin_edge_offcut_against_sheet_boundary() -> None:
+    # A 97x50 part on a 100x50 sheet leaves a 3 mm waste strip at the RIGHT
+    # *sheet edge*. Even when kerf >= 3 that strip must still be ripped off --
+    # there is no neighbour whose separating cut already removed it -- so it
+    # counts as a real cut. (Regression: the kerf discount used to swallow any
+    # <= kerf empty peel, including genuine boundary offcuts, reporting 0.)
+    sheet = _make_sheet([_placement(0, 0.0, 0.0, 97.0, 50.0)], length=100.0, width=50.0)
+    tree = build_cut_tree(sheet)
+    assert count_cuts(tree) == 1
+    assert count_cuts(tree, kerf=3.0) == 1
 
 
 # ---------------------------------------------------------------------------
