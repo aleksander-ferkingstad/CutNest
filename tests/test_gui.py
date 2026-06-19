@@ -113,7 +113,20 @@ def _click(at, key):
 def test_app_renders_without_error():
     at = AppTest.from_file(APP, default_timeout=90).run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["📐 Setup", "📊 Results"]
+    assert at.session_state["view"] == "📐 Setup"  # starts on the Setup view
+
+
+def test_optimize_navigates_to_results_and_solves():
+    """Pressing Optimize must switch to the Results view and produce a result."""
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    for b in at.button:
+        if "Optimize" in b.label:
+            b.click()
+    at.run()
+    assert at.session_state["view"] == "📊 Results"
+    assert not at.session_state["pending_solve"]  # solve ran (flag cleared)
+    assert "result" in at.session_state and at.session_state["result"]  # noqa: RUF019
+    assert not at.exception
 
 
 def test_units_toggle_converts_and_round_trips():

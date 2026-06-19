@@ -55,6 +55,8 @@ from cutnest.units import MM_PER_INCH, fmt_area, fmt_dims, fmt_run_meters, lengt
 GRAIN_CHOICES = ["", "length", "width"]
 EDGE_OPTIONS = ["top", "bottom", "left", "right"]
 UNIT_LABELS = {"mm": "Millimetres (mm)", "inch": "Inches (in)"}
+SETUP_VIEW = "📐 Setup"
+RESULTS_VIEW = "📊 Results"
 # Grid columns holding physical lengths — converted when the unit toggle flips
 # (mirrors cutnest.units._DIMENSION_KEYS for the GUI's editable state).
 _GRID_NUM_DIMS = {
@@ -177,6 +179,8 @@ def _init_state() -> None:
         ss.setdefault(f"opt_{field}", val)
     ss.setdefault("run_test_fit", False)
     ss.setdefault("run_prototype", False)
+    ss.setdefault("view", SETUP_VIEW)
+    ss.setdefault("pending_solve", False)
 
 
 # --- load a TOML project into state -----------------------------------------
@@ -965,18 +969,41 @@ def _run_solve() -> None:
     ss = st.session_state
     try:
         project = project_from_raw(_assemble_raw())
-        with st.spinner("Solving…"):
-            solution = solve(
-                project, project.options, test_fit=ss.run_test_fit, prototype_first=ss.run_prototype
-            )
+        solution = solve(
+            project, project.options, test_fit=ss.run_test_fit, prototype_first=ss.run_prototype
+        )
     except (ProjectError, EngineUnavailable) as e:
         ss.result, ss.result_error = None, str(e)
     else:
         ss.result, ss.result_error = (solution, project), None
 
 
+def _solve_with_status() -> None:
+    """Run the solve inside a live status box so the user sees it working, then
+    a clear done/failed result. Called on the Results view right after the user
+    presses Optimize (which navigates here)."""
+    ss = st.session_state
+    with st.status("Optimizing — packing your parts onto sheets…", expanded=True) as status:
+        st.write("Running the packing solver…")
+        _run_solve()
+        if ss.result_error:
+            status.update(label="Optimization failed — see details below", state="error")
+        else:
+            sol, _ = ss.result
+            status.update(
+                label=f"Done — {sol.sheets_used} sheet(s), {sol.parts_placed} part(s) placed",
+                state="complete", expanded=False,
+            )
+    ss.pending_solve = False
+    if not ss.result_error:
+        sol, _ = ss.result
+        st.toast(f"Optimized: {sol.sheets_used} sheets, {sol.parts_placed} parts", icon="✅")
+
+
 def _render_results() -> None:
     ss = st.session_state
+    if ss.get("pending_solve"):
+        _solve_with_status()
     if ss.get("result_error"):
         st.error(ss.result_error)
     elif ss.get("result"):
@@ -985,7 +1012,7 @@ def _render_results() -> None:
         _exports(solution, project)
         _plan_grid(solution, project)
     else:
-        st.info("Set up your project, then press **⚙ Optimize**.")
+        st.info("Set up your project, then press **⚙ Optimize** — the plan appears here.")
 
 
 def main() -> None:
@@ -996,22 +1023,29 @@ def main() -> None:
     )
     _init_state()
     _open_path_once()
+    ss = st.session_state
 
     st.title("CutNest")
     st.caption("Sheet cut-list optimizer — describe your stock and parts, get a cutting plan.")
 
-    run = _toolbar()
-    setup_tab, results_tab = st.tabs(["📐 Setup", "📊 Results"])
-    with setup_tab:
+    if _toolbar():  # Optimize pressed -> jump to Results and solve there
+        ss.pending_solve = True
+        ss.view = "📊 Results"
+        st.rerun()
+
+    # A controllable view switcher (st.tabs can't be navigated programmatically,
+    # so we drive the active section ourselves to auto-show the result).
+    st.segmented_control("View", [SETUP_VIEW, RESULTS_VIEW], key="view",
+                         label_visibility="collapsed", width="stretch")
+    st.divider()
+    if (ss.get("view") or SETUP_VIEW) == RESULTS_VIEW:
+        _render_results()
+    else:
         _render_setup()
         try:
             _auto_save(raw_to_toml(_assemble_raw()))
         except Exception as e:  # serialization must never crash the page
             st.caption(f"(auto-save unavailable: {e})")
-    if run:
-        _run_solve()
-    with results_tab:
-        _render_results()
 
 
 if __name__ == "__main__":
