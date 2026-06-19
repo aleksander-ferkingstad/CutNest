@@ -82,7 +82,12 @@ def _binary(name: str = BINARY_NAME) -> str | None:
     env = os.environ.get("CUTNEST_PACKINGSOLVER_BIN")
     if env:
         p = Path(env)
-        cand = p if p.name == name else p.parent / name
+        if p.is_dir():
+            cand = p / name  # env points at the directory holding the binaries
+        elif p.name == name:
+            cand = p  # env points directly at this binary
+        else:
+            cand = p.parent / name  # env points at a sibling binary
         if cand.is_file():
             return str(cand)
     user = user_bin_dir() / name
