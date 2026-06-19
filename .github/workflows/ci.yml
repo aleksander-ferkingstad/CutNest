@@ -36,7 +36,7 @@ jobs:
         # coinutils dependency (LAPACK::LAPACK target). gcc/g++/git ship on the
         # runner. The manylinux wheel build (wheels.yml) gets these from its
         # container image instead.
-        run: sudo apt-get update && sudo apt-get install -y cmake liblapack-dev libblas-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake liblapack-dev libblas-dev libbz2-dev zlib1g-dev
 
       - name: Build binaries
         if: steps.cache.outputs.cache-hit != 'true'
@@ -88,7 +88,7 @@ jobs:
         # The binary may dynamically link LAPACK/BLAS (coinutils). These are the
         # runtime shared libs only (no -dev, no compile) for a different runner
         # than build_binary. Harmless if the binary turns out statically linked.
-        run: sudo apt-get update && sudo apt-get install -y liblapack3 libblas3
+        run: sudo apt-get update && sudo apt-get install -y liblapack3 libblas3 libbz2-1.0
 
       - name: Lint
         run: uv run ruff check
