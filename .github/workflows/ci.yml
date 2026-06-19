@@ -32,7 +32,11 @@ jobs:
 
       - name: Install build tools
         if: steps.cache.outputs.cache-hit != 'true'
-        run: sudo apt-get update && sudo apt-get install -y cmake
+        # cmake to drive the build; liblapack-dev/libblas-dev for HiGHS's
+        # coinutils dependency (LAPACK::LAPACK target). gcc/g++/git ship on the
+        # runner. The manylinux wheel build (wheels.yml) gets these from its
+        # container image instead.
+        run: sudo apt-get update && sudo apt-get install -y cmake liblapack-dev libblas-dev
 
       - name: Build binaries
         if: steps.cache.outputs.cache-hit != 'true'
@@ -79,6 +83,12 @@ jobs:
       - name: Make binaries executable
         # upload-artifact does not preserve the executable bit.
         run: chmod +x packsolver-bin/*
+
+      - name: Install engine runtime libraries
+        # The binary may dynamically link LAPACK/BLAS (coinutils). These are the
+        # runtime shared libs only (no -dev, no compile) for a different runner
+        # than build_binary. Harmless if the binary turns out statically linked.
+        run: sudo apt-get update && sudo apt-get install -y liblapack3 libblas3
 
       - name: Lint
         run: uv run ruff check

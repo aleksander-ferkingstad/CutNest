@@ -94,7 +94,7 @@ test-command = "python -c \"import cutnest.pack.packsolver as p; assert p.availa
 # AlmaLinux 8 base (glibc 2.28): broad compatibility, and dnf ships a recent
 # enough cmake. The manylinux toolchain (gcc) is already on PATH.
 manylinux-x86_64-image = "manylinux_2_28"
-before-all = "dnf install -y cmake make git && python3 {project}/scripts/ci_build_packsolver.py {project}/src/cutnest/_bin"
+before-all = "dnf install -y cmake make git lapack-devel blas-devel && python3 {project}/scripts/ci_build_packsolver.py {project}/src/cutnest/_bin"
 # No compiled extension module to audit; the executable is bundled as data and
 # the explicit platform tag (hatch_build.py) already targets the manylinux base.
 repair-wheel-command = ""
