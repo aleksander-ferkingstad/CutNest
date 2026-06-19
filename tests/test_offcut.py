@@ -16,16 +16,24 @@ needs_binary = pytest.mark.skipif(
     reason="PackingSolver binary not available ($CUTNEST_PACKINGSOLVER_BIN)",
 )
 
-_OFFCUT = {"scrap": {"material": "plywood", "length": 1000, "width": 1000,
-                     "thickness": 18, "quantity": 2}}
+_OFFCUT = {
+    "scrap": {"material": "plywood", "length": 1000, "width": 1000, "thickness": 18, "quantity": 2}
+}
 
 
 def _proj(offcuts: dict, parts: list) -> Project:
     return Project.model_validate(
         {
             "project": {"name": "o", "units": "mm"},
-            "stock": {"ply": {"material": "plywood", "length": 2440, "width": 1220,
-                              "thickness": 18, "quantity": 5}},
+            "stock": {
+                "ply": {
+                    "material": "plywood",
+                    "length": 2440,
+                    "width": 1220,
+                    "thickness": 18,
+                    "quantity": 5,
+                }
+            },
             "offcut": offcuts,
             "assembly": {"a": {"stock": "plywood", "quantity": 1, "parts": parts}},
         }
@@ -48,13 +56,23 @@ def test_offcut_id_collision_rejected() -> None:
         Project.model_validate(
             {
                 "project": {"name": "o", "units": "mm"},
-                "stock": {"dup": {"material": "m", "length": 1000, "width": 1000,
-                                  "thickness": 18, "quantity": 1}},
-                "offcut": {"dup": {"material": "m", "length": 500, "width": 500,
-                                   "thickness": 18}},
-                "assembly": {"a": {"stock": "m", "quantity": 1,
-                                   "parts": [{"name": "p", "length": 100, "width": 100,
-                                              "quantity": 1}]}},
+                "stock": {
+                    "dup": {
+                        "material": "m",
+                        "length": 1000,
+                        "width": 1000,
+                        "thickness": 18,
+                        "quantity": 1,
+                    }
+                },
+                "offcut": {"dup": {"material": "m", "length": 500, "width": 500, "thickness": 18}},
+                "assembly": {
+                    "a": {
+                        "stock": "m",
+                        "quantity": 1,
+                        "parts": [{"name": "p", "length": 100, "width": 100, "quantity": 1}],
+                    }
+                },
             }
         )
 
@@ -81,8 +99,15 @@ def test_offcuts_consumed_before_fresh() -> None:
 @needs_binary
 def test_undersized_offcut_ignored() -> None:
     # A 300x300 offcut can't hold the 900x900 parts, so it stays unused.
-    small = {"scrap": {"material": "plywood", "length": 300, "width": 300,
-                       "thickness": 18, "quantity": 3}}
+    small = {
+        "scrap": {
+            "material": "plywood",
+            "length": 300,
+            "width": 300,
+            "thickness": 18,
+            "quantity": 3,
+        }
+    }
     p = _proj(small, [{"name": "panel", "length": 900, "width": 900, "quantity": 2}])
     plan = expand(p)
     sol = PackSolverStrategy().solve(plan, p.options)

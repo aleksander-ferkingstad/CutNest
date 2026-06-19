@@ -113,11 +113,22 @@ def _spacing_project(part_spacing: float) -> Project:
     return Project.model_validate(
         {
             "project": {"name": "s", "units": "mm"},
-            "stock": {"sh": {"material": "m", "length": 1000, "width": 1000,
-                             "thickness": 18, "quantity": 10}},
-            "assembly": {"a": {"stock": "m", "quantity": 1,
-                               "parts": [{"name": "p", "length": 480, "width": 480,
-                                          "quantity": 4}]}},
+            "stock": {
+                "sh": {
+                    "material": "m",
+                    "length": 1000,
+                    "width": 1000,
+                    "thickness": 18,
+                    "quantity": 10,
+                }
+            },
+            "assembly": {
+                "a": {
+                    "stock": "m",
+                    "quantity": 1,
+                    "parts": [{"name": "p", "length": 480, "width": 480, "quantity": 4}],
+                }
+            },
             "options": {"cut_method": "free", "kerf": 0.0, "part_spacing": part_spacing},
         }
     )

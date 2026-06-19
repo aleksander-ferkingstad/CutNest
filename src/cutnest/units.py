@@ -17,9 +17,19 @@ MM_PER_INCH = 25.4
 # (quantity), money (cost), and enums/bools are deliberately excluded.
 _DIMENSION_KEYS = frozenset(
     {
-        "length", "width", "thickness", "kerf", "trim_edge", "oversize",
-        "min_reusable_side", "max_reusable_side", "part_spacing",
-        "value", "min", "max", "step",  # [param.*] dimension bounds
+        "length",
+        "width",
+        "thickness",
+        "kerf",
+        "trim_edge",
+        "oversize",
+        "min_reusable_side",
+        "max_reusable_side",
+        "part_spacing",
+        "value",
+        "min",
+        "max",
+        "step",  # [param.*] dimension bounds
     }
 )
 
@@ -59,8 +69,11 @@ def _is_scalar_measure(value: Any) -> bool:
 def _convert(node: Any) -> Any:
     if isinstance(node, dict):
         return {
-            k: (parse_measure(v) * MM_PER_INCH if k in _DIMENSION_KEYS and _is_scalar_measure(v)
-                else _convert(v))
+            k: (
+                parse_measure(v) * MM_PER_INCH
+                if k in _DIMENSION_KEYS and _is_scalar_measure(v)
+                else _convert(v)
+            )
             for k, v in node.items()
         }
     if isinstance(node, list):

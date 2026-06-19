@@ -992,7 +992,8 @@ def _solve_with_status() -> None:
             sol, _ = ss.result
             status.update(
                 label=f"Done — {sol.sheets_used} sheet(s), {sol.parts_placed} part(s) placed",
-                state="complete", expanded=False,
+                state="complete",
+                expanded=False,
             )
     ss.pending_solve = False
     if not ss.result_error:
@@ -1035,8 +1036,13 @@ def main() -> None:
 
     # A controllable view switcher (st.tabs can't be navigated programmatically,
     # so we drive the active section ourselves to auto-show the result).
-    st.segmented_control("View", [SETUP_VIEW, RESULTS_VIEW], key="view",
-                         label_visibility="collapsed", width="stretch")
+    st.segmented_control(
+        "View",
+        [SETUP_VIEW, RESULTS_VIEW],
+        key="view",
+        label_visibility="collapsed",
+        width="stretch",
+    )
     st.divider()
     if (ss.get("view") or SETUP_VIEW) == RESULTS_VIEW:
         _render_results()

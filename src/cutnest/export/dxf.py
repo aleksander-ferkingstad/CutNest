@@ -131,7 +131,11 @@ def _write_sheet_dxf(sheet: Sheet, path: Path, project_units: str) -> None:
     trim = sheet.trim_edge
     if trim > 0:
         _rect(
-            msp, trim * scale, trim * scale, sheet.length * scale, sheet.width * scale,
+            msp,
+            trim * scale,
+            trim * scale,
+            sheet.length * scale,
+            sheet.width * scale,
             layer=_LAYER_TRIM,
         )
 
@@ -144,7 +148,11 @@ def _write_sheet_dxf(sheet: Sheet, path: Path, project_units: str) -> None:
         x_bl = x_tl
         y_bl = sheet_w - y_tl_top_down - placement.width
         _rect(
-            msp, x_bl * scale, y_bl * scale, placement.length * scale, placement.width * scale,
+            msp,
+            x_bl * scale,
+            y_bl * scale,
+            placement.length * scale,
+            placement.width * scale,
             layer=_LAYER_PARTS,
         )
 

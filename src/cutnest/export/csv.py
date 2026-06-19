@@ -36,9 +36,13 @@ def _columns(units: str) -> tuple[str, ...]:
     s = length_suffix(units)
     return (
         *_BASE_COLUMNS,
-        f"x_{s}", f"y_{s}", f"length_{s}", f"width_{s}",
+        f"x_{s}",
+        f"y_{s}",
+        f"length_{s}",
+        f"width_{s}",
         "rotated",
-        f"native_length_{s}", f"native_width_{s}",
+        f"native_length_{s}",
+        f"native_width_{s}",
         "grain",
     )
 

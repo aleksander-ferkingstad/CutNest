@@ -94,13 +94,33 @@ def test_render_draws_a_band_mark_per_banded_edge() -> None:
     project = Project.model_validate(
         {
             "project": {"name": "r", "units": "mm"},
-            "stock": {"ply": {"material": "m", "length": 2000, "width": 1000,
-                              "thickness": 18, "quantity": 3, "grain": "length"}},
+            "stock": {
+                "ply": {
+                    "material": "m",
+                    "length": 2000,
+                    "width": 1000,
+                    "thickness": 18,
+                    "quantity": 3,
+                    "grain": "length",
+                }
+            },
             "banding": {"pvc": {"thickness": 2.0}},
-            "assembly": {"a": {"stock": "m", "quantity": 1, "parts": [
-                {"name": "p", "length": 800, "width": 300, "quantity": 2,
-                 "grain": "length", "banding": {"top": "pvc", "left": "pvc"}},
-            ]}},
+            "assembly": {
+                "a": {
+                    "stock": "m",
+                    "quantity": 1,
+                    "parts": [
+                        {
+                            "name": "p",
+                            "length": 800,
+                            "width": 300,
+                            "quantity": 2,
+                            "grain": "length",
+                            "banding": {"top": "pvc", "left": "pvc"},
+                        },
+                    ],
+                }
+            },
             "options": {"respect_grain": False},  # naive packer ignores grain
         }
     )
@@ -142,18 +162,21 @@ def test_assembly_color_map_gradient_within_assembly() -> None:
 def test_assembly_color_map_first_copy_lightest() -> None:
     """Copy 0 must have higher lightness than the last copy."""
     import colorsys
+
     project = load_project(SAMPLE_CUTLIST)
     cmap = _assembly_color_map(project)
 
     for aid, asm in project.assembly.items():
         if asm.quantity < 2:
             continue
+
         def lightness(hex_color: str) -> float:
             r = int(hex_color[1:3], 16) / 255
             g = int(hex_color[3:5], 16) / 255
             b = int(hex_color[5:7], 16) / 255
             _, lum, _ = colorsys.rgb_to_hls(r, g, b)
             return lum
+
         assert lightness(cmap[(aid, 0)]) > lightness(cmap[(aid, asm.quantity - 1)])
 
 

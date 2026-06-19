@@ -210,9 +210,7 @@ def test_parse_args_defaults() -> None:
 
 
 def test_parse_args_strategy_and_project_are_repeatable() -> None:
-    args = _parse_args(
-        ["--strategy", "packsolver", "--project", "a", "--project", "b", "--no-pdf"]
-    )
+    args = _parse_args(["--strategy", "packsolver", "--project", "a", "--project", "b", "--no-pdf"])
     assert args.strategy == ["packsolver"]
     assert args.project == ["a", "b"]
     assert args.no_pdf is True

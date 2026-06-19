@@ -92,14 +92,26 @@ def test_prototype_knapsack_respects_grain() -> None:
     # prototype-bearing guillotine plan and assert the assembled solution passes
     # the oracle (which now checks grain) with a full prototype set on the front.
     stock = Stock(
-        id="s", material="m", length=2000.0, width=1000.0,
-        thickness=18.0, quantity=10, grain="length",
+        id="s",
+        material="m",
+        length=2000.0,
+        width=1000.0,
+        thickness=18.0,
+        quantity=10,
+        grain="length",
     )
 
     def mk(idx: int, name: str, length: float, width: float, grain: str) -> PartInstance:
         return PartInstance(
-            assembly_id="box", assembly_index=idx, target_index=0, part_id=None,
-            part_name=name, material="m", length=length, width=width, grain=grain,
+            assembly_id="box",
+            assembly_index=idx,
+            target_index=0,
+            part_id=None,
+            part_name=name,
+            material="m",
+            length=length,
+            width=width,
+            grain=grain,
         )
 
     instances = tuple(
@@ -111,8 +123,10 @@ def test_prototype_knapsack_respects_grain() -> None:
         )
     )
     plan = Plan(
-        instances=instances, stocks={"s": stock},
-        by_material={"m": instances}, stocks_by_material={"m": [stock]},
+        instances=instances,
+        stocks={"s": stock},
+        by_material={"m": instances},
+        stocks_by_material={"m": [stock]},
     )
     options = Options(cut_method="guillotine", respect_grain=True)
 

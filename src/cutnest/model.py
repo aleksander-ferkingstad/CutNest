@@ -68,13 +68,10 @@ class Param(BaseModel):
     @model_validator(mode="after")
     def _check_bounds(self) -> Param:
         if self.min > self.max:
-            raise ValueError(
-                f"param {self.id!r}: min ({self.min}) must be <= max ({self.max})"
-            )
+            raise ValueError(f"param {self.id!r}: min ({self.min}) must be <= max ({self.max})")
         if not (self.min <= self.value <= self.max):
             raise ValueError(
-                f"param {self.id!r}: value ({self.value}) must lie in "
-                f"[{self.min}, {self.max}]"
+                f"param {self.id!r}: value ({self.value}) must lie in [{self.min}, {self.max}]"
             )
         return self
 
@@ -227,9 +224,7 @@ class Options(BaseModel):
         """Accept ``min_offcut_to_track`` as a deprecated alias for ``min_reusable_side``."""
         if not isinstance(data, dict):
             return data
-        for old, new in (
-            ("min_offcut_to_track", "min_reusable_side"),
-        ):
+        for old, new in (("min_offcut_to_track", "min_reusable_side"),):
             if old not in data:
                 continue
             if new in data:
@@ -348,8 +343,7 @@ class Project(BaseModel):
                         continue
                     if key in stock:
                         raise ValueError(
-                            f"offcut id {key!r} collides with a stock id; "
-                            "give offcuts distinct ids"
+                            f"offcut id {key!r} collides with a stock id; give offcuts distinct ids"
                         )
                     stock[key] = {
                         **value,
@@ -379,8 +373,7 @@ class Project(BaseModel):
             unpriced = [sid for sid, stk in self.stock.items() if stk.cost is None]
             if unpriced:
                 raise ValueError(
-                    "objective='cost' needs every stock priced; missing cost on "
-                    f"stock {unpriced!r}"
+                    f"objective='cost' needs every stock priced; missing cost on stock {unpriced!r}"
                 )
 
         known_materials = {s.material for s in self.stock.values()}

@@ -75,9 +75,7 @@ class PrototypeFirstStrategy:
             return self._knapsack_solve(plan, proto, options)
         return self._fallback(plan, proto, bulk, options)
 
-    def _knapsack_solve(
-        self, plan: Plan, proto: list[PartInstance], options: Options
-    ) -> Solution:
+    def _knapsack_solve(self, plan: Plan, proto: list[PartInstance], options: Options) -> Solution:
         time_limit = packsolver.resolve_time_limit(options)
         proto_ids = {id(i) for i in proto}
         front_sheets: list[Sheet] = []

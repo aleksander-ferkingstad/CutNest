@@ -89,14 +89,29 @@ def _priced_project(cost_a: float, cost_b: float) -> Project:
         {
             "project": {"name": "c", "units": "mm"},
             "stock": {
-                "a": {"material": "ply", "length": 1000, "width": 1000,
-                      "thickness": 18, "quantity": 10, "cost": cost_a},
-                "b": {"material": "ply", "length": 1000, "width": 1000,
-                      "thickness": 18, "quantity": 10, "cost": cost_b},
+                "a": {
+                    "material": "ply",
+                    "length": 1000,
+                    "width": 1000,
+                    "thickness": 18,
+                    "quantity": 10,
+                    "cost": cost_a,
+                },
+                "b": {
+                    "material": "ply",
+                    "length": 1000,
+                    "width": 1000,
+                    "thickness": 18,
+                    "quantity": 10,
+                    "cost": cost_b,
+                },
             },
             "assembly": {
-                "x": {"stock": "ply", "quantity": 1,
-                      "parts": [{"name": "p", "length": 1000, "width": 1000, "quantity": 4}]}
+                "x": {
+                    "stock": "ply",
+                    "quantity": 1,
+                    "parts": [{"name": "p", "length": 1000, "width": 1000, "quantity": 4}],
+                }
             },
             "options": {"objective": "cost", "allow_rotation": False},
         }

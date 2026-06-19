@@ -116,10 +116,7 @@ def _assembly_letter_map(project: Project) -> dict[str, str]:
     Used as a compact assembly identifier in part labels — short enough
     to fit even in small rectangles. Wraps after Z (rare for cabinetry).
     """
-    return {
-        aid: chr(ord("A") + i % 26)
-        for i, aid in enumerate(project.assembly.keys())
-    }
+    return {aid: chr(ord("A") + i % 26) for i, aid in enumerate(project.assembly.keys())}
 
 
 def _assembly_color_map(project: Project) -> dict[tuple[str, int], str]:
@@ -188,7 +185,6 @@ def render_pdf(solution: Solution, project: Project, out_path: str | Path) -> Pa
         for fig in render_figures(solution, project):
             pdf.savefig(fig)
     return out
-
 
 
 def _draw_sheet(
@@ -276,7 +272,8 @@ def _draw_sheet(
 
     for placement in sheet.placements:
         _draw_placement(
-            ax, placement,
+            ax,
+            placement,
             offset=trim,
             color_map=color_map,
             letter_map=letter_map,
@@ -313,9 +310,15 @@ def _draw_sheet(
     # grid cell), so skip it here and let the drawing fill the figure.
     if not for_screen:
         _draw_sheet_annotations(
-            fig, project, sheet, kerf=kerf, trim=trim,
-            nominal_l=nominal_l, nominal_w=nominal_w,
-            cut_count=cut_count, total_sheets=total_sheets,
+            fig,
+            project,
+            sheet,
+            kerf=kerf,
+            trim=trim,
+            nominal_l=nominal_l,
+            nominal_w=nominal_w,
+            cut_count=cut_count,
+            total_sheets=total_sheets,
         )
 
 
@@ -732,17 +735,27 @@ def _draw_assembly_legend(
         sw = swatch_strip_w / n_shown
         for idx in range(n_shown):
             shade = color_map.get((aid, idx), _PART_FILL_DEFAULT)
-            ax.add_patch(Rectangle(
-                (idx * sw, y_bot), sw, swatch_h,
-                facecolor=shade, edgecolor=_PART_EDGE_COLOR, linewidth=0.4,
-            ))
+            ax.add_patch(
+                Rectangle(
+                    (idx * sw, y_bot),
+                    sw,
+                    swatch_h,
+                    facecolor=shade,
+                    edgecolor=_PART_EDGE_COLOR,
+                    linewidth=0.4,
+                )
+            )
         letter = (letter_map or {}).get(aid, "")
         letter_prefix = f"[{letter}] " if letter else ""
         proto_tag = " [P]" if aid in prototype_ids else ""
         qty_tag = f"  ×{qty}" if qty > 1 else ""  # noqa: RUF001 (deliberate display glyph)
         ax.text(
-            swatch_strip_w + 0.03, y_bot + swatch_h / 2,
+            swatch_strip_w + 0.03,
+            y_bot + swatch_h / 2,
             f"{letter_prefix}{aid}{proto_tag}{qty_tag}",
-            ha="left", va="center", fontsize=9, family="monospace",
+            ha="left",
+            va="center",
+            fontsize=9,
+            family="monospace",
         )
         y -= row_gap

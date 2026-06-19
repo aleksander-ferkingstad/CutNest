@@ -43,7 +43,7 @@ def _nominal_values(raw: dict[str, Any]) -> dict[str, float]:
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise ParamError(
                 f"param {name!r}: 'value' must be a number, got {v!r}. "
-                f"The \"param.{name}\" reference belongs in part dimensions, "
+                f'The "param.{name}" reference belongs in part dimensions, '
                 f"not in the [param.{name}] block."
             )
         out[name] = float(v)
@@ -60,8 +60,7 @@ def _walk_substitute(node: Any, resolved: dict[str, float]) -> Any:
         name = node[len(_PARAM_PREFIX) :]
         if name not in resolved:
             raise ParamError(
-                f"unknown param reference {node!r}: "
-                f"no [param.{name}] block is defined"
+                f"unknown param reference {node!r}: no [param.{name}] block is defined"
             )
         return resolved[name]
     return node

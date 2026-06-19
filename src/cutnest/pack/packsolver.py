@@ -477,10 +477,19 @@ class PackSolverFreeStrategy:
                         row.append(_bin_cost(stk, options))
                     w.writerow(row)
             cmd = [
-                binary, "--items", str(items_p), "--bins", str(bins_p),
-                "--objective", "variable-sized-bin-packing" if cost_mode else "bin-packing",
-                "--certificate", str(cert_p),
-                "--time-limit", str(time_limit), "--verbosity-level", "0",
+                binary,
+                "--items",
+                str(items_p),
+                "--bins",
+                str(bins_p),
+                "--objective",
+                "variable-sized-bin-packing" if cost_mode else "bin-packing",
+                "--certificate",
+                str(cert_p),
+                "--time-limit",
+                str(time_limit),
+                "--verbosity-level",
+                "0",
             ]
             subprocess.run(cmd, check=True, capture_output=True, text=True)
             return self._parse_certificate(cert_p, members, stocks, trim, gap)
@@ -598,10 +607,23 @@ def knapsack_front(
             w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
             w.writerow([0, _to_i(usable_l), _to_i(usable_w), n_bins])
         cmd = [
-            binary, "--items", str(items_p), "--bins", str(bins_p),
-            "--objective", "knapsack", "--number-of-stages", str(options.cut_stages),
-            "--cut-thickness", str(gap_i), "--certificate", str(cert_p),
-            "--time-limit", str(time_limit), "--verbosity-level", "0",
+            binary,
+            "--items",
+            str(items_p),
+            "--bins",
+            str(bins_p),
+            "--objective",
+            "knapsack",
+            "--number-of-stages",
+            str(options.cut_stages),
+            "--cut-thickness",
+            str(gap_i),
+            "--certificate",
+            str(cert_p),
+            "--time-limit",
+            str(time_limit),
+            "--verbosity-level",
+            "0",
         ]
         if options.first_cut != "any":
             cmd += ["--first-stage-orientation", options.first_cut]

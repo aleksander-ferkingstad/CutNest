@@ -73,15 +73,31 @@ def _grain_plan_and_sheet(rotated: bool) -> tuple[Plan, Solution, Options]:
     """One grained part (600x400, grain='width') on a length-grained stock, so
     its grain requires a 90 degree rotation. Build a Solution placing it with the
     given ``rotated`` flag (footprint kept consistent so only grain can differ)."""
-    stock = Stock(id="s", material="m", length=2000.0, width=1000.0, thickness=18.0,
-                  quantity=5, grain="length")
+    stock = Stock(
+        id="s",
+        material="m",
+        length=2000.0,
+        width=1000.0,
+        thickness=18.0,
+        quantity=5,
+        grain="length",
+    )
     inst = PartInstance(
-        assembly_id="a", assembly_index=0, target_index=0, part_id=1,
-        part_name="panel", material="m", length=600.0, width=400.0, grain="width",
+        assembly_id="a",
+        assembly_index=0,
+        target_index=0,
+        part_id=1,
+        part_name="panel",
+        material="m",
+        length=600.0,
+        width=400.0,
+        grain="width",
     )
     plan = Plan(
-        instances=(inst,), stocks={"s": stock},
-        by_material={"m": (inst,)}, stocks_by_material={"m": [stock]},
+        instances=(inst,),
+        stocks={"s": stock},
+        by_material={"m": (inst,)},
+        stocks_by_material={"m": [stock]},
     )
     length, width = (400.0, 600.0) if rotated else (600.0, 400.0)
     placement = Placement(instance=inst, x=0.0, y=0.0, length=length, width=width, rotated=rotated)
@@ -153,12 +169,20 @@ def test_cost_objective_requires_priced_stock() -> None:
     base = {
         "project": {"name": "c", "units": "mm"},
         "stock": {
-            "s": {"material": "ply", "length": 1000, "width": 1000,
-                  "thickness": 18, "quantity": 4}  # no cost
+            "s": {
+                "material": "ply",
+                "length": 1000,
+                "width": 1000,
+                "thickness": 18,
+                "quantity": 4,
+            }  # no cost
         },
         "assembly": {
-            "a": {"stock": "ply", "quantity": 1,
-                  "parts": [{"name": "p", "length": 400, "width": 400, "quantity": 1}]}
+            "a": {
+                "stock": "ply",
+                "quantity": 1,
+                "parts": [{"name": "p", "length": 400, "width": 400, "quantity": 1}],
+            }
         },
         "options": {"objective": "cost"},
     }

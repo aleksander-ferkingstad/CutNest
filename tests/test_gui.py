@@ -222,8 +222,11 @@ def test_first_cut_changes_layout():
     def layout(direction):
         p = core.project_from_raw(raw)
         sol = core.solve(p, p.options.model_copy(update={"first_cut": direction}))
-        return tuple(sorted((s.index, round(pl.x, 1), round(pl.y, 1))
-                            for s in sol.sheets for pl in s.placements))
+        return tuple(
+            sorted(
+                (s.index, round(pl.x, 1), round(pl.y, 1)) for s in sol.sheets for pl in s.placements
+            )
+        )
 
     assert layout("horizontal") != layout("vertical")
 

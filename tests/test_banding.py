@@ -25,9 +25,7 @@ def _project(part: dict, banding: dict | None = None) -> Project:
                 }
             },
             "banding": banding or {},
-            "assembly": {
-                "box": {"stock": "plywood", "quantity": 1, "parts": [part]}
-            },
+            "assembly": {"box": {"stock": "plywood", "quantity": 1, "parts": [part]}},
         }
     )
 
@@ -39,7 +37,10 @@ def test_banding_shrinks_cut_dimensions() -> None:
     # left+right band the length axis; top bands the width axis.
     project = _project(
         {
-            "name": "shelf", "length": 800, "width": 300, "quantity": 1,
+            "name": "shelf",
+            "length": 800,
+            "width": 300,
+            "quantity": 1,
             "banding": {"left": "pvc2", "right": "pvc2", "top": "pvc2"},
         },
         _PVC,
@@ -55,7 +56,10 @@ def test_banding_shrinks_cut_dimensions() -> None:
 def test_banding_bom_meters_and_cost() -> None:
     project = _project(
         {
-            "name": "shelf", "length": 800, "width": 300, "quantity": 2,
+            "name": "shelf",
+            "length": 800,
+            "width": 300,
+            "quantity": 2,
             "banding": {"left": "pvc2", "right": "pvc2", "top": "pvc2"},
         },
         _PVC,
@@ -74,7 +78,10 @@ def test_banding_bom_meters_and_cost() -> None:
 def test_banding_without_cost_reports_none() -> None:
     project = _project(
         {
-            "name": "p", "length": 400, "width": 400, "quantity": 1,
+            "name": "p",
+            "length": 400,
+            "width": 400,
+            "quantity": 1,
             "banding": {"left": "raw"},
         },
         {"raw": {"thickness": 1.0}},
@@ -95,7 +102,10 @@ def test_unknown_banding_id_rejected() -> None:
     with pytest.raises(ValidationError, match="unknown banding 'nope'"):
         _project(
             {
-                "name": "p", "length": 600, "width": 400, "quantity": 1,
+                "name": "p",
+                "length": 600,
+                "width": 400,
+                "quantity": 1,
                 "banding": {"left": "nope"},
             },
             _PVC,
@@ -107,7 +117,10 @@ def test_overbanding_rejected() -> None:
     with pytest.raises(ValidationError, match="leaves no material"):
         _project(
             {
-                "name": "sliver", "length": 600, "width": 3, "quantity": 1,
+                "name": "sliver",
+                "length": 600,
+                "width": 3,
+                "quantity": 1,
                 "banding": {"top": "pvc2", "bottom": "pvc2"},
             },
             _PVC,
@@ -118,7 +131,10 @@ def test_invalid_edge_name_rejected() -> None:
     with pytest.raises(ValidationError):
         _project(
             {
-                "name": "p", "length": 600, "width": 400, "quantity": 1,
+                "name": "p",
+                "length": 600,
+                "width": 400,
+                "quantity": 1,
                 "banding": {"diagonal": "pvc2"},
             },
             _PVC,

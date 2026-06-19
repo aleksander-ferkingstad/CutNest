@@ -44,8 +44,9 @@ def test_parse_measure_rejects_garbage() -> None:
 def _inch_raw(parts: list) -> dict:
     return {
         "project": {"name": "i", "units": "inch"},
-        "stock": {"ply": {"material": "ply", "length": 96, "width": 48,
-                          "thickness": "3/4", "quantity": 5}},
+        "stock": {
+            "ply": {"material": "ply", "length": 96, "width": 48, "thickness": "3/4", "quantity": 5}
+        },
         "assembly": {"a": {"stock": "ply", "quantity": 1, "parts": parts}},
         "options": {"kerf": "1/8"},
     }
