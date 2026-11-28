@@ -2,13 +2,14 @@
 
 # Parametric Dimensions
 
-Optimize part dimensions within declared tolerances to improve sheet yield.
+Optimize part dimensions within declared tolerances for the selected sheet-count
+or stock-cost objective.
 
 ## Problem
 
 Dimensions in hobby projects are often soft targets. Cutting at 580 mm depth instead
-of 600 mm may reduce sheets used from 3 to 2 with no practical downside. Today there
-is no way to express this flexibility.
+of 600 mm may reduce sheets used from 3 to 2 with no practical downside. Parameters
+express that flexibility explicitly.
 
 ## Schema
 
@@ -39,18 +40,18 @@ exhaustive search is exact and deterministic. A TPE sampler is stochastic and ad
 dependency. Grid size is capped (`--param-trials`, default 2000) — a larger grid is a
 hard error, not a silent truncation.
 
-**Each trial uses the same PackingSolver engine as a normal run.** PackingSolver
-reaches its best in well under a second on typical jobs, so a trial is sub-second and
-a 169-point sweep stays well under a minute.
+**Each trial uses the same PackingSolver engine as a normal run.** Sweep duration
+depends on the number of grid points, materials, and solver time budget.
 
 ## When to reach for it
 
 Most useful on **low-yield** jobs. When yield is already high, nudging dimensions adds
 little. When yield is poor, the parts don't tile at their current dimensions — a few
-mm can collapse a whole sheet.
+mm can collapse a whole sheet. With `objective = "cost"`, trials instead prefer
+the lowest stock cost after prioritizing placement of all parts.
 
 ## Scope
 
-- 1–2 params: instant, exhaustive.
+- 1–2 params: typically a manageable exhaustive grid.
 - 3 params: fine within the default cap (e.g. 3 × 13 = 2197 → raise `--param-trials`).
 - 4+ params: revisit a sampler (Optuna TPE) behind an opt-in flag.

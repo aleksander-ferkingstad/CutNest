@@ -20,7 +20,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from cutnest.expand import PartInstance, Plan
-from cutnest.model import Options
+from cutnest.model import Options, Stock
 from cutnest.pack.base import Placement, Sheet, Solution, lock_rotation
 from cutnest.pack.validate import validate_solution
 
@@ -174,6 +174,82 @@ def _grain_lock_fn(options: Options, stocks) -> Callable[[PartInstance], bool | 
     return lambda inst: lock_rotation(inst, stock_grain)
 
 
+def _mixed_grain(stocks: list[Stock], instances: list[PartInstance], options: Options) -> bool:
+    return (
+        options.respect_grain
+        and any(inst.grain is not None for inst in instances)
+        and len({stock.grain or "length" for stock in stocks}) > 1
+    )
+
+
+def _solve_mixed_grain(
+    solve_material: Callable[..., list[Sheet]],
+    binary: str,
+    instances: list[PartInstance],
+    stocks: list[Stock],
+    options: Options,
+    time_limit: float,
+) -> list[Sheet]:
+    """Try both grain-group orders, using knapsack to allocate limited stock."""
+    groups = [
+        [stock for stock in stocks if (stock.grain or "length") == grain]
+        for grain in ("length", "width")
+    ]
+
+    def rank(sheets: list[Sheet]) -> tuple[int, float, int, float]:
+        placed = sum(len(sheet.placements) for sheet in sheets)
+        stock_by_id = {stock.id: stock for stock in stocks}
+        if options.objective == "cost":
+            costs = [stock_by_id[sheet.stock_id].cost for sheet in sheets]
+            if any(cost is None for cost in costs):
+                raise ValueError("cost objective requires priced stock")
+            primary = sum(cost for cost in costs if cost is not None)
+        else:
+            primary = float(sum(not stock_by_id[sheet.stock_id].is_offcut for sheet in sheets))
+        waste = sum(sheet.total_area - sheet.used_area for sheet in sheets)
+        return (len(instances) - placed, primary, len(sheets), waste)
+
+    candidates = []
+    for ordered_groups in (groups, list(reversed(groups))):
+        remaining = list(instances)
+        sheets: list[Sheet] = []
+        for group in ordered_groups:
+            if not remaining:
+                break
+
+            def fits(inst: PartInstance, stock: Stock) -> bool:
+                lock = lock_rotation(inst, stock.grain)
+                if lock is not None:
+                    orientations = (lock,)
+                else:
+                    orientations = (False, True) if options.allow_rotation else (False,)
+                usable_l = stock.length - 2 * options.trim_edge
+                usable_w = stock.width - 2 * options.trim_edge
+                return any(
+                    (inst.width if rotated else inst.length) <= usable_l
+                    and (inst.length if rotated else inst.width) <= usable_w
+                    for rotated in orientations
+                )
+
+            eligible = [inst for inst in remaining if any(fits(inst, stock) for stock in group)]
+            if not eligible:
+                continue
+            partial = solve_material(binary, eligible, group, options, time_limit, partial=True)
+            selected = [p.instance for sheet in partial for p in sheet.placements]
+            if not selected:
+                continue
+            optimized = solve_material(binary, selected, group, options, time_limit)
+            if len(selected) == sum(len(sheet.placements) for sheet in optimized) and rank(
+                optimized
+            ) <= rank(partial):
+                partial = optimized
+            sheets.extend(partial)
+            placed_ids = {id(p.instance) for sheet in partial for p in sheet.placements}
+            remaining = [inst for inst in remaining if id(inst) not in placed_ids]
+        candidates.append(sheets)
+    return min(candidates, key=rank)
+
+
 def _oriented_dims(
     rep: PartInstance, lock: bool | None, allow_rotation: bool, inflate: int = 0
 ) -> tuple[int, int, int]:
@@ -240,9 +316,14 @@ class PackSolverStrategy:
         try:
             for material, instances in plan.by_material.items():
                 stocks = plan.stocks_by_material[material]
-                all_sheets.extend(
-                    self._solve_material(binary, list(instances), stocks, options, time_limit)
-                )
+                parts = list(instances)
+                if _mixed_grain(stocks, parts, options):
+                    sheets = _solve_mixed_grain(
+                        self._solve_material, binary, parts, stocks, options, time_limit
+                    )
+                else:
+                    sheets = self._solve_material(binary, parts, stocks, options, time_limit)
+                all_sheets.extend(sheets)
         except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
             logger.warning("packsolver: external solve failed (%s); degrading", e)
             return self._degraded(plan)
@@ -276,6 +357,8 @@ class PackSolverStrategy:
         stocks,
         options: Options,
         time_limit: float,
+        *,
+        partial: bool = False,
     ) -> list[Sheet]:
         lock_fn = _grain_lock_fn(options, stocks)
         reps, members = _bucket(instances, lock_fn)
@@ -286,12 +369,18 @@ class PackSolverStrategy:
             items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
             with items_p.open("w", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "ORIENTED"])
+                header = ["ID", "WIDTH", "HEIGHT", "COPIES", "ORIENTED"]
+                if partial:
+                    header.append("PROFIT")
+                w.writerow(header)
                 for tid, rep in enumerate(reps):
                     lock = lock_fn(rep) if lock_fn else None
                     wdt, hgt, oriented = _oriented_dims(rep, lock, options.allow_rotation)
-                    w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
-            cost_mode = _use_variable_bins(stocks, options)
+                    row = [tid, wdt, hgt, len(members[tid]), oriented]
+                    if partial:
+                        row.append(1)
+                    w.writerow(row)
+            cost_mode = not partial and _use_variable_bins(stocks, options)
             with bins_p.open("w", newline="") as f:
                 w = csv.writer(f)
                 header = ["ID", "WIDTH", "HEIGHT", "COPIES"]
@@ -315,7 +404,13 @@ class PackSolverStrategy:
                 "--bins",
                 str(bins_p),
                 "--objective",
-                "variable-sized-bin-packing" if cost_mode else "bin-packing",
+                (
+                    "knapsack"
+                    if partial
+                    else "variable-sized-bin-packing"
+                    if cost_mode
+                    else "bin-packing"
+                ),
                 "--number-of-stages",
                 str(self._stages or options.cut_stages),
                 "--cut-thickness",
@@ -416,9 +511,14 @@ class PackSolverFreeStrategy:
         try:
             for material, instances in plan.by_material.items():
                 stocks = plan.stocks_by_material[material]
-                all_sheets.extend(
-                    self._solve_material(binary, list(instances), stocks, options, time_limit)
-                )
+                parts = list(instances)
+                if _mixed_grain(stocks, parts, options):
+                    sheets = _solve_mixed_grain(
+                        self._solve_material, binary, parts, stocks, options, time_limit
+                    )
+                else:
+                    sheets = self._solve_material(binary, parts, stocks, options, time_limit)
+                all_sheets.extend(sheets)
         except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
             logger.warning("packsolver-free: external solve failed (%s); degrading", e)
             return Solution(strategy=self.name, sheets=(), unplaced=tuple(plan.instances))
@@ -447,6 +547,8 @@ class PackSolverFreeStrategy:
         stocks,
         options: Options,
         time_limit: float,
+        *,
+        partial: bool = False,
     ) -> list[Sheet]:
         lock_fn = _grain_lock_fn(options, stocks)
         reps, members = _bucket(instances, lock_fn)
@@ -457,14 +559,20 @@ class PackSolverFreeStrategy:
             items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
             with items_p.open("w", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES", "ORIENTED"])
+                header = ["ID", "WIDTH", "HEIGHT", "COPIES", "ORIENTED"]
+                if partial:
+                    header.append("PROFIT")
+                w.writerow(header)
                 for tid, rep in enumerate(reps):
                     lock = lock_fn(rep) if lock_fn else None
                     wdt, hgt, oriented = _oriented_dims(
                         rep, lock, options.allow_rotation, inflate=gap_i
                     )
-                    w.writerow([tid, wdt, hgt, len(members[tid]), oriented])
-            cost_mode = _use_variable_bins(stocks, options)
+                    row = [tid, wdt, hgt, len(members[tid]), oriented]
+                    if partial:
+                        row.append(1)
+                    w.writerow(row)
+            cost_mode = not partial and _use_variable_bins(stocks, options)
             with bins_p.open("w", newline="") as f:
                 w = csv.writer(f)
                 header = ["ID", "WIDTH", "HEIGHT", "COPIES"]
@@ -488,7 +596,13 @@ class PackSolverFreeStrategy:
                 "--bins",
                 str(bins_p),
                 "--objective",
-                "variable-sized-bin-packing" if cost_mode else "bin-packing",
+                (
+                    "knapsack"
+                    if partial
+                    else "variable-sized-bin-packing"
+                    if cost_mode
+                    else "bin-packing"
+                ),
                 "--certificate",
                 str(cert_p),
                 "--time-limit",

@@ -10,8 +10,9 @@ from pydantic import ValidationError
 
 from cutnest.cli import main
 from cutnest.loader import ProjectError, load_project, load_raw
-from cutnest.model import Param
+from cutnest.model import Param, Project
 from cutnest.pack import packsolver
+from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.params import (
     ParamError,
     grid_combinations,
@@ -192,6 +193,112 @@ def test_optimize_missing_binary_raises_clear_error(monkeypatch) -> None:
     options = project.options.model_copy(update={"cut_method": "free"})
     with pytest.raises(ParamError, match="PackingSolver binary for cut_method"):
         optimize_params(raw, project.param, options, max_trials=2000)
+
+
+@pytest.mark.parametrize(
+    ("objective", "incomplete", "expected"),
+    [("cost", False, 100), ("sheets", False, 200), ("cost", True, 200)],
+)
+def test_sweep_ranks_selected_objective(
+    monkeypatch, objective: str, incomplete: bool, expected: int
+) -> None:
+    raw = {
+        "project": {"name": "objective"},
+        "param": {"size": {"value": 200, "min": 100, "max": 200, "step": 100}},
+        "stock": {
+            "cheap": {
+                "material": "m",
+                "length": 1000,
+                "width": 1000,
+                "thickness": 18,
+                "quantity": 2,
+                "cost": 10,
+            },
+            "expensive": {
+                "material": "m",
+                "length": 1000,
+                "width": 1000,
+                "thickness": 18,
+                "quantity": 1,
+                "cost": 100,
+            },
+        },
+        "assembly": {
+            "a": {
+                "stock": "m",
+                "parts": [{"name": "p", "length": "param.size", "width": 100, "quantity": 2}],
+            }
+        },
+        "options": {"objective": objective},
+    }
+
+    class Solver:
+        name = "test"
+
+        def available(self):
+            return True
+
+        def solve(self, plan, options):
+            a, b = plan.instances
+            pa = Placement(a, 0, 0, a.length, a.width, False)
+            if a.length == 100 and incomplete:
+                return Solution(self.name, (Sheet("cheap", 0, 1000, 1000, (pa,)),), (b,))
+            elif a.length == 100:
+                pb = Placement(b, 0, 0, b.length, b.width, False)
+                sheets = (
+                    Sheet("cheap", 0, 1000, 1000, (pa,)),
+                    Sheet("cheap", 1, 1000, 1000, (pb,)),
+                )
+            else:
+                pb = Placement(b, a.length, 0, b.length, b.width, False)
+                sheets = (Sheet("expensive", 0, 1000, 1000, (pa, pb)),)
+            return Solution(self.name, sheets, ())
+
+    monkeypatch.setattr("cutnest.params.pool_for", lambda method: (Solver(),))
+    project = Project.model_validate(substitute_params(raw))
+    result = optimize_params(raw, project.param, project.options, max_trials=10)
+    assert result.best.values["size"] == expected
+    assert result.improved == (objective == "cost" and not incomplete)
+
+
+@requires_binary
+def test_cost_sweep_prefers_cheaper_stock_over_fewer_sheets() -> None:
+    raw = {
+        "project": {"name": "cost sweep"},
+        "param": {"size": {"value": 200, "min": 100, "max": 200, "step": 100}},
+        "stock": {
+            "small": {
+                "material": "m",
+                "length": 100,
+                "width": 100,
+                "thickness": 18,
+                "quantity": 2,
+                "cost": 10,
+            },
+            "large": {
+                "material": "m",
+                "length": 400,
+                "width": 100,
+                "thickness": 18,
+                "quantity": 1,
+                "cost": 50,
+            },
+        },
+        "assembly": {
+            "a": {
+                "stock": "m",
+                "parts": [{"name": "p", "length": "param.size", "width": 100, "quantity": 2}],
+            }
+        },
+        "options": {"objective": "cost", "allow_rotation": False},
+    }
+    project = Project.model_validate(substitute_params(raw))
+    result = optimize_params(raw, project.param, project.options, max_trials=2)
+    assert result.best.values["size"] == 100
+    assert result.best.solution.total_cost(result.best.project.stock) == 20
+    assert result.best.sheets == 2
+    assert result.nominal.solution.total_cost(result.nominal.project.stock) == 50
+    assert result.nominal.sheets == 1
 
 
 @requires_binary

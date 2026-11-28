@@ -32,6 +32,7 @@ from cutnest.model import Options, Project, Stock
 from cutnest.pack import packsolver
 from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
+from cutnest.pack.prototype import PrototypeFirstStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.pack.validate import assert_valid_solution, validate_solution
 from tests.conftest import NaiveStrategy
@@ -121,6 +122,127 @@ def test_grain_check_passes_correctly_oriented_part() -> None:
 def test_grain_check_off_when_not_respecting_grain() -> None:
     plan, sol, _ = _grain_plan_and_sheet(rotated=False)
     assert not validate_solution(sol, plan, Options(cut_method="free", respect_grain=False))
+
+
+def _mixed_grain_project(method: str, quantity: int = 2) -> Project:
+    return Project.model_validate(
+        {
+            "project": {"name": "mixed grain"},
+            "stock": {
+                "length": {
+                    "material": "m",
+                    "length": 200,
+                    "width": 100,
+                    "thickness": 18,
+                    "quantity": 1,
+                    "grain": "length",
+                    "cost": 100,
+                },
+                "width": {
+                    "material": "m",
+                    "length": 100,
+                    "width": 200,
+                    "thickness": 18,
+                    "quantity": 1,
+                    "grain": "width",
+                    "cost": 10,
+                },
+            },
+            "assembly": {
+                "a": {
+                    "stock": "m",
+                    "parts": [
+                        {
+                            "name": "panel",
+                            "length": 200,
+                            "width": 100,
+                            "quantity": quantity,
+                            "grain": "length",
+                        }
+                    ],
+                }
+            },
+            "options": {
+                "cut_method": method,
+                "respect_grain": True,
+                "allow_rotation": False,
+                "objective": "cost",
+            },
+        }
+    )
+
+
+def test_grain_required_rotation_is_valid_even_when_rotation_disabled() -> None:
+    data = _mixed_grain_project("free", 1).model_dump()
+    del data["stock"]["length"]
+    project = Project.model_validate(data)
+    assert project.options.respect_grain
+    assert not project.options.allow_rotation
+
+
+@pytest.mark.parametrize("method", ["guillotine", "free"])
+@pytest.mark.parametrize("quantity,expected_ids", [(2, {"length", "width"}), (1, {"width"})])
+def test_mixed_grain_groups_preserve_orientation_and_objective(
+    monkeypatch, method: str, quantity: int, expected_ids: set[str]
+) -> None:
+    project = _mixed_grain_project(method, quantity)
+    plan = expand(project)
+    strategy = PackSolverStrategy() if method == "guillotine" else PackSolverFreeStrategy()
+    monkeypatch.setattr(packsolver, "_binary", lambda *args: "test-binary")
+
+    def fake_solve(binary, instances, stocks, options, time_limit, *, partial=False):
+        stock = stocks[0]
+        inst = instances[0]
+        rotated = stock.grain == "width"
+        placement = Placement(
+            inst,
+            0,
+            0,
+            inst.width if rotated else inst.length,
+            inst.length if rotated else inst.width,
+            rotated,
+        )
+        return [Sheet(stock.id, 0, stock.length, stock.width, (placement,))]
+
+    monkeypatch.setattr(strategy, "_solve_material", fake_solve)
+    solution = strategy.solve(plan, project.options)
+    assert not validate_solution(solution, plan, project.options)
+    assert solution.parts_placed == quantity
+    assert {sheet.stock_id for sheet in solution.sheets} == expected_ids
+
+
+@pytest.mark.parametrize(
+    ("method", "available"),
+    [("guillotine", packsolver.available()), ("free", packsolver.available_free())],
+)
+@pytest.mark.parametrize("extra_stock", [False, True])
+@pytest.mark.parametrize("prototype", [False, True])
+def test_mixed_grain_real_solver(
+    method: str, available: bool, prototype: bool, extra_stock: bool
+) -> None:
+    if not available:
+        pytest.skip("PackingSolver binary not available")
+    raw = _mixed_grain_project(method, 1).model_dump()
+    quantity = 3 if extra_stock else 2
+    expected_stocks = {"length", "width"}
+    if extra_stock:
+        raw["stock"]["extra"] = {**raw["stock"]["length"], "id": "extra", "cost": 20}
+        expected_stocks.add("extra")
+    if prototype:
+        raw["assembly"]["a"]["quantity"] = quantity
+        raw["assembly"]["a"]["prototype"] = True
+    else:
+        raw["assembly"]["a"]["parts"][0]["quantity"] = quantity
+    project = Project.model_validate(raw)
+    plan = expand(project)
+    strategy = PackSolverStrategy() if method == "guillotine" else PackSolverFreeStrategy()
+    if prototype:
+        solution = PrototypeFirstStrategy(strategy, frozenset({"a"})).solve(plan, project.options)
+    else:
+        solution = strategy.solve(plan, project.options)
+    assert not validate_solution(solution, plan, project.options)
+    assert solution.parts_placed == quantity
+    assert {sheet.stock_id for sheet in solution.sheets} == expected_stocks
 
 
 def test_kerf_check_tolerates_grid_quantization_but_flags_flush() -> None:

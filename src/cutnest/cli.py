@@ -69,14 +69,28 @@ def _report_param_result(project: Project, result: OptimizeResult) -> None:
         click.echo(f"    {_dim(name + ':')} {change}")
     ny = result.nominal.solution.stats()["total_yield"] * 100
     by = result.best.solution.stats()["total_yield"] * 100
-    _stat("baseline:", f"{result.nominal.sheets} sheets, {ny:.1f}% yield")
+
+    def describe(trial, yield_percent: float) -> str:
+        text = f"{trial.sheets} sheets, {yield_percent:.1f}% yield"
+        if project.options.objective == "cost":
+            cost = trial.solution.total_cost(trial.project.stock)
+            text += f", cost {cost if cost is not None else 0.0:.2f}"
+        if trial.unplaced:
+            text += f", {trial.unplaced} unplaced"
+        return text
+
+    _stat("baseline:", describe(result.nominal, ny))
     if result.improved:
         saved = result.nominal.sheets - result.best.sheets
-        if saved > 0:
+        if result.best.unplaced < result.nominal.unplaced:
+            note = "  (more parts placed)"
+        elif project.options.objective == "cost":
+            note = ""
+        elif saved > 0:
             note = f"  (saved {saved} sheet{'s' if saved != 1 else ''})"
         else:
             note = "  (same sheets, less waste)"
-        _stat("optimized:", f"{result.best.sheets} sheets, {by:.1f}% yield{note}", value_fg="green")
+        _stat("optimized:", describe(result.best, by) + note, value_fg="green")
     else:
         click.echo("  " + _dim("no improvement: nominal dimensions already best (baseline kept)"))
     click.echo()
@@ -183,8 +197,8 @@ def _optimize_project_params(
     is_flag=True,
     default=False,
     help=(
-        "Grid-search the [param.*] dimensions for the layout that uses the "
-        "fewest sheets (ties broken by least waste), then solve at those "
+        "Grid-search the [param.*] dimensions using the selected sheets or cost "
+        "objective, then solve at those "
         "values. No-op-with-error if no [param.*] blocks are defined."
     ),
 )

@@ -3,6 +3,11 @@
 A small zoo of projects we run after every algorithm change so we don't
 overfit the packer to one specific cut list.
 
+The checked-in baseline currently contains results for retired strategies, not
+`packsolver`. Current runs are therefore reported as **new**, not compared
+against a solver baseline. Regenerate the baseline after verifying the
+results before using it as a regression gate.
+
 ## Layout
 
 ```
@@ -43,7 +48,7 @@ uv run cutnest-bench
 
 # Filter to one project or one strategy.
 uv run cutnest-bench --project kitchen-cabinets
-uv run cutnest-bench --strategy cuts
+uv run cutnest-bench --strategy packsolver
 
 # Skip PDF rendering (faster).
 uv run cutnest-bench --no-pdf

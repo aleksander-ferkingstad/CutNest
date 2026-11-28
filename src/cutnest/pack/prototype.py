@@ -71,7 +71,11 @@ class PrototypeFirstStrategy:
         if not proto:
             return self._inner.solve(plan, options)
         bulk = [i for i in plan.instances if not self._is_proto(i)]
-        if isinstance(self._inner, packsolver.PackSolverStrategy):
+        mixed_grain = any(
+            packsolver._mixed_grain(plan.stocks_by_material[material], list(instances), options)
+            for material, instances in plan.by_material.items()
+        )
+        if isinstance(self._inner, packsolver.PackSolverStrategy) and not mixed_grain:
             return self._knapsack_solve(plan, proto, options)
         return self._fallback(plan, proto, bulk, options)
 

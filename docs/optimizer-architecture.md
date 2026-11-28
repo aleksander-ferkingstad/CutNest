@@ -22,11 +22,10 @@ CutNest plans how to cut parts out of sheet stock for two machine classes:
 - **CNC router / water jet / laser → `cut_method = "free"`** — parts may be
   nested arbitrarily; no guillotine requirement.
 
-The objective is to **minimize sheets used** (PackingSolver's `bin-packing`
-objective). When stock is priced, the CLI also reports total and
-offcut-adjusted cost. CutNest does **not** optimize a user-chosen secondary
-objective; instead it *reports* descriptive metrics (yield, reusable offcuts,
-cut count) for the layout PackingSolver returns.
+The objective is to minimize **sheets used** or **stock cost**, selected by
+`[options].objective`. When stock is priced, the CLI also reports total and
+offcut-adjusted cost. Yield, reusable offcuts, and cut count are descriptive
+metrics, not secondary solver objectives.
 
 ## 2. Pipeline
 
@@ -126,6 +125,14 @@ mechanism covers three cases:
   oracle's **grain** check (`validate._check_grain`) independently verifies every
   grained, non-square placement landed in the orientation its grain requires.
 
+When a material has stock with both grain directions, one item orientation
+cannot describe both kinds of bin. CutNest separates the stocks by grain,
+uses partial knapsack solves to allocate parts, and tries both group orders.
+It selects the candidate with fewest unplaced parts, then the selected
+objective. This is a heuristic, not a globally optimal allocation; it can
+require additional solver calls. Prototype-first uses its two-phase fallback
+for mixed-grain stock.
+
 ### 3.4 Binary resolution
 
 `_binary(name)` resolves a PackingSolver binary in order:
@@ -184,8 +191,8 @@ wraps the inner strategy and splits instances into *prototype*
 
 ## 5. Parametric optimization
 
-`--optimize-params` grid-searches soft `[param.*]` dimensions for the layout
-that uses the fewest sheets, then solves once more at the winning values.
+`--optimize-params` grid-searches soft `[param.*]` dimensions for the selected
+sheet-count or cost objective, then solves once more at the winning values.
 [`params.py`](../src/cutnest/params.py) `optimize_params`:
 
 - Builds the full grid (product of each param's `min..max` by `step`) and
@@ -198,7 +205,8 @@ that uses the fewest sheets, then solves once more at the winning values.
   normal pipeline.
 - Surfaces a clear `ParamError` when no `[param.*]` block is defined, the
   cut method has no engine, or the engine's binary is missing.
-- Ranking: placement-first (drop nothing), then fewest sheets, then least waste.
+- Ranking: placement-first (drop nothing), then the selected objective, then
+  sheet count and waste as tie-breakers.
   Deterministic; pure Python, no third-party dependency.
 
 ## 6. Known limitations
@@ -209,9 +217,9 @@ that uses the fewest sheets, then solves once more at the winning values.
 - **No proven-optimal certificate.** PackingSolver is an anytime tree search, so
   CutNest reports a sheet count but no LP lower bound / optimality proof
   (`Solution.lower_bound` is always `None`).
-- **Binaries are not bundled.** Users must build them once via
-  `cutnest-install-packsolver`. Per-platform prebuilt wheels (cibuildwheel) are
-  the live packaging follow-up, so `uv tool install cutnest` would ship them.
+- **Source installs need binaries.** Prebuilt platform wheels bundle the
+  binaries; source installs may need `cutnest-install-packsolver`. See
+  [packaging](packaging-wheels.md) for wheel availability.
 
 ## 7. Historical context
 

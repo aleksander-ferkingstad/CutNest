@@ -276,15 +276,19 @@ def _validate_part_fits(
     shrink_l, shrink_w = banding_shrink(p, banding)
     final_l = p.length + (p.oversize.length * 2 if p.oversize else 0.0) - shrink_l
     final_w = p.width + (p.oversize.width * 2 if p.oversize else 0.0) - shrink_w
-    fits = any(
-        (final_l <= stk.length - 2 * trim and final_w <= stk.width - 2 * trim)
-        or (
-            options.allow_rotation
-            and final_l <= stk.width - 2 * trim
-            and final_w <= stk.length - 2 * trim
+
+    def fits_stock(stk: Stock) -> bool:
+        if options.respect_grain and p.grain is not None:
+            orientations = (p.grain != (stk.grain or "length"),)
+        else:
+            orientations = (False, True) if options.allow_rotation else (False,)
+        return any(
+            (final_w if rotated else final_l) <= stk.length - 2 * trim
+            and (final_l if rotated else final_w) <= stk.width - 2 * trim
+            for rotated in orientations
         )
-        for stk in pool
-    )
+
+    fits = any(fits_stock(stk) for stk in pool)
     if not fits:
         best = max(pool, key=lambda s: s.length * s.width, default=None)
         if best is None:

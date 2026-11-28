@@ -22,7 +22,7 @@ Options:
                           it reaches its best in well under a second on
                           most jobs). (--deep-budget is a deprecated alias.)
   --prototype             Pack one copy of each prototype assembly first.
-  --optimize-params       Grid-search [param.*] dimensions for fewest sheets.
+  --optimize-params       Grid-search [param.*] dimensions for the selected objective.
   --param-trials INTEGER  Max param combinations to evaluate (default 2000).
   -v, --verbose           Show solver warnings and per-sheet statistics.
   --version               Show version and exit.
@@ -43,6 +43,10 @@ cutnest --help                       # full CLI surface
 
 `--test-fit` and `--prototype` are assembly-aware workflows — see
 [Assemblies](assemblies.md).
+
+Parameter sweeps rank fewer unplaced parts first, then the selected `objective`
+(`sheets` or `cost`), then sheet count and waste as tie-breakers. The search
+reports the trial result and solves again at the selected dimensions.
 
 ## Per-part CSV
 

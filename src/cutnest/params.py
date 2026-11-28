@@ -1,7 +1,7 @@
 """Parametric dimension optimization.
 
 Grid-searches ``[param.*]`` dimensions over their declared bounds and picks the
-combination that packs into the fewest sheets (ties broken by least waste).
+combination that best meets the selected sheets or cost objective.
 Each ``"param.<id>"`` string in a part dimension is substituted before packing;
 all parts referencing the same param move together.
 
@@ -14,7 +14,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -118,15 +118,16 @@ class Trial:
     sheets: int
     waste_area: float
     unplaced: int
+    objective: Literal["sheets", "cost"]
 
     @property
-    def sort_key(self) -> tuple[int, int, float]:
-        # Place every part first, then fewest sheets, then least waste.
-        return (self.unplaced, self.sheets, self.waste_area)
-
-
-def _waste(sol: Solution) -> float:
-    return sum(s.total_area for s in sol.sheets) - sum(s.used_area for s in sol.sheets)
+    def sort_key(self) -> tuple[int, float, int, float]:
+        if self.objective == "cost":
+            cost = self.solution.total_cost(self.project.stock)
+            if cost is None and self.sheets:
+                raise ParamError("cannot rank a param trial with unpriced or unknown stock")
+            return (self.unplaced, cost if cost is not None else 0.0, self.sheets, self.waste_area)
+        return (self.unplaced, float(self.sheets), self.sheets, self.waste_area)
 
 
 def _evaluate(raw: dict[str, Any], values: dict[str, float], options: Options) -> Trial | None:
@@ -144,11 +145,7 @@ def _evaluate(raw: dict[str, Any], values: dict[str, float], options: Options) -
     pool = pool_for(options.cut_method)
     if not pool:
         return None
-    # Placement first (a fully-placed layout beats one that drops parts), then
-    # fewest sheets, then least waste. With one engine this is just its result.
-    solutions = [s.solve(plan, options) for s in pool]
-    solutions.sort(key=lambda sol: (len(sol.unplaced), sol.sheets_used, _waste(sol)))
-    best = solutions[0]
+    best = pool[0].solve(plan, options)
 
     total_area = sum(s.total_area for s in best.sheets)
     used_area = sum(s.used_area for s in best.sheets)
@@ -159,6 +156,7 @@ def _evaluate(raw: dict[str, Any], values: dict[str, float], options: Options) -
         sheets=best.sheets_used,
         waste_area=total_area - used_area,
         unplaced=len(best.unplaced),
+        objective=options.objective,
     )
 
 
@@ -184,7 +182,7 @@ def optimize_params(
     max_trials: int,
     on_trial: Callable[[int, int], None] | None = None,
 ) -> OptimizeResult:
-    """Grid-search ``params`` for the dimensions that pack into the fewest sheets.
+    """Grid-search ``params`` for the dimensions that best meet the selected objective.
 
     ``raw`` is the unresolved project dict (string param refs intact). ``params``
     is the validated ``[param.*]`` table. The nominal point (each param at its

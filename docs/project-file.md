@@ -38,10 +38,10 @@ See [`cutlist.toml`](../cutlist.toml) for a full annotated example.
 
 | Section            | Purpose                                                              |
 | ------------------ | -------------------------------------------------------------------- |
-| `[project]`        | Project name and units. `units = "mm"` is the only supported value for now. |
+| `[project]`        | Project name and units (`"mm"` or `"inch"`). |
 | `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
 | `[assembly.<id>]`  | A named group of parts that belong together, plus `quantity` (how many of this assembly to build) and optional `prototype = true` (see [Assemblies](assemblies.md)). `stock` names the default *material* for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
-| `[options]`        | Solver settings: `kerf`, `cut_method` (`"guillotine"` or `"free"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. The runner picks the matching PackingSolver engine automatically and minimizes sheet count. |
+| `[options]`        | Solver settings: `kerf`, `part_spacing`, `cut_method` (`"guillotine"` or `"free"`), `objective` (`"sheets"` or `"cost"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. Cost optimization requires prices for every stock. |
 
 You can also declare `[param.*]` blocks to let the solver tune soft dimensions —
 see [Parametric dimensions](plan-parametric-dimensions.md).

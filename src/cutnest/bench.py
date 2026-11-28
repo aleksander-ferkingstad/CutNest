@@ -1,6 +1,6 @@
 """Benchmark runner.
 
-Runs every project in ``benchmarks/projects/`` against every implemented
+Runs every project in ``benchmarks/projects/`` against the default benchmark
 strategy, captures sheet counts / yields, and compares the result to a
 checked-in ``benchmarks/baseline.json``. A regression (more sheets, more
 unplaced parts, or yield drop > 0.5 pp) makes the CLI exit non-zero.
@@ -376,10 +376,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         metavar="NAME",
         help=(
-            "Run only this strategy. Repeatable. Default: the curated "
-            "``benchmark_strategies()`` set (cuts, waste). Accepts "
-            "any name from ``implemented_strategies()`` -- the rectpack "
-            "family alone has ~90 entries so they aren't enumerated here."
+            "Run only this strategy. Repeatable. Default: packsolver. "
+            "Available strategies: packsolver, packsolver-free."
         ),
     )
     parser.add_argument(
@@ -425,11 +423,6 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         strategies = list(args.strategy)
     else:
-        # The curated bench set: the two hand-written strategies. The full
-        # implemented list also contains the ~90 rectpack variants and the
-        # opt-in ``colgen`` engine; those are useful as ranking-pool
-        # candidates, not as headline benchmark rows, so they're excluded
-        # by default.
         strategies = list(benchmark_strategies())
 
     pdf_dir = None if args.no_pdf else output_dir
