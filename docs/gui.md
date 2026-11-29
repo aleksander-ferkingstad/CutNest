@@ -56,7 +56,7 @@ uv run --extra nicegui cutnest-gui-nice
 uv run --extra nicegui cutnest-gui-nice path/to/project.toml
 ```
 
-It currently supports opening a valid project, editing stock and part rows,
+It currently supports opening a valid project, editing solver settings, stock and part rows,
 adding parts, duplicating stock, and running the normal, test-fit,
 prototype-first, and parameter-search modes. The results view can navigate
 sheets and export PDF, CSV, or a ZIP of DXFs. Opening a project does not rewrite

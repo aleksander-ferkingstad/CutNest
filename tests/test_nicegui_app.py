@@ -76,3 +76,42 @@ def test_solve_results_become_stale_after_edit(monkeypatch):
             assert isinstance(export_button, ui.button) and not export_button.enabled
 
     asyncio.run(exercise())
+
+
+def test_solver_settings_edit_auto_saves(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="solver-settings").click()
+            kerf = user.find(marker="option-kerf").elements.pop()
+            assert isinstance(kerf, ui.input)
+            kerf.set_value("5")
+            user.find(marker="apply-options").click()
+            await user.should_see("Saved to")
+            assert ProjectDocument.open(path).raw()["options"]["kerf"] == 5
+
+    asyncio.run(exercise())
+
+
+def test_solver_settings_use_source_units_without_writing_defaults(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text().replace('units = "mm"', 'units = "inch"'))
+    before = ProjectDocument.open(path).raw()["options"]
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="solver-settings").click()
+            kerf = user.find(marker="option-kerf").elements.pop()
+            assert isinstance(kerf, ui.input)
+            kerf.set_value("1/8")
+            user.find(marker="apply-options").click()
+            await user.should_see("Saved to")
+
+    asyncio.run(exercise())
+    document = ProjectDocument.open(path)
+    assert document.validate().options.kerf == pytest.approx(3.175)
+    assert document.raw()["options"] == {**before, "kerf": "1/8"}

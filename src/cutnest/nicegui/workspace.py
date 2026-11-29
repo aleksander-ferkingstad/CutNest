@@ -66,6 +66,21 @@ class Workspace:
         self.document.document = candidate.document
         self.autosave()
 
+    def edit_options(self, changes: dict[str, Any]) -> None:
+        if not changes:
+            return
+        if "options" not in self.document.document:
+            self.document.document["options"] = tomlkit.table()
+        for field, value in changes.items():
+            path = ("options", field)
+            if field == "min_reusable_side":
+                self.document.remove_value(("options", "min_offcut_to_track"))
+            if field == "max_reusable_side" and not str(value).strip():
+                self.document.remove_value(path)
+            else:
+                self.document.set_value(path, value)
+        self.autosave()
+
     def edit_cell(self, path: tuple[str | int, ...], value: Any) -> None:
         field = path[-1]
         if field in OPTIONAL_FIELDS and (

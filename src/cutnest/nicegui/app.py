@@ -12,15 +12,16 @@ from nicegui import app, run, ui
 from nicegui.events import GenericEventArguments
 from tomlkit.exceptions import TOMLKitError
 
-from cutnest.gui.core import EngineUnavailable
+from cutnest.gui.core import EngineUnavailable, coerce_dim
 from cutnest.loader import ProjectError
+from cutnest.model import Options
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.export import ExportKind, export_result
 from cutnest.nicegui.solve import RunOptions, run_project
 from cutnest.nicegui.workspace import PART_FIELDS, STOCK_FIELDS, SavedResult, Workspace
 from cutnest.params import ParamError
 from cutnest.render.pdf import render_figures
-from cutnest.units import fmt_length
+from cutnest.units import fmt_length, from_mm
 
 
 async def _confirm(message: str) -> bool:
@@ -126,10 +127,95 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                 ui.button("Apply", on_click=apply_source)
         dialog.open()
 
+    def edit_options() -> None:
+        raw = workspace.document.raw()
+        stored = raw.get("options", {})
+        units = raw["project"].get("units", "mm")
+        defaults = Options()
+        fields = (
+            ("cut_method", "Cut method", {"guillotine": "Guillotine", "free": "Free"}),
+            ("objective", "Objective", {"sheets": "Fewest sheets", "cost": "Lowest cost"}),
+            ("cut_stages", "Guillotine stages", {2: "2", 3: "3"}),
+            (
+                "first_cut",
+                "First cut",
+                {"any": "Any", "horizontal": "Horizontal", "vertical": "Vertical"},
+            ),
+        )
+        dimensions = (
+            ("kerf", "Kerf"),
+            ("part_spacing", "Part spacing"),
+            ("trim_edge", "Edge trim"),
+            ("min_reusable_side", "Minimum reusable offcut side"),
+            ("max_reusable_side", "Maximum reusable offcut side (optional)"),
+        )
+
+        def initial(field: str) -> object:
+            if field in stored:
+                return stored[field]
+            if field == "min_reusable_side" and "min_offcut_to_track" in stored:
+                return stored["min_offcut_to_track"]
+            default = getattr(defaults, field)
+            if field in {name for name, _ in dimensions} and default is not None:
+                return from_mm(default, units)
+            return default
+
+        with ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl"):
+            ui.label("Solver settings").classes("text-h6")
+            ui.label(
+                "Stages and first cut apply only to guillotine cutting. "
+                "Cost optimization requires priced stock. The solver caps its time budget "
+                "at 10 seconds per solve."
+            )
+            controls: dict[str, ui.select | ui.checkbox | ui.input] = {}
+            for field, label, choices in fields:
+                controls[field] = ui.select(choices, label=label, value=initial(field)).classes(
+                    "w-full"
+                )
+            switches = [
+                ("allow_rotation", "Allow rotation"),
+                ("respect_grain", "Respect grain"),
+            ]
+            if "prefer_fewer_cuts" in Options.model_fields:
+                switches.append(("prefer_fewer_cuts", "Prefer fewer cuts"))
+            for field, label in switches:
+                controls[field] = ui.checkbox(label, value=bool(initial(field)))
+            for field, label in dimensions:
+                value = initial(field)
+                controls[field] = (
+                    ui.input(f"{label} ({units})", value="" if value is None else str(value))
+                    .classes("w-full")
+                    .mark(f"option-{field}")
+                )
+            controls["deep_budget"] = ui.input(
+                "Solver time budget (seconds; 0 uses default)",
+                value=str(initial("deep_budget")),
+            ).classes("w-full")
+            original = {field: control.value for field, control in controls.items()}
+
+            def apply_options() -> None:
+                changes = {}
+                for field, control in controls.items():
+                    if control.value == original[field]:
+                        continue
+                    value = control.value
+                    if field in {name for name, _ in dimensions} | {"deep_budget"}:
+                        value = "" if value is None else coerce_dim(value)
+                    changes[field] = value
+                workspace.edit_options(changes)
+                dialog.close()
+                update_status()
+
+            with ui.row():
+                ui.button("Cancel", on_click=dialog.close)
+                ui.button("Apply", on_click=apply_options).mark("apply-options")
+        dialog.open()
+
     with ui.row().classes("w-full items-center"):
         ui.button("Open project", on_click=open_project, icon="folder_open")
         ui.button("Save as", on_click=save_as, icon="save")
         ui.button("Edit TOML", on_click=edit_source, icon="code")
+        ui.button("Solver settings", on_click=edit_options, icon="tune").mark("solver-settings")
         ui.label("Preview: advanced project editing is not ready.")
     ui.label("Closing the window discards any unsaved draft. Check the save status first.").classes(
         "text-warning"

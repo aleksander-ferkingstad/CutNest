@@ -103,3 +103,30 @@ def test_source_edits_validate_before_replacing_document(tmp_path):
     assert path.read_text() == original
     workspace.replace_text(original.replace('name = "kitchen-cabinets"', 'name = "changed"'))
     assert ProjectDocument.open(path).raw()["project"]["name"] == "changed"
+
+
+def test_option_changes_preserve_other_fields_and_invalid_drafts(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    workspace = Workspace(ProjectDocument.open(path))
+    before = workspace.document.raw()
+    workspace.edit_options({"kerf": 5.0, "max_reusable_side": 500.0})
+    saved = ProjectDocument.open(path).raw()
+    assert saved["options"]["kerf"] == 5.0
+    assert saved["options"]["max_reusable_side"] == 500.0
+    assert saved["assembly"] == before["assembly"]
+    workspace.edit_options({"kerf": -1.0, "max_reusable_side": ""})
+    assert workspace.status.startswith("Unsaved:")
+    assert ProjectDocument.open(path).raw() == saved
+    workspace.edit_options({"kerf": 3.0})
+    assert "max_reusable_side" not in ProjectDocument.open(path).raw()["options"]
+
+
+def test_editing_legacy_minimum_replaces_alias(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text() + "\nmin_offcut_to_track = 120\n")
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.edit_options({"min_reusable_side": 150.0})
+    options = ProjectDocument.open(path).raw()["options"]
+    assert options["min_reusable_side"] == 150.0
+    assert "min_offcut_to_track" not in options
