@@ -52,6 +52,32 @@ def create_page(
     initial_path: Path | None, *, desktop: bool, recovery: RecoveryStore | None = None
 ) -> None:
     """Create one independent editing session."""
+    ui.add_head_html(
+        """
+        <script>
+        (() => {
+            let committing = false;
+            function commitGridEdits(event) {
+                if (committing) return;
+                committing = true;
+                try {
+                    for (const cell of document.querySelectorAll(
+                        '.nicegui-aggrid .ag-cell-inline-editing'
+                    )) {
+                        if (cell.contains(event.target)) continue;
+                        const grid = cell.closest('.nicegui-aggrid');
+                        getElement(Number(grid.id.slice(1))).run_grid_method('stopEditing');
+                    }
+                } finally {
+                    committing = false;
+                }
+            }
+            document.addEventListener('pointerdown', commitGridEdits, true);
+            document.addEventListener('focusin', commitGridEdits, true);
+        })();
+        </script>
+        """
+    )
     workspace = Workspace(
         ProjectDocument.open(initial_path) if initial_path else None, recovery=recovery
     )
@@ -518,6 +544,26 @@ def create_page(
         workspace.edit_cell(path, event.args["newValue"])
         update_status()
 
+    def bind_grid_edits(grid: ui.aggrid, section: str) -> None:
+        # AG Grid's public cellValueChanged listener is asynchronous. Send the edit
+        # from its synchronous value setter before a following action can refresh the grid.
+        for column in grid.options["columnDefs"]:
+            if column.get("editable"):
+                column[":valueSetter"] = f"""(params) => {{
+                    const field = params.colDef.field;
+                    if (params.data[field] === params.newValue) return false;
+                    params.data[field] = params.newValue;
+                    getElement({grid.id}).$emit('cutnestCellChanged', {{
+                        data: params.data, colId: field, newValue: params.newValue
+                    }});
+                    return true;
+                }}"""
+        grid.on(
+            "cutnestCellChanged",
+            lambda event: changed(event, section=section),
+            ["data", "colId", "newValue"],
+        )
+
     @ui.refreshable
     def editor() -> None:
         nonlocal selected_assembly
@@ -606,13 +652,9 @@ def create_page(
                 }
             )
             .classes("w-full h-64")
-            .on(
-                "cellValueChanged",
-                lambda event: changed(event, section="stock"),
-                ["data", "colId", "newValue"],
-            )
             .mark("stock-grid")
         )
+        bind_grid_edits(stock_grid, "stock")
 
         async def add_stock() -> None:
             row = await stock_grid.get_selected_row()
@@ -700,13 +742,9 @@ def create_page(
                 }
             )
             .classes("w-full h-48")
-            .on(
-                "cellValueChanged",
-                lambda event: changed(event, section="offcut"),
-                ["data", "colId", "newValue"],
-            )
             .mark("offcut-grid")
         )
+        bind_grid_edits(offcut_grid, "offcut")
 
         async def duplicate_offcut() -> None:
             row = await offcut_grid.get_selected_row()
@@ -765,13 +803,9 @@ def create_page(
                 }
             )
             .classes("w-full h-48")
-            .on(
-                "cellValueChanged",
-                lambda event: changed(event, section="param"),
-                ["data", "colId", "newValue"],
-            )
             .mark("param-grid")
         )
+        bind_grid_edits(param_grid, "param")
 
         def add_param() -> None:
             with ui.dialog() as dialog, ui.card():
@@ -838,13 +872,9 @@ def create_page(
                 }
             )
             .classes("w-full h-48")
-            .on(
-                "cellValueChanged",
-                lambda event: changed(event, section="banding"),
-                ["data", "colId", "newValue"],
-            )
             .mark("banding-grid")
         )
+        bind_grid_edits(band_grid, "banding")
 
         def add_band() -> None:
             with ui.dialog() as dialog, ui.card():
@@ -1034,13 +1064,9 @@ def create_page(
                 }
             )
             .classes("w-full h-80")
-            .on(
-                "cellValueChanged",
-                lambda event: changed(event, section="part"),
-                ["data", "colId", "newValue"],
-            )
             .mark("parts-grid")
         )
+        bind_grid_edits(part_grid, "part")
 
         async def add_part() -> None:
             assert selected_assembly is not None

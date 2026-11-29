@@ -16,11 +16,12 @@ Stock, offcut, parameter, and banding IDs can be renamed; parameter references
 and part-edge banding assignments follow their renamed definitions.
 Parts can be imported from UTF-8 CSV files or pasted tab-separated tables.
 The preview maps columns and checks each row before an explicit import.
-Project-section links provide shortcuts through the editor, and adding a part
-does not recreate the grid while a previous cell edit is being delivered.
-Other editor actions can still refresh the grid; commit active edits with Enter
-before taking another action. The TOML editor refuses to apply an outdated
-snapshot if another edit arrives while it is open.
+Project-section links provide shortcuts through the editor. Grid edits are
+committed before pointer and keyboard focus actions leave the active cell;
+browser regression tests cover New, Reload, and assembly switching. The TOML
+editor refuses to apply an outdated snapshot if another edit arrives while it
+is open. Native closing, disconnects, and other asynchronous refresh paths
+still need separate safety verification.
 Committed unsaved edits are kept in local recovery snapshots when possible,
 with private directory and file permissions on POSIX; failures are reported in
 the save status. The recovery dialog identifies
@@ -380,6 +381,11 @@ Each milestone is independently reviewable; no default-GUI switch is implied.
   show its first sheet within 2 seconds after result data is ready. Record
   hardware, fixture, and measurement method. Investigate rather than hide a
   missed target.
+
+Run the browser regressions with `uv sync --extra nicegui`,
+`uv run playwright install chromium`, then
+`CUTNEST_RUN_BROWSER_TESTS=1 uv run --extra nicegui pytest -q tests/test_nicegui_browser.py`.
+They run separately in CI on Linux and do not replace native webview testing.
 
 ## 11. Decisions to validate before implementation
 

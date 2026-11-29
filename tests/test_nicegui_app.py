@@ -34,13 +34,13 @@ def test_grid_edits_are_saved_and_invalid_drafts_are_retained(tmp_path):
         async with user_simulation(lambda: create_page(path, desktop=False)) as user:
             await user.open("/")
             user.find(marker="stock-grid").trigger(
-                "cellValueChanged",
+                "cutnestCellChanged",
                 {"data": {"_stock_id": "plywood-18mm"}, "colId": "length", "newValue": "2500"},
             )
             await user.should_see("Saved to")
             assert ProjectDocument.open(path).raw()["stock"]["plywood-18mm"]["length"] == 2500
             user.find(marker="stock-grid").trigger(
-                "cellValueChanged",
+                "cutnestCellChanged",
                 {"data": {"_stock_id": "plywood-18mm"}, "colId": "length", "newValue": "-1"},
             )
             await user.should_see("Unsaved:")
@@ -65,7 +65,7 @@ def test_adding_part_keeps_grid_available_for_in_flight_edit(tmp_path):
             await user.should_see("Unsaved:")
             assert user.find(marker="parts-grid").elements.pop() is grid
             user.find(marker="parts-grid").trigger(
-                "cellValueChanged",
+                "cutnestCellChanged",
                 {
                     "data": {"_assembly_id": assembly_id, "_index": 0},
                     "colId": "name",
@@ -95,7 +95,7 @@ def test_toml_editor_does_not_overwrite_an_intervening_grid_edit(tmp_path):
             assert isinstance(textarea, ui.textarea)
             textarea.set_value(original.replace("kitchen-cabinets", "edited-name"))
             user.find(marker="stock-grid").trigger(
-                "cellValueChanged",
+                "cutnestCellChanged",
                 {"data": {"_stock_id": "plywood-18mm"}, "colId": "length", "newValue": "2500"},
             )
             await user.should_see("Saved to")
@@ -257,7 +257,7 @@ def test_solve_results_become_stale_after_edit(monkeypatch):
             export_button = user.find(marker="export-pdf").elements.pop()
             assert isinstance(export_button, ui.button) and export_button.enabled
             user.find(marker="parts-grid").trigger(
-                "cellValueChanged",
+                "cutnestCellChanged",
                 {
                     "data": {"_assembly_id": "cabinet", "_index": 0},
                     "colId": "length",
@@ -322,7 +322,7 @@ def test_optimization_failure_remains_visible_until_inputs_change(monkeypatch):
             assert isinstance(progress, ui.label)
             assert progress.text == "Optimization failed: engine missing"
             user.find(marker="parts-grid").trigger(
-                "cellValueChanged",
+                "cutnestCellChanged",
                 {
                     "data": {"_assembly_id": "cabinet", "_index": 0},
                     "colId": "length",
@@ -551,7 +551,7 @@ def test_parameter_editor_adds_and_saves_a_parameter(tmp_path):
             await user.should_see("Unsaved:")
             for field, value in (("value", "600"), ("min", "580"), ("max", "620")):
                 user.find(marker="param-grid").trigger(
-                    "cellValueChanged",
+                    "cutnestCellChanged",
                     {"data": {"_param_id": "depth"}, "colId": field, "newValue": value},
                 )
             await user.should_see("Saved to")
@@ -580,7 +580,7 @@ def test_banding_editor_assigns_a_band_to_part(tmp_path, monkeypatch):
             await user.should_see("Unsaved:")
             await asyncio.sleep(0.1)
             user.find(marker="banding-grid").trigger(
-                "cellValueChanged",
+                "cutnestCellChanged",
                 {"data": {"_band_id": "oak"}, "colId": "thickness", "newValue": "2"},
             )
             await user.should_see("Saved to")
@@ -606,7 +606,7 @@ def test_new_and_reload_preserve_or_discard_draft_only_with_confirmation(tmp_pat
         async with user_simulation(lambda: create_page(path, desktop=False)) as user:
             await user.open("/")
             user.find(marker="stock-grid").trigger(
-                "cellValueChanged",
+                "cutnestCellChanged",
                 {"data": {"_stock_id": "plywood-18mm"}, "colId": "length", "newValue": "-1"},
             )
             await user.should_see("Unsaved:")
@@ -649,7 +649,7 @@ def test_offcut_grid_creates_inventory_without_overwriting_stock(tmp_path):
                 ("thickness", "18"),
             ):
                 user.find(marker="offcut-grid").trigger(
-                    "cellValueChanged",
+                    "cutnestCellChanged",
                     {"data": {"_offcut_id": "scrap"}, "colId": field, "newValue": value},
                 )
             await user.should_see("Saved to")

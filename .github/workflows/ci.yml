@@ -105,5 +105,15 @@ jobs:
       - name: Tests
         run: uv run --extra nicegui pytest -q
 
+      - name: Install browser for NiceGUI regressions
+        if: matrix.python-version == '3.11'
+        run: uv run playwright install --with-deps chromium
+
+      - name: NiceGUI browser regressions
+        if: matrix.python-version == '3.11'
+        env:
+          CUTNEST_RUN_BROWSER_TESTS: "1"
+        run: uv run --extra nicegui pytest -q tests/test_nicegui_browser.py
+
       - name: Benchmark regression
         run: uv run cutnest-bench --no-pdf
