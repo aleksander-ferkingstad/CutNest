@@ -8,6 +8,7 @@ import io
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import webview
 from nicegui import app, run, ui
@@ -367,6 +368,40 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         nonlocal selected_assembly
         raw = workspace.document.raw()
         units = raw["project"].get("units", "mm")
+
+        async def rename_entry(
+            section: Literal["stock", "offcut", "param", "banding"], grid: ui.aggrid
+        ) -> None:
+            row = await grid.get_selected_row()
+            if not row:
+                ui.notify(f"Select a {section} row first.", type="warning")
+                return
+            old = row[f"_{'band' if section == 'banding' else section}_id"]
+            with ui.dialog() as dialog, ui.card():
+                ui.label(f"Rename {section}").classes("text-h6")
+                name = ui.input("New ID", value=old).mark("rename-entry-id")
+                if section == "param":
+                    ui.label("Parameter references will be updated.")
+                elif section == "banding":
+                    ui.label("Part edge assignments will be updated.")
+                elif section in ("stock", "offcut"):
+                    ui.label("The material name and part material choices will not change.")
+
+                def apply() -> None:
+                    try:
+                        workspace.rename_entry(section, old, name.value or "")
+                    except ValueError as error:
+                        ui.notify(str(error), type="negative")
+                        return
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.delete)
+                    ui.button("Rename", on_click=apply).mark("confirm-rename-entry")
+            dialog.open()
+
         ui.label(f"{raw['project']['name']} · {units}").classes("text-h6")
         ui.label("Edits to a saved project are validated and saved automatically.")
         ui.label("Stock").classes("text-h6")
@@ -460,6 +495,7 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         with ui.row():
             ui.button("Add stock", on_click=lambda: create_inventory("stock")).mark("add-stock")
             ui.button("Duplicate stock", on_click=add_stock)
+            ui.button("Rename selected stock", on_click=lambda: rename_entry("stock", stock_grid))
             ui.button("Delete selected stock", on_click=delete_stock)
 
         ui.label("Reclaimed offcuts").classes("text-h6")
@@ -527,6 +563,9 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         with ui.row():
             ui.button("Add offcut", on_click=lambda: create_inventory("offcut")).mark("add-offcut")
             ui.button("Duplicate selected offcut", on_click=duplicate_offcut)
+            ui.button(
+                "Rename selected offcut", on_click=lambda: rename_entry("offcut", offcut_grid)
+            )
             ui.button("Delete selected offcut", on_click=delete_offcut)
 
         ui.label("Parameters").classes("text-h6")
@@ -602,6 +641,9 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
 
         with ui.row():
             ui.button("Add parameter", on_click=add_param).mark("add-param")
+            ui.button(
+                "Rename selected parameter", on_click=lambda: rename_entry("param", param_grid)
+            )
             ui.button("Delete selected parameter", on_click=delete_param)
 
         ui.label("Edge banding").classes("text-h6")
@@ -669,6 +711,9 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
 
         with ui.row():
             ui.button("Add banding", on_click=add_band).mark("add-band")
+            ui.button(
+                "Rename selected banding", on_click=lambda: rename_entry("banding", band_grid)
+            )
             ui.button("Delete selected banding", on_click=delete_band)
 
         assemblies = raw.get("assembly", {})

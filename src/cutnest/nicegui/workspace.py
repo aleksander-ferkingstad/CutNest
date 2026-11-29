@@ -56,6 +56,21 @@ def _convert_units(node: Any, factor: float) -> None:
             _convert_units(value, factor)
 
 
+def _rename_parameter_references(node: Any, old: str, new: str) -> None:
+    if isinstance(node, MutableMapping):
+        for key, value in list(node.items()):
+            if value == f"param.{old}":
+                node[key] = f"param.{new}"
+            else:
+                _rename_parameter_references(value, old, new)
+    elif isinstance(node, MutableSequence):
+        for index, value in enumerate(node):
+            if value == f"param.{old}":
+                node[index] = f"param.{new}"
+            else:
+                _rename_parameter_references(value, old, new)
+
+
 @dataclass(frozen=True)
 class SavedResult:
     result: RunResult
@@ -298,6 +313,41 @@ class Workspace:
 
     def delete_offcut(self, offcut_id: str) -> None:
         del self.document.document["offcut"][offcut_id]
+        self.autosave()
+
+    def rename_entry(
+        self, section: Literal["stock", "offcut", "param", "banding"], old: str, new: str
+    ) -> None:
+        new = new.strip()
+        if not new:
+            raise ValueError("Enter an ID.")
+        raw = self.document.raw()
+        entries = raw.get(section, {})
+        if old not in entries:
+            raise ValueError(f"{section.title()} {old!r} no longer exists.")
+        if old == new:
+            return
+        sections = ("stock", "offcut") if section in ("stock", "offcut") else (section,)
+        if any(new in raw.get(group, {}) for group in sections):
+            raise ValueError(f"ID {new!r} already exists.")
+        candidate = copy.deepcopy(self.document.document)
+        entry = candidate[section][old]
+        if entry.get("id") == old:
+            entry["id"] = new
+        candidate[section][new] = entry
+        del candidate[section][old]
+        if section == "param":
+            _rename_parameter_references(candidate, old, new)
+        elif section == "banding":
+            for assembly in candidate.get("assembly", {}).values():
+                for part in assembly.get("parts", []):
+                    banding = part.get("banding")
+                    if not isinstance(banding, MutableMapping):
+                        continue
+                    for edge, band in banding.items():
+                        if band == old:
+                            banding[edge] = new
+        self.document.document = candidate
         self.autosave()
 
     def add_param(self, param_id: str) -> None:

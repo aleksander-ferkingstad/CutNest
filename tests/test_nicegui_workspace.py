@@ -53,6 +53,43 @@ def test_apply_parameter_values_converts_units_and_rejects_stale_results(tmp_pat
         workspace.apply_parameter_values(settings)
 
 
+def test_rename_parameter_and_banding_updates_references(tmp_path):
+    path = tmp_path / "project.toml"
+    source = (REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text()
+    path.write_text(source + "\n[banding.edge]\nthickness = 1\n")
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.edit_part_banding("panel", 0, {"left": "edge", "top": "edge"})
+
+    workspace.rename_entry("param", "len", "depth")
+    workspace.rename_entry("banding", "edge", "oak")
+    saved = ProjectDocument.open(path)
+    part = saved.raw()["assembly"]["panel"]["parts"][0]
+    assert part["length"] == "param.depth"
+    assert part["banding"] == {"left": "oak", "top": "oak"}
+    assert saved.validate().param["depth"].value == 605
+    assert "# nominal:" in path.read_text()
+
+
+def test_rename_inventory_does_not_change_material_and_rejects_collisions(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(
+        (REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text()
+        + '\n[offcut.scrap]\nmaterial = "ply"\nlength = 800\nwidth = 400\nthickness = 18\n'
+    )
+    workspace = Workspace(ProjectDocument.open(path))
+    original = workspace.document.text
+    with pytest.raises(ValueError, match="already exists"):
+        workspace.rename_entry("stock", "ply", "scrap")
+    assert workspace.document.text == original
+    workspace.rename_entry("stock", "ply", "sheet")
+    workspace.rename_entry("offcut", "scrap", "piece")
+    saved = ProjectDocument.open(path)
+    assert saved.raw()["stock"]["sheet"]["material"] == "ply"
+    assert saved.raw()["assembly"]["panel"]["stock"] == "ply"
+    assert "piece" in saved.raw()["offcut"]
+    saved.validate()
+
+
 def test_invalid_edit_stays_in_draft_without_changing_file(tmp_path):
     path = tmp_path / "project.toml"
     original = SAMPLE_CUTLIST.read_text()

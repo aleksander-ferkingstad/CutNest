@@ -10,6 +10,8 @@ values. Applying selected values requires confirmation and leaves the previous
 result stale when the project changes.
 The results view also reports stock use, unplaced parts, banding, cost and
 cut-tree metrics where available; cut-tree analysis runs outside the UI thread.
+Stock, offcut, parameter, and banding IDs can be renamed; parameter references
+and part-edge banding assignments follow their renamed definitions.
 
 ## 1. Purpose and boundaries
 

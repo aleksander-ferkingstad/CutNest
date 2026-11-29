@@ -145,6 +145,32 @@ def test_results_show_unplaced_details_and_computed_metrics(monkeypatch):
     asyncio.run(exercise())
 
 
+def test_rename_parameter_updates_references_from_editor(monkeypatch, tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text((REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text())
+
+    async def selected(_grid):
+        return {"_param_id": "len"}
+
+    monkeypatch.setattr(ui.aggrid, "get_selected_row", selected)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find("Rename selected parameter").click()
+            await user.should_see("Parameter references will be updated.")
+            name = user.find(marker="rename-entry-id").elements.pop()
+            assert isinstance(name, ui.input)
+            name.set_value("depth")
+            user.find(marker="confirm-rename-entry").click()
+            await user.should_see("Saved to")
+            raw = ProjectDocument.open(path).raw()
+            assert raw["assembly"]["panel"]["parts"][0]["length"] == "param.depth"
+            assert "depth" in raw["param"]
+
+    asyncio.run(exercise())
+
+
 def test_solver_settings_edit_auto_saves(tmp_path):
     path = tmp_path / "project.toml"
     path.write_text(SAMPLE_CUTLIST.read_text())
