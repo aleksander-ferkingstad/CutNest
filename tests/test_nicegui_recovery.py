@@ -106,6 +106,24 @@ def test_corrupt_recovery_is_reported_and_left_untouched(tmp_path):
     lease = store.create()
     store.path(lease.id).write_text("{broken")
     lease.close()
+    valid = store.create()
+    valid.write(SAMPLE_CUTLIST.read_text(), "healthy")
+    valid.close()
+    records, problems = store.inspect()
+    assert [record.id for record in records] == [valid.id]
+    assert [problem.id for problem in problems] == [lease.id]
+    assert "invalid" in problems[0].error
     with pytest.raises(ValueError, match="invalid"):
         store.list()
     assert store.path(lease.id).read_text() == "{broken"
+
+
+def test_unrecognized_recovery_file_is_reported_without_claiming(tmp_path):
+    store = RecoveryStore(tmp_path / "recovery")
+    store.directory.mkdir(mode=0o700)
+    path = store.directory / "unexpected.json"
+    path.write_text("{}")
+    records, problems = store.inspect()
+    assert not records
+    assert [(problem.path, problem.id) for problem in problems] == [(path, None)]
+    assert path.exists()

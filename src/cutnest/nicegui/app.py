@@ -205,16 +205,39 @@ def create_page(
             return
         store = recovery
         try:
-            records = store.list()
+            records, problems = store.inspect()
         except (OSError, ValueError) as error:
             ui.notify(f"Could not list recovery drafts: {error}", type="negative", multi_line=True)
             return
-        if not records:
+        if not records and not problems:
             ui.notify("No recovery drafts were found.", type="info")
             return
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl"):
             ui.label("Recover draft").classes("text-h6")
             ui.label("Recovered drafts open as unsaved copies and never overwrite their source.")
+
+            def discard_button(record_id: str, name: str) -> None:
+                async def discard() -> None:
+                    if not await _confirm(f"Permanently discard the recovery draft from {name}?"):
+                        return
+                    try:
+                        lease = store.claim(record_id)
+                        try:
+                            lease.clear()
+                        finally:
+                            lease.close()
+                    except (OSError, ValueError, RecoveryBusyError) as error:
+                        ui.notify(
+                            f"Could not discard draft: {error}",
+                            type="negative",
+                            multi_line=True,
+                        )
+                        return
+                    ui.notify("Recovery draft discarded.", type="info")
+                    dialog.delete()
+
+                ui.button("Discard", on_click=discard).mark(f"discard-{record_id}")
+
             for record in records:
                 source = record.source or "Untitled project"
                 with ui.row().classes("items-center"):
@@ -248,28 +271,16 @@ def create_page(
 
                     ui.button("Restore", on_click=restore).mark(f"restore-{record.id}")
 
-                    async def discard(record_id: str = record.id, name: str = source) -> None:
-                        if not await _confirm(
-                            f"Permanently discard the recovery draft from {name}?"
-                        ):
-                            return
-                        try:
-                            lease = store.claim(record_id)
-                            try:
-                                lease.clear()
-                            finally:
-                                lease.close()
-                        except (OSError, ValueError, RecoveryBusyError) as error:
-                            ui.notify(
-                                f"Could not discard draft: {error}",
-                                type="negative",
-                                multi_line=True,
-                            )
-                            return
-                        ui.notify("Recovery draft discarded.", type="info")
-                        dialog.delete()
-
-                    ui.button("Discard", on_click=discard).mark(f"discard-{record.id}")
+                    discard_button(record.id, source)
+            for problem in problems:
+                with ui.row().classes("items-center"):
+                    ui.label(f"Unreadable draft {problem.path}: {problem.error}").classes(
+                        "text-negative"
+                    )
+                    if problem.id is not None:
+                        discard_button(problem.id, str(problem.path))
+                    else:
+                        ui.label("Inspect this file manually; its name is not a recovery ID.")
             ui.button("Close", on_click=dialog.delete)
         dialog.open()
 
@@ -456,7 +467,8 @@ def create_page(
             "uncommitted edits can be lost."
         ).classes("text-warning")
         try:
-            if recovery.list():
+            records, problems = recovery.inspect()
+            if records or problems:
                 ui.label("Recovery drafts are available; use Recover draft to inspect them.")
         except (OSError, ValueError) as error:
             ui.notify(

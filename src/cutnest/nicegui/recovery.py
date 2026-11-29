@@ -27,6 +27,13 @@ class RecoveryRecord:
     text: str
 
 
+@dataclass(frozen=True)
+class RecoveryProblem:
+    path: Path
+    error: str
+    id: str | None
+
+
 def recovery_dir() -> Path:
     return user_bin_dir().parent / "drafts"
 
@@ -160,14 +167,35 @@ class RecoveryStore:
             raise ValueError(f"Recovery file {path} has an invalid format.")
         return RecoveryRecord(record_id, data.get("source"), data["updated"], data["text"])
 
-    def list(self) -> list[RecoveryRecord]:
+    def inspect(self) -> tuple[list[RecoveryRecord], list[RecoveryProblem]]:
+        if self.directory.is_symlink():
+            raise OSError("Recovery directory must not be a symbolic link.")
         if not self.directory.exists():
-            return []
+            return [], []
         self._ensure_directory()
-        records = []
+        records: list[RecoveryRecord] = []
+        problems: list[RecoveryProblem] = []
         for path in self.directory.glob("*.json"):
             try:
                 records.append(self.read(path.stem))
             except FileNotFoundError:
                 continue
-        return sorted(records, key=lambda record: record.updated, reverse=True)
+            except (OSError, ValueError) as error:
+                try:
+                    self.path(path.stem)
+                except ValueError:
+                    record_id = None
+                else:
+                    record_id = path.stem
+                problems.append(RecoveryProblem(path, str(error), record_id))
+        return (
+            sorted(records, key=lambda record: record.updated, reverse=True),
+            sorted(problems, key=lambda problem: problem.path.name),
+        )
+
+    def list(self) -> list[RecoveryRecord]:
+        records, problems = self.inspect()
+        if problems:
+            problem = problems[0]
+            raise ValueError(f"Could not read recovery file {problem.path}: {problem.error}")
+        return records

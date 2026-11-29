@@ -142,6 +142,39 @@ def test_recovery_discard_requires_confirmation_and_preserves_live_drafts(monkey
     asyncio.run(exercise())
 
 
+def test_corrupt_draft_does_not_block_recovery_of_healthy_draft(monkeypatch, tmp_path):
+    store = RecoveryStore(tmp_path / "recovery")
+    corrupt = store.create()
+    store.path(corrupt.id).write_text("{broken")
+    corrupt.close()
+    healthy = store.create()
+    healthy.write(SAMPLE_CUTLIST.read_text(), "healthy project")
+    healthy.close()
+
+    async def confirm(_message):
+        return True
+
+    monkeypatch.setattr(app, "_confirm", confirm)
+
+    async def exercise():
+        async with user_simulation(
+            lambda: create_page(None, desktop=False, recovery=store)
+        ) as user:
+            await user.open("/")
+            user.find(marker="recover-draft").click()
+            await user.should_see("Unreadable draft")
+            user.find(marker=f"restore-{healthy.id}").click()
+            await user.should_see("Recovered unsaved draft")
+            assert store.path(corrupt.id).read_text() == "{broken"
+            user.find(marker="recover-draft").click()
+            user.find(marker=f"discard-{corrupt.id}").click()
+            await user.should_see("Recovery draft discarded.")
+            assert not store.path(corrupt.id).exists()
+            assert store.list()[0].id == healthy.id
+
+    asyncio.run(exercise())
+
+
 def test_solve_results_become_stale_after_edit(monkeypatch):
     renders = []
     render_figures = app.render_figures

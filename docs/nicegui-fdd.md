@@ -24,7 +24,9 @@ Committed unsaved edits are kept in local recovery snapshots when possible,
 with private directory and file permissions on POSIX; failures are reported in
 the save status. The recovery dialog identifies
 the source and time and asks before restoring a draft as an unsaved copy or
-discarding it. Active drafts are locked against other windows, and snapshots are
+discarding it. Unreadable records are reported individually so healthy drafts
+remain accessible; malformed filenames must be inspected manually. Active
+drafts are locked against other windows, and snapshots are
 removed after a successful save or explicit replacement. An edit still active in
 an input or grid is not necessarily captured. Recovery does not provide the
 planned native close confirmation, and Windows locking and permissions have not
