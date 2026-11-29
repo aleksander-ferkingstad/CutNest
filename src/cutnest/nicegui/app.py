@@ -567,6 +567,9 @@ def create_page(
             ["data", "colId", "newValue"],
         )
 
+    def selected_row_handler(grid: ui.aggrid) -> str:
+        return f"() => emit({{row: getElement({grid.id}).api.getSelectedRows()[0] ?? null}})"
+
     @ui.refreshable
     def editor() -> None:
         nonlocal selected_assembly
@@ -659,8 +662,8 @@ def create_page(
         )
         bind_grid_edits(stock_grid, "stock")
 
-        async def add_stock() -> None:
-            row = await stock_grid.get_selected_row()
+        def add_stock(event: GenericEventArguments) -> None:
+            row = event.args["row"]
             if not row:
                 ui.notify("Select a stock row first.", type="warning")
                 return
@@ -705,7 +708,9 @@ def create_page(
 
         with ui.row():
             ui.button("Add stock", on_click=lambda: create_inventory("stock")).mark("add-stock")
-            ui.button("Duplicate stock", on_click=add_stock)
+            ui.button("Duplicate stock").on(
+                "click", add_stock, ["row"], js_handler=selected_row_handler(stock_grid)
+            )
             ui.button("Rename selected stock", on_click=lambda: rename_entry("stock", stock_grid))
             ui.button("Delete selected stock", on_click=delete_stock)
 
@@ -749,8 +754,8 @@ def create_page(
         )
         bind_grid_edits(offcut_grid, "offcut")
 
-        async def duplicate_offcut() -> None:
-            row = await offcut_grid.get_selected_row()
+        def duplicate_offcut(event: GenericEventArguments) -> None:
+            row = event.args["row"]
             if not row:
                 ui.notify("Select an offcut row first.", type="warning")
                 return
@@ -770,7 +775,9 @@ def create_page(
 
         with ui.row():
             ui.button("Add offcut", on_click=lambda: create_inventory("offcut")).mark("add-offcut")
-            ui.button("Duplicate selected offcut", on_click=duplicate_offcut)
+            ui.button("Duplicate selected offcut").on(
+                "click", duplicate_offcut, ["row"], js_handler=selected_row_handler(offcut_grid)
+            )
             ui.button(
                 "Rename selected offcut", on_click=lambda: rename_entry("offcut", offcut_grid)
             )
@@ -1102,8 +1109,8 @@ def create_page(
                 update_status()
                 editor.refresh()
 
-        async def duplicate_part() -> None:
-            row = await part_grid.get_selected_row()
+        def duplicate_part(event: GenericEventArguments) -> None:
+            row = event.args["row"]
             if not row:
                 ui.notify("Select a part row first.", type="warning")
                 return
@@ -1366,7 +1373,9 @@ def create_page(
         with ui.row():
             ui.button("Add part", on_click=add_part)
             ui.button("Import parts", on_click=import_parts).mark("import-parts")
-            ui.button("Duplicate selected part", on_click=duplicate_part)
+            ui.button("Duplicate selected part").on(
+                "click", duplicate_part, ["row"], js_handler=selected_row_handler(part_grid)
+            )
             ui.button("Delete selected part", on_click=delete_part)
             ui.button("Edit selected part oversize", on_click=edit_part_oversize).mark(
                 "edit-oversize"

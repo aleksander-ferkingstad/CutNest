@@ -81,6 +81,26 @@ def test_adding_part_keeps_grid_available_for_in_flight_edit(tmp_path):
     asyncio.run(exercise())
 
 
+def test_duplicate_part_uses_selected_row_and_requires_selection(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    assembly_id = "60cm-cabinet"
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            button = user.find("Duplicate selected part")
+            button.trigger("click", {"row": None})
+            await user.should_see("Select a part row first.")
+            button.trigger("click", {"row": {"_assembly_id": assembly_id, "_index": 0}})
+            await user.should_see("Saved to")
+            parts = ProjectDocument.open(path).raw()["assembly"][assembly_id]["parts"]
+            assert parts[-1]["name"] == parts[0]["name"]
+            assert "id" not in parts[-1]
+
+    asyncio.run(exercise())
+
+
 def test_toml_editor_does_not_overwrite_an_intervening_grid_edit(tmp_path):
     path = tmp_path / "project.toml"
     original = SAMPLE_CUTLIST.read_text()

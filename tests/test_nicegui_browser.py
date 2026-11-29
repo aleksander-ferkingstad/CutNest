@@ -32,7 +32,10 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture
 def editor(tmp_path: Path):
     project = tmp_path / "project.toml"
-    project.write_text(SAMPLE_CUTLIST.read_text())
+    project.write_text(
+        SAMPLE_CUTLIST.read_text()
+        + '\n[offcut.scrap]\nmaterial = "plywood"\nlength = 800\nwidth = 400\nthickness = 18\n'
+    )
     recovery = tmp_path / "recovery"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -135,6 +138,47 @@ def test_switch_assembly_preserves_active_part_edit(editor):
     expect(page.get_by_label("Assembly", exact=True)).to_have_value("80cm-cabinet")
     parts = ProjectDocument.open(project).raw()["assembly"]["60cm-cabinet"]["parts"]
     assert parts[0]["name"] == "edited part"
+
+
+def test_duplicate_uses_active_part_edit(editor):
+    page, project, _ = editor
+    grid = page.locator(".nicegui-aggrid").nth(4)
+    grid.locator('.ag-row[row-index="0"] input[type="checkbox"]').check()
+    _edit_cell(page, 4, "name", "edited before duplicate")
+    grid_id = grid.get_attribute("id")
+    page.get_by_role("button", name="Duplicate selected part", exact=True).click()
+    page.wait_for_function(
+        "id => document.querySelectorAll('.nicegui-aggrid')[4]?.id !== id", arg=grid_id
+    )
+    parts = ProjectDocument.open(project).raw()["assembly"]["60cm-cabinet"]["parts"]
+    assert parts[0]["name"] == "edited before duplicate"
+    assert parts[-1]["name"] == "edited before duplicate"
+    assert "id" not in parts[-1]
+
+
+@pytest.mark.parametrize(
+    ("grid_index", "button", "section", "original", "duplicate", "length"),
+    [
+        (0, "Duplicate stock", "stock", "plywood-18mm", "stock1", 2500),
+        (1, "Duplicate selected offcut", "offcut", "scrap", "offcut1", 750),
+    ],
+)
+def test_duplicate_inventory_uses_active_edit(
+    editor, grid_index, button, section, original, duplicate, length
+):
+    page, project, _ = editor
+    grid = page.locator(".nicegui-aggrid").nth(grid_index)
+    grid.locator('.ag-row[row-index="0"] input[type="checkbox"]').check()
+    _edit_cell(page, grid_index, "length", str(length))
+    grid_id = grid.get_attribute("id")
+    page.get_by_role("button", name=button, exact=True).click()
+    page.wait_for_function(
+        "(args) => document.querySelectorAll('.nicegui-aggrid')[args.index]?.id !== args.id",
+        arg={"index": grid_index, "id": grid_id},
+    )
+    saved = ProjectDocument.open(project).raw()[section]
+    assert saved[original]["length"] == length
+    assert saved[duplicate]["length"] == length
 
 
 def test_keyboard_focus_commits_before_new(editor):

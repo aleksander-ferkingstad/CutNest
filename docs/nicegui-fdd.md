@@ -18,8 +18,10 @@ and part-edge banding assignments follow their renamed definitions.
 Parts can be imported from UTF-8 CSV files or pasted tab-separated tables.
 The preview maps columns and checks each row before an explicit import.
 Project-section links provide shortcuts through the editor. Grid edits are
-committed before pointer and keyboard focus actions leave the active cell;
-browser regression tests cover New, Reload, and assembly switching. The TOML
+committed before pointer and keyboard focus actions leave the active cell.
+Duplicating stock, offcuts, and parts captures the selection with the action,
+without waiting for a separate client request before refreshing. Browser
+regressions cover these actions, New, Reload, and assembly switching. The TOML
 editor refuses to apply an outdated snapshot if another edit arrives while it
 is open. Native closing, disconnects, and other asynchronous refresh paths
 still need separate safety verification.
