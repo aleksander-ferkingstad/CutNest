@@ -175,3 +175,40 @@ def test_parameter_editor_adds_and_saves_a_parameter(tmp_path):
             assert ProjectDocument.open(path).raw()["param"]["depth"]["value"] == 600
 
     asyncio.run(exercise())
+
+
+def test_banding_editor_assigns_a_band_to_part(tmp_path, monkeypatch):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+
+    async def selected_part(_grid):
+        return {"_assembly_id": "60cm-cabinet", "_index": 0}
+
+    monkeypatch.setattr(ui.aggrid, "get_selected_row", selected_part)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="add-band").click()
+            name = user.find(marker="band-id").elements.pop()
+            assert isinstance(name, ui.input)
+            name.set_value("oak")
+            user.find(marker="confirm-add-band").click()
+            await user.should_see("Unsaved:")
+            await asyncio.sleep(0.1)
+            user.find(marker="banding-grid").trigger(
+                "cellValueChanged",
+                {"data": {"_band_id": "oak"}, "colId": "thickness", "newValue": "2"},
+            )
+            await user.should_see("Saved to")
+            user.find(marker="edit-part-banding").click()
+            await user.should_see("Edge banding:")
+            left = user.find(marker="band-edge-left").elements.pop()
+            assert isinstance(left, ui.select)
+            left.set_value("oak")
+            user.find(marker="apply-part-banding").click()
+            await user.should_see("Saved to")
+            part = ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]["parts"][0]
+            assert part["banding"] == {"left": "oak"}
+
+    asyncio.run(exercise())

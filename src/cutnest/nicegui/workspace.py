@@ -36,6 +36,7 @@ parts = [{ name = "side", length = 600, width = 300, quantity = 2 }]
 STOCK_FIELDS = frozenset({"material", "length", "width", "thickness", "quantity", "grain", "cost"})
 PART_FIELDS = frozenset({"id", "name", "length", "width", "quantity", "stock", "grain"})
 PARAM_FIELDS = frozenset({"value", "min", "max", "step"})
+BANDING_FIELDS = frozenset({"name", "thickness", "cost"})
 DIM_FIELDS = frozenset({"length", "width", "thickness"})
 OPTIONAL_FIELDS = frozenset({"id", "grain", "cost", "stock"})
 
@@ -100,6 +101,10 @@ class Workspace:
                 self.document.remove_value(path)
             else:
                 self.document.set_value(path, coerce_dim(value))
+            self.autosave()
+            return
+        if path[0] == "banding" and field == "name" and (value is None or not str(value).strip()):
+            self.document.remove_value(path)
             self.autosave()
             return
         if field in OPTIONAL_FIELDS and (
@@ -177,6 +182,39 @@ class Workspace:
 
     def delete_param(self, param_id: str) -> None:
         del self.document.document["param"][param_id]
+        self.autosave()
+
+    def add_banding(self, band_id: str) -> None:
+        band_id = band_id.strip()
+        if not band_id:
+            raise ValueError("Enter a banding ID.")
+        if band_id in self.document.raw().get("banding", {}):
+            raise ValueError(f"Banding {band_id!r} already exists.")
+        if "banding" not in self.document.document:
+            self.document.document["banding"] = tomlkit.table()
+        self.document.document["banding"][band_id] = {"thickness": ""}
+        self.autosave()
+
+    def delete_banding(self, band_id: str) -> None:
+        del self.document.document["banding"][band_id]
+        self.autosave()
+
+    def edit_part_banding(
+        self, assembly_id: str, index: int, changes: dict[str, str | None]
+    ) -> None:
+        if not changes:
+            return
+        path = ("assembly", assembly_id, "parts", index, "banding")
+        part = self.document.raw()["assembly"][assembly_id]["parts"][index]
+        if "banding" not in part:
+            self.document.set_value(path, tomlkit.inline_table())
+        for edge, band in changes.items():
+            if band:
+                self.document.set_value((*path, edge), band)
+            else:
+                self.document.remove_value((*path, edge))
+        if not self.document.raw()["assembly"][assembly_id]["parts"][index]["banding"]:
+            self.document.remove_value(path)
         self.autosave()
 
     def save_as(self, path: Path, *, overwrite: bool = False) -> None:

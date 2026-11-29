@@ -19,6 +19,7 @@ from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.export import ExportKind, export_result
 from cutnest.nicegui.solve import RunOptions, run_project
 from cutnest.nicegui.workspace import (
+    BANDING_FIELDS,
     PARAM_FIELDS,
     PART_FIELDS,
     STOCK_FIELDS,
@@ -232,13 +233,20 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
     def changed(event: GenericEventArguments, *, section: str) -> None:
         data = event.args["data"]
         field = event.args["colId"]
-        allowed = {"stock": STOCK_FIELDS, "part": PART_FIELDS, "param": PARAM_FIELDS}[section]
+        allowed = {
+            "stock": STOCK_FIELDS,
+            "part": PART_FIELDS,
+            "param": PARAM_FIELDS,
+            "banding": BANDING_FIELDS,
+        }[section]
         if field not in allowed:
             return
         if section == "stock":
             path = ("stock", data["_stock_id"], field)
         elif section == "param":
             path = ("param", data["_param_id"], field)
+        elif section == "banding":
+            path = ("banding", data["_band_id"], field)
         else:
             path = ("assembly", data["_assembly_id"], "parts", data["_index"], field)
         workspace.edit_cell(path, event.args["newValue"])
@@ -382,6 +390,73 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
             ui.button("Add parameter", on_click=add_param).mark("add-param")
             ui.button("Delete selected parameter", on_click=delete_param)
 
+        ui.label("Edge banding").classes("text-h6")
+        ui.label("Thickness reduces the cut size on each banded edge; cost is per linear meter.")
+        bands = [{"_band_id": name, **row} for name, row in raw.get("banding", {}).items()]
+        band_grid = (
+            ui.aggrid(
+                {
+                    "columnDefs": [
+                        {"field": "_band_id", "headerName": "ID"},
+                        {"field": "name", "headerName": "Name (optional)", "editable": True},
+                        {
+                            "field": "thickness",
+                            "headerName": f"Thickness ({units})",
+                            "editable": True,
+                            "cellDataType": False,
+                        },
+                        {"field": "cost", "headerName": "Cost/m (optional)", "editable": True},
+                    ],
+                    "rowData": bands,
+                    "rowSelection": {"mode": "singleRow"},
+                    "stopEditingWhenCellsLoseFocus": True,
+                }
+            )
+            .classes("w-full h-48")
+            .on(
+                "cellValueChanged",
+                lambda event: changed(event, section="banding"),
+                ["data", "colId", "newValue"],
+            )
+            .mark("banding-grid")
+        )
+
+        def add_band() -> None:
+            with ui.dialog() as dialog, ui.card():
+                ui.label("Add banding").classes("text-h6")
+                name = ui.input("Banding ID").mark("band-id")
+
+                def add() -> None:
+                    try:
+                        workspace.add_banding(name.value or "")
+                    except ValueError as error:
+                        ui.notify(str(error), type="negative")
+                        return
+                    dialog.close()
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.delete)
+                    ui.button("Add", on_click=add).mark("confirm-add-band")
+            dialog.open()
+
+        async def delete_band() -> None:
+            row = await band_grid.get_selected_row()
+            if not row:
+                ui.notify("Select a banding row first.", type="warning")
+                return
+            band_id = row["_band_id"]
+            if await _confirm(f"Delete banding {band_id}? Referencing parts will become invalid."):
+                workspace.delete_banding(band_id)
+                update_status()
+                editor.refresh()
+
+        with ui.row():
+            ui.button("Add banding", on_click=add_band).mark("add-band")
+            ui.button("Delete selected banding", on_click=delete_band)
+
         assemblies = raw.get("assembly", {})
         if not assemblies:
             ui.label("No assemblies in this project.")
@@ -492,9 +567,53 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                 update_status()
                 editor.refresh()
 
+        async def edit_part_banding() -> None:
+            row = await part_grid.get_selected_row()
+            if not row:
+                ui.notify("Select a part row first.", type="warning")
+                return
+            assembly_id, index = row["_assembly_id"], row["_index"]
+            current_raw = workspace.document.raw()
+            part = current_raw["assembly"][assembly_id]["parts"][index]
+            banding = part.get("banding", {})
+            choices = {"": "None", **{key: key for key in current_raw.get("banding", {})}}
+            for band in banding.values():
+                if band not in choices:
+                    choices[band] = f"{band} (missing)"
+            with ui.dialog() as dialog, ui.card():
+                ui.label(f"Edge banding: {part.get('name', '')}").classes("text-h6")
+                ui.label("Left/right follow the length axis; top/bottom follow the width axis.")
+                controls = {
+                    edge: ui.select(choices, label=edge.title(), value=banding.get(edge, ""))
+                    .classes("w-full")
+                    .mark(f"band-edge-{edge}")
+                    for edge in ("top", "bottom", "left", "right")
+                }
+                original = {edge: control.value for edge, control in controls.items()}
+
+                def apply_banding() -> None:
+                    changes = {
+                        edge: control.value
+                        for edge, control in controls.items()
+                        if control.value != original[edge]
+                    }
+                    workspace.edit_part_banding(assembly_id, index, changes)
+                    dialog.close()
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.delete)
+                    ui.button("Apply", on_click=apply_banding).mark("apply-part-banding")
+            dialog.open()
+
         with ui.row():
             ui.button("Add part", on_click=add_part)
             ui.button("Delete selected part", on_click=delete_part)
+            ui.button("Edit selected part banding", on_click=edit_part_banding).mark(
+                "edit-part-banding"
+            )
 
     with ui.tabs().classes("w-full") as tabs:
         project_tab = ui.tab("Project")

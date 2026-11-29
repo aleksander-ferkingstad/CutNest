@@ -189,3 +189,36 @@ def test_parameter_fields_accept_fractional_inches(tmp_path):
     saved = ProjectDocument.open(path)
     assert saved.raw()["param"]["len"]["step"] == "1/2"
     assert saved.validate().param["len"].step == pytest.approx(12.7)
+
+
+def test_banding_catalog_and_part_edges_preserve_other_data(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+    workspace = Workspace(ProjectDocument.open(path))
+    with pytest.raises(ValueError, match="Enter"):
+        workspace.add_banding("")
+    workspace.add_banding("oak")
+    with pytest.raises(ValueError, match="already exists"):
+        workspace.add_banding("oak")
+    assert path.read_text() == original
+    workspace.edit_cell(("banding", "oak", "thickness"), "2")
+    workspace.edit_cell(("banding", "oak", "cost"), 0)
+    workspace.edit_cell(("banding", "oak", "name"), "Oak")
+    workspace.edit_part_banding("60cm-cabinet", 0, {"left": "oak", "top": "oak"})
+    saved = ProjectDocument.open(path).raw()
+    assert saved["banding"]["oak"] == {"thickness": 2, "cost": 0, "name": "Oak"}
+    assert saved["assembly"]["60cm-cabinet"]["parts"][0]["banding"] == {
+        "left": "oak",
+        "top": "oak",
+    }
+    workspace.edit_part_banding("60cm-cabinet", 0, {"left": None})
+    assert ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]["parts"][0]["banding"] == {
+        "top": "oak"
+    }
+    workspace.edit_cell(("banding", "oak", "name"), "")
+    assert "name" not in ProjectDocument.open(path).raw()["banding"]["oak"]
+    before_delete = path.read_text()
+    workspace.delete_banding("oak")
+    assert workspace.status.startswith("Unsaved:")
+    assert path.read_text() == before_delete
