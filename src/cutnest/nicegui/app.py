@@ -21,7 +21,7 @@ from cutnest.model import Options
 from cutnest.nicegui.bulk import FIELDS, ImportPreview, parse_table, preview_parts
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.export import ExportKind, export_result
-from cutnest.nicegui.solve import RunOptions, result_metrics, run_project
+from cutnest.nicegui.solve import RunOptions, checked_grid_size, result_metrics, run_project
 from cutnest.nicegui.workspace import (
     BANDING_FIELDS,
     PARAM_FIELDS,
@@ -61,6 +61,7 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
 
     def update_status() -> None:
         status.set_text(workspace.status)
+        grid_info.set_text("")
         results.refresh()
 
     async def new_project() -> None:
@@ -1555,8 +1556,40 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     progress.set_text("")
                     results.refresh()
 
+            async def check_grid() -> None:
+                try:
+                    project = workspace.validate()
+                    run_settings = settings()
+                    text = workspace.document.text
+                    size = await run.io_bound(
+                        checked_grid_size, project.param, run_settings.max_trials
+                    )
+                except (ProjectError, ParamError, TypeError, ValueError) as error:
+                    grid_info.set_text(f"Cannot calculate grid: {error}")
+                    return
+                try:
+                    current_settings = settings()
+                except ValueError:
+                    grid_info.set_text("Project or settings changed; check the grid again.")
+                    return
+                if size is None:
+                    grid_info.set_text("Grid calculation did not complete.")
+                elif workspace.document.text != text or current_settings != run_settings:
+                    grid_info.set_text("Project or settings changed; check the grid again.")
+                else:
+                    grid_info.set_text(
+                        f"{size} parameter combinations. Each may require a solver run, "
+                        "plus a nominal evaluation and final solve."
+                    )
+
+            def settings_changed() -> None:
+                grid_info.set_text("")
+                results.refresh()
+
             for control in (test_fit, prototype, parameter_search, trials):
-                control.on_value_change(lambda _: results.refresh())
+                control.on_value_change(lambda _: settings_changed())
+            ui.button("Check parameter grid", on_click=check_grid).mark("check-grid")
+            grid_info = ui.label().mark("grid-info")
             ui.button("Optimize", on_click=optimize, icon="play_arrow").mark("run-solver")
             progress = ui.label().mark("solver-progress")
             results()

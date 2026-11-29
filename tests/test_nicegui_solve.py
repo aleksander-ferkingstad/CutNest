@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from cutnest.nicegui import solve
-from cutnest.params import ParamError, optimize_params
+from cutnest.params import ParamError, grid_size, optimize_params
 
 from .conftest import REPO_ROOT, SAMPLE_CUTLIST, NaiveStrategy
 
@@ -39,6 +39,17 @@ def test_parameter_search_requires_parameters():
         raw = tomllib.load(file)
     with pytest.raises(ParamError, match=r"no .* blocks defined"):
         solve.run_project(raw, solve.RunOptions(optimize_dimensions=True))
+
+
+def test_grid_preflight_matches_optimizer_and_avoids_over_cap_allocation(monkeypatch):
+    with (REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").open("rb") as file:
+        raw = tomllib.load(file)
+    project = solve.project_from_raw(raw)
+    assert solve.checked_grid_size(project.param, 100) == grid_size(project.param)
+    huge = project.param["len"].model_copy(update={"step": 1e-12})
+    monkeypatch.setattr(type(huge), "grid", lambda _self: pytest.fail("allocated huge grid"))
+    with pytest.raises(ParamError, match="exceeds"):
+        solve.checked_grid_size({"len": huge}, 2000)
 
 
 def test_parameter_search_uses_normalized_input_and_run_options(monkeypatch):

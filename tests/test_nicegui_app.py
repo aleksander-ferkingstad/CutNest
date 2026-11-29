@@ -111,6 +111,19 @@ def test_parameter_search_requires_explicit_application(monkeypatch, tmp_path):
     asyncio.run(exercise())
 
 
+def test_parameter_grid_can_be_checked_before_running(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text((REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text())
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="check-grid").click()
+            await user.should_see("5 parameter combinations")
+
+    asyncio.run(exercise())
+
+
 def test_results_show_unplaced_details_and_computed_metrics(monkeypatch):
     def fake_solve(raw, settings, *, on_trial):
         project = project_from_raw(raw)
