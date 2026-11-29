@@ -124,6 +124,7 @@ def test_toml_editor_does_not_overwrite_an_intervening_grid_edit(tmp_path):
             saved = ProjectDocument.open(path).raw()
             assert saved["stock"]["plywood-18mm"]["length"] == 2500
             assert saved["project"]["name"] == "kitchen-cabinets"
+            assert textarea.value is not None
             assert "edited-name" in textarea.value
 
     asyncio.run(exercise())
@@ -151,6 +152,7 @@ def test_toml_editor_does_not_apply_to_replaced_document_with_same_text(tmp_path
             user.find(marker="apply-toml-source").click()
             await user.should_see("The project changed while this editor was open")
             assert path.read_text() == original
+            assert textarea.value is not None
             assert "edited-name" in textarea.value
 
     asyncio.run(exercise())
