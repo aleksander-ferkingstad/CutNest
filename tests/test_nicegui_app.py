@@ -15,7 +15,7 @@ from nicegui import ui
 from nicegui.testing import user_simulation
 
 from cutnest.expand import expand
-from cutnest.gui.core import project_from_raw
+from cutnest.gui.core import EngineUnavailable, project_from_raw
 from cutnest.nicegui import app
 from cutnest.nicegui.app import create_page
 from cutnest.nicegui.document import ProjectDocument
@@ -215,6 +215,37 @@ def test_parameter_search_requires_explicit_application(monkeypatch, tmp_path):
             user.find(marker="apply-parameter-values").click()
             await user.should_see("Out of date")
             assert ProjectDocument.open(path).raw()["param"]["len"]["value"] == 590
+
+    asyncio.run(exercise())
+
+
+def test_optimization_failure_remains_visible_until_inputs_change(monkeypatch):
+    def fail(_raw, _settings, *, on_trial):
+        raise EngineUnavailable("engine missing")
+
+    monkeypatch.setattr(app, "run_project", fail)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(None, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="run-solver").click()
+            await user.should_see("Optimization failed: engine missing")
+            progress = user.find(marker="solver-progress").elements.pop()
+            assert isinstance(progress, ui.label)
+            assert progress.text == "Optimization failed: engine missing"
+            user.find(marker="parts-grid").trigger(
+                "cellValueChanged",
+                {
+                    "data": {"_assembly_id": "cabinet", "_index": 0},
+                    "colId": "length",
+                    "newValue": "650",
+                },
+            )
+            for _ in range(20):
+                if not progress.text:
+                    break
+                await asyncio.sleep(0.05)
+            assert not progress.text
 
     asyncio.run(exercise())
 

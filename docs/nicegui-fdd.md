@@ -6,7 +6,8 @@
 supports a subset of editing, solving, and exports; it has not passed the
 feasibility and feature-parity gates below.
 The preview reports parameter-search progress and compares nominal and selected
-values. Applying selected values requires confirmation and leaves the previous
+values. Optimization failures remain visible until the inputs or run settings
+change. Applying selected values requires confirmation and leaves the previous
 result stale when the project changes. The grid can be checked before running;
 obviously over-cap axes are rejected before allocating their candidate lists.
 The results view also reports stock use, unplaced parts, banding, cost and

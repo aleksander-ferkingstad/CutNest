@@ -72,6 +72,8 @@ def create_page(
     def update_status() -> None:
         status.set_text(workspace.status)
         grid_info.set_text("")
+        if not workspace.running:
+            progress.set_text("")
         results.refresh()
 
     async def new_project() -> None:
@@ -1689,7 +1691,9 @@ def create_page(
                     workspace.validate()
                     run_settings = settings()
                 except (ProjectError, TypeError, ValueError) as error:
-                    ui.notify(f"Cannot optimize: {error}", type="negative", multi_line=True)
+                    message = f"Cannot optimize: {error}"
+                    progress.set_text(message)
+                    ui.notify(message, type="negative", multi_line=True)
                     return
                 text = workspace.document.text
                 raw = workspace.document.raw()
@@ -1709,18 +1713,26 @@ def create_page(
                         progress.set_text("Preparing result summaries…")
                         metrics = await run.io_bound(result_metrics, result)
                 except (ProjectError, EngineUnavailable, ParamError, OSError, ValueError) as error:
-                    ui.notify(f"Optimization failed: {error}", type="negative", multi_line=True)
+                    message = f"Optimization failed: {error}"
+                    progress.set_text(message)
+                    ui.notify(message, type="negative", multi_line=True)
                 else:
                     if result is None:
+                        progress.set_text("Optimization did not complete.")
                         ui.notify("Optimization did not complete.", type="negative")
                     elif metrics is None:
+                        progress.set_text("Result summaries did not complete.")
                         ui.notify("Result summaries did not complete.", type="negative")
                     else:
                         workspace.result = SavedResult(result, text, run_settings, metrics)
                         sheet_index = 0
+                        progress.set_text(
+                            "Optimization complete."
+                            if result_is_current()
+                            else "Optimization completed for an earlier revision; run again."
+                        )
                 finally:
                     workspace.running = False
-                    progress.set_text("")
                     results.refresh()
 
             async def check_grid() -> None:
@@ -1751,6 +1763,8 @@ def create_page(
 
             def settings_changed() -> None:
                 grid_info.set_text("")
+                if not workspace.running:
+                    progress.set_text("")
                 results.refresh()
 
             for control in (test_fit, prototype, parameter_search, trials):
