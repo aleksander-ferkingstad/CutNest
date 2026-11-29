@@ -105,12 +105,43 @@ def create_page(
             progress.set_text("")
         results.refresh()
 
+    async def resolve_unsaved_changes() -> bool:
+        document = workspace.document
+        if not document.dirty:
+            return True
+        original = document.text
+        with ui.dialog() as dialog, ui.card():
+            ui.label("The current project has unsaved changes.")
+            ui.label("Save or resolve them, discard the draft, or cancel.")
+            with ui.row():
+                ui.button("Cancel", on_click=lambda: dialog.submit("cancel"))
+                ui.button("Discard", on_click=lambda: dialog.submit("discard")).mark(
+                    "discard-unsaved"
+                )
+                ui.button("Save / Resolve", on_click=lambda: dialog.submit("save"))
+        choice = await dialog
+        dialog.delete()
+        if choice == "cancel" or choice is None:
+            return False
+        if workspace.document is not document:
+            ui.notify("The project changed. Try the action again.", type="warning")
+            return False
+        if choice == "discard":
+            if document.text != original:
+                ui.notify("The draft changed. Review it before discarding.", type="warning")
+                return False
+            return True
+        if choice != "save":
+            return False
+        await save_project()
+        return workspace.document is document and not document.dirty
+
     async def new_project() -> None:
         nonlocal selected_assembly
         if workspace.running:
             ui.notify("Wait for the current optimization to finish.", type="warning")
             return
-        if workspace.document.dirty and not await _confirm("Discard the current unsaved draft?"):
+        if not await resolve_unsaved_changes():
             return
         try:
             workspace.replace(Workspace().document)
@@ -132,7 +163,7 @@ def create_page(
         if workspace.running:
             ui.notify("Wait for the current optimization to finish.", type="warning")
             return
-        if workspace.document.dirty and not await _confirm("Discard the current unsaved draft?"):
+        if not await resolve_unsaved_changes():
             return
         try:
             document = ProjectDocument.open(path)
@@ -182,7 +213,7 @@ def create_page(
         if workspace.running:
             ui.notify("Wait for the current optimization to finish.", type="warning")
             return
-        if workspace.document.dirty and not await _confirm("Discard the current unsaved draft?"):
+        if not await resolve_unsaved_changes():
             return
         files = await app.native.main_window.create_file_dialog(
             file_types=("TOML files (*.toml)", "All files (*.*)")
@@ -277,10 +308,9 @@ def create_page(
                         if workspace.running:
                             ui.notify("Wait for optimization to finish.", type="warning")
                             return
-                        message = f"Restore the draft from {name} as an unsaved copy?"
-                        if workspace.document.dirty:
-                            message += " The current unsaved draft will be discarded."
-                        if not await _confirm(message):
+                        if not await _confirm(f"Restore the draft from {name} as an unsaved copy?"):
+                            return
+                        if not await resolve_unsaved_changes():
                             return
                         try:
                             workspace.restore_recovery(record_id)

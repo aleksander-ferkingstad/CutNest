@@ -239,6 +239,8 @@ def test_corrupt_draft_does_not_block_recovery_of_healthy_draft(monkeypatch, tmp
             user.find(marker="recover-draft").click()
             await user.should_see("Unreadable draft")
             user.find(marker=f"restore-{healthy.id}").click()
+            await user.should_see("The current project has unsaved changes.")
+            user.find(marker="discard-unsaved").click()
             await user.should_see("Recovered unsaved draft")
             assert store.path(corrupt.id).read_text() == "{broken"
             user.find(marker="recover-draft").click()
@@ -659,19 +661,88 @@ def test_new_and_reload_preserve_or_discard_draft_only_with_confirmation(tmp_pat
             )
             await user.should_see("Unsaved:")
             user.find(marker="reload-project").click()
-            await user.should_see("Discard the current unsaved draft?")
+            await user.should_see("The current project has unsaved changes.")
             user.find("Cancel").click()
             await asyncio.sleep(0.1)
             await user.should_see("Unsaved:")
             user.find(marker="reload-project").click()
-            await user.should_see("Discard the current unsaved draft?")
-            user.find("Continue").click()
+            await user.should_see("The current project has unsaved changes.")
+            user.find("Save / Resolve").click()
+            await user.should_see("Could not save project:")
+            assert path.read_text() == original
+            user.find(marker="reload-project").click()
+            await user.should_see("The current project has unsaved changes.")
+            user.find(marker="discard-unsaved").click()
             await user.should_see("Opened")
             assert path.read_text() == original
             user.find(marker="new-project").click()
             await user.should_see("Unsaved project")
             await user.should_see("My project")
             assert path.read_text() == original
+
+    asyncio.run(exercise())
+
+
+def test_new_saves_conflicting_draft_only_after_overwrite_confirmation(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            path.write_text(original + "\n# external edit\n")
+            user.find(marker="stock-grid").trigger(
+                "cutnestCellChanged",
+                {"data": {"_stock_id": "plywood-18mm"}, "colId": "length", "newValue": "2500"},
+            )
+            await user.should_see("changed externally")
+            user.find(marker="new-project").click()
+            await user.should_see("The current project has unsaved changes.")
+            user.find("Save / Resolve").click()
+            await user.should_see("including any external changes?")
+            user.find("Cancel").click()
+            await asyncio.sleep(0.1)
+            assert path.read_text().endswith("# external edit\n")
+            await user.should_see("changed externally")
+            user.find(marker="new-project").click()
+            await user.should_see("The current project has unsaved changes.")
+            user.find("Save / Resolve").click()
+            await user.should_see("including any external changes?")
+            user.find("Continue").click()
+            await user.should_see("My project")
+            assert ProjectDocument.open(path).raw()["stock"]["plywood-18mm"]["length"] == 2500
+
+    asyncio.run(exercise())
+
+
+def test_discard_rejects_changes_arriving_while_confirmation_is_open(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    store = RecoveryStore(tmp_path / "recovery")
+
+    async def exercise():
+        async with user_simulation(
+            lambda: create_page(path, desktop=False, recovery=store)
+        ) as user:
+            await user.open("/")
+            grid = user.find(marker="stock-grid")
+            grid.trigger(
+                "cutnestCellChanged",
+                {"data": {"_stock_id": "plywood-18mm"}, "colId": "length", "newValue": "-1"},
+            )
+            await user.should_see("Unsaved:")
+            user.find(marker="new-project").click()
+            await user.should_see("The current project has unsaved changes.")
+            grid.trigger(
+                "cutnestCellChanged",
+                {"data": {"_stock_id": "plywood-18mm"}, "colId": "width", "newValue": "1000"},
+            )
+            user.find(marker="discard-unsaved").click()
+            await user.should_see("The draft changed. Review it before discarding.")
+            draft = ProjectDocument.from_text(store.list()[0].text).raw()
+            assert draft["stock"]["plywood-18mm"]["length"] == -1
+            assert draft["stock"]["plywood-18mm"]["width"] == 1000
 
     asyncio.run(exercise())
 

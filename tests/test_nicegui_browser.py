@@ -101,7 +101,7 @@ def test_new_confirms_active_invalid_edit_and_keeps_recovery(editor):
     page, project, recovery = editor
     _edit_cell(page, 0, "length", "-1")
     page.get_by_role("button", name="New", exact=True).click()
-    expect(page.get_by_text("Discard the current unsaved draft?")).to_be_visible()
+    expect(page.get_by_text("The current project has unsaved changes.")).to_be_visible()
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.get_by_text("Unsaved:", exact=False).first).to_be_visible()
     assert ProjectDocument.open(project).raw()["stock"]["plywood-18mm"]["length"] == 2420
@@ -109,7 +109,11 @@ def test_new_confirms_active_invalid_edit_and_keeps_recovery(editor):
     assert len(records) == 1
     assert ProjectDocument.from_text(records[0].text).raw()["stock"]["plywood-18mm"]["length"] == -1
     page.get_by_role("button", name="New", exact=True).click()
-    page.get_by_role("button", name="Continue", exact=True).click()
+    page.get_by_role("button", name="Save / Resolve", exact=True).click()
+    expect(page.get_by_text("Could not save project:", exact=False)).to_be_visible()
+    assert RecoveryStore(recovery).list()[0].text == records[0].text
+    page.get_by_role("button", name="New", exact=True).click()
+    page.get_by_role("button", name="Discard", exact=True).click()
     expect(page.get_by_text("My project · mm")).to_be_visible()
     assert RecoveryStore(recovery).list() == []
 
@@ -128,6 +132,33 @@ def test_reload_waits_for_active_valid_edit(editor):
         )
     ).to_have_text("2500")
     assert ProjectDocument.open(project).raw()["stock"]["plywood-18mm"]["length"] == 2500
+
+
+def test_recovery_restore_keeps_current_draft_when_cancelled(editor):
+    page, project, recovery = editor
+    store = RecoveryStore(recovery)
+    old = store.create()
+    old.write(project.read_text(), "older project")
+    old.close()
+    _edit_cell(page, 0, "length", "-1")
+    page.get_by_role("button", name="Recover draft", exact=True).click()
+    page.locator(".row").filter(has_text="older project").get_by_role(
+        "button", name="Restore"
+    ).click()
+    page.get_by_role("button", name="Continue", exact=True).click()
+    confirmation = page.locator(".q-card").filter(
+        has_text="The current project has unsaved changes."
+    )
+    expect(confirmation).to_be_visible()
+    confirmation.get_by_role("button", name="Cancel", exact=True).click()
+    assert len(store.list()) == 2
+    page.locator(".row").filter(has_text="older project").get_by_role(
+        "button", name="Restore"
+    ).click()
+    page.get_by_role("button", name="Continue", exact=True).click()
+    confirmation.get_by_role("button", name="Discard", exact=True).click()
+    expect(page.get_by_text("Recovered unsaved draft", exact=False)).to_be_visible()
+    assert len(store.list()) == 1
 
 
 def test_switch_assembly_preserves_active_part_edit(editor):
@@ -187,7 +218,7 @@ def test_keyboard_focus_commits_before_new(editor):
     button = page.get_by_role("button", name="New", exact=True)
     button.focus()
     button.press("Enter")
-    expect(page.get_by_text("Discard the current unsaved draft?")).to_be_visible()
+    expect(page.get_by_text("The current project has unsaved changes.")).to_be_visible()
 
 
 def test_escape_cancels_edit_before_new(editor):

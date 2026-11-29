@@ -23,8 +23,10 @@ Duplicating stock, offcuts, and parts captures the selection with the action,
 without waiting for a separate client request before refreshing. Browser
 regressions cover these actions, New, Reload, and assembly switching. The TOML
 editor refuses to apply an outdated snapshot if another edit arrives while it
-is open. Native closing, disconnects, and other asynchronous refresh paths
-still need separate safety verification.
+is open. New, Open, Reload, and recovery restoration offer Save / Resolve,
+Discard, or Cancel for unsaved drafts; unsuccessful saves leave the draft in
+place. Native closing, disconnects, and other asynchronous refresh paths still
+need separate safety verification.
 Committed unsaved edits are kept in local recovery snapshots when possible,
 with private directory and file permissions on POSIX; failures are reported in
 the save status. The recovery dialog identifies
