@@ -338,6 +338,34 @@ def test_optimization_failure_remains_visible_until_inputs_change(monkeypatch):
     asyncio.run(exercise())
 
 
+def test_unexpected_optimization_failure_is_visible_and_retryable(monkeypatch, caplog):
+    attempts = 0
+
+    def fail(_raw, _settings, *, on_trial):
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("worker failed")
+
+    monkeypatch.setattr(app, "run_project", fail)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(None, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="run-solver").click()
+            await user.should_see("Optimization failed: RuntimeError: worker failed")
+            button = user.find(marker="run-solver").elements.pop()
+            assert isinstance(button, ui.button) and button.enabled
+            user.find(marker="run-solver").click()
+            for _ in range(20):
+                if attempts == 2:
+                    break
+                await asyncio.sleep(0.05)
+            assert attempts == 2
+            assert "Unexpected optimization failure" in caplog.text
+
+    asyncio.run(exercise())
+
+
 def test_parameter_grid_can_be_checked_before_running(tmp_path):
     path = tmp_path / "project.toml"
     path.write_text((REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text())

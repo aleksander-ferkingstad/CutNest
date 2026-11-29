@@ -6,6 +6,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -35,6 +36,8 @@ from cutnest.nicegui.workspace import (
 from cutnest.params import ParamError
 from cutnest.render.pdf import render_figures
 from cutnest.units import fmt_area, fmt_length, fmt_run_meters, from_mm
+
+logger = logging.getLogger(__name__)
 
 
 async def _confirm(message: str) -> bool:
@@ -1765,6 +1768,11 @@ def create_page(
                         metrics = await run.io_bound(result_metrics, result)
                 except (ProjectError, EngineUnavailable, ParamError, OSError, ValueError) as error:
                     message = f"Optimization failed: {error}"
+                    progress.set_text(message)
+                    ui.notify(message, type="negative", multi_line=True)
+                except Exception as error:
+                    logger.exception("Unexpected optimization failure")
+                    message = f"Optimization failed: {type(error).__name__}: {error}"
                     progress.set_text(message)
                     ui.notify(message, type="negative", multi_line=True)
                 else:
