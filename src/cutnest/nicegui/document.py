@@ -17,6 +17,8 @@ from cutnest.gui.core import project_from_raw
 from cutnest.loader import ProjectError
 from cutnest.model import Project
 
+_UNSET = object()
+
 
 class SaveConflictError(Exception):
     """The target changed since it was opened or last saved."""
@@ -85,7 +87,13 @@ class ProjectDocument:
         if path[-1] in node:
             del node[path[-1]]
 
-    def save(self, path: Path | None = None, *, overwrite: bool = False) -> None:
+    def save(
+        self,
+        path: Path | None = None,
+        *,
+        overwrite: bool = False,
+        expected_current: bytes | None | object = _UNSET,
+    ) -> None:
         """Validate and atomically save, refusing unnoticed external changes."""
         self.validate()
         target = path.expanduser().resolve() if path is not None else self.path
@@ -94,6 +102,8 @@ class ProjectDocument:
         same_target = target == self.path
         expected = self._saved_fingerprint if same_target else None
         current = target.read_bytes() if target.exists() else None
+        if expected_current is not _UNSET and current != expected_current:
+            raise SaveConflictError(f"{target} changed since overwrite confirmation")
         if not overwrite and (
             (same_target and (current is None or _fingerprint(current) != expected))
             or (not same_target and current is not None)

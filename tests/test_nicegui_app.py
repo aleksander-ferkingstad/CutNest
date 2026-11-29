@@ -212,3 +212,34 @@ def test_banding_editor_assigns_a_band_to_part(tmp_path, monkeypatch):
             assert part["banding"] == {"left": "oak"}
 
     asyncio.run(exercise())
+
+
+def test_new_and_reload_preserve_or_discard_draft_only_with_confirmation(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="stock-grid").trigger(
+                "cellValueChanged",
+                {"data": {"_stock_id": "plywood-18mm"}, "colId": "length", "newValue": "-1"},
+            )
+            await user.should_see("Unsaved:")
+            user.find(marker="reload-project").click()
+            await user.should_see("Discard the current unsaved draft?")
+            user.find("Cancel").click()
+            await asyncio.sleep(0.1)
+            await user.should_see("Unsaved:")
+            user.find(marker="reload-project").click()
+            await user.should_see("Discard the current unsaved draft?")
+            user.find("Continue").click()
+            await user.should_see("Opened")
+            assert path.read_text() == original
+            user.find(marker="new-project").click()
+            await user.should_see("Unsaved project")
+            await user.should_see("My project")
+            assert path.read_text() == original
+
+    asyncio.run(exercise())

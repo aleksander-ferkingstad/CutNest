@@ -222,6 +222,16 @@ class Workspace:
         self.document.save(path, overwrite=overwrite)
         self.status = f"Saved to {self.document.path}"
 
+    def overwrite(self, path: Path, expected_current: bytes | None) -> None:
+        self.validate()
+        self.document.save(path, overwrite=True, expected_current=expected_current)
+        self.status = f"Saved to {self.document.path}"
+
+    def save(self) -> None:
+        self.validate()
+        self.document.save()
+        self.status = f"Saved to {self.document.path}"
+
     def validate(self) -> Project:
         project = self.document.validate()
         if not project.project.name.strip():

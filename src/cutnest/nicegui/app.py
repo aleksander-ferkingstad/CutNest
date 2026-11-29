@@ -37,7 +37,9 @@ async def _confirm(message: str) -> bool:
         with ui.row():
             ui.button("Cancel", on_click=lambda: dialog.submit(False))
             ui.button("Continue", on_click=lambda: dialog.submit(True))
-    return bool(await dialog)
+    result = await dialog
+    dialog.delete()
+    return bool(result)
 
 
 def create_page(initial_path: Path | None, *, desktop: bool) -> None:
@@ -56,6 +58,64 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
     def update_status() -> None:
         status.set_text(workspace.status)
         results.refresh()
+
+    async def new_project() -> None:
+        nonlocal selected_assembly
+        if workspace.running:
+            ui.notify("Wait for the current optimization to finish.", type="warning")
+            return
+        if workspace.document.dirty and not await _confirm("Discard the current unsaved draft?"):
+            return
+        workspace.replace(Workspace().document)
+        selected_assembly = next(iter(workspace.document.raw().get("assembly", {})), None)
+        update_status()
+        editor.refresh()
+
+    async def reload_project() -> None:
+        nonlocal selected_assembly
+        path = workspace.document.path
+        if path is None:
+            ui.notify("This project has no file to reload.", type="warning")
+            return
+        if workspace.running:
+            ui.notify("Wait for the current optimization to finish.", type="warning")
+            return
+        if workspace.document.dirty and not await _confirm("Discard the current unsaved draft?"):
+            return
+        try:
+            document = ProjectDocument.open(path)
+        except (OSError, UnicodeError, TOMLKitError, ProjectError) as error:
+            ui.notify(f"Could not reload project: {error}", type="negative", multi_line=True)
+            return
+        workspace.replace(document)
+        selected_assembly = next(iter(document.raw().get("assembly", {})), None)
+        update_status()
+        editor.refresh()
+
+    async def confirm_overwrite(path: Path) -> None:
+        try:
+            current = path.read_bytes() if path.exists() else None
+        except OSError as error:
+            ui.notify(f"Could not inspect {path}: {error}", type="negative", multi_line=True)
+            return
+        if not await _confirm(f"Overwrite {path}, including any external changes?"):
+            return
+        try:
+            workspace.overwrite(path, current)
+        except (ProjectError, OSError, SaveConflictError) as error:
+            ui.notify(f"Could not save project: {error}", type="negative", multi_line=True)
+
+    async def save_project() -> None:
+        if workspace.document.path is None:
+            await save_as()
+            return
+        try:
+            workspace.save()
+        except SaveConflictError:
+            await confirm_overwrite(workspace.document.path)
+        except (ProjectError, OSError) as error:
+            ui.notify(f"Could not save project: {error}", type="negative", multi_line=True)
+        update_status()
 
     async def open_project() -> None:
         if not desktop or app.native.main_window is None:
@@ -99,12 +159,7 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         try:
             workspace.save_as(path)
         except SaveConflictError:
-            if not await _confirm(f"Overwrite {path}?"):
-                return
-            try:
-                workspace.save_as(path, overwrite=True)
-            except (ProjectError, OSError, SaveConflictError) as error:
-                ui.notify(f"Could not save project: {error}", type="negative", multi_line=True)
+            await confirm_overwrite(path)
         except (ProjectError, OSError) as error:
             ui.notify(f"Could not save project: {error}", type="negative", multi_line=True)
         update_status()
@@ -221,8 +276,11 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         dialog.open()
 
     with ui.row().classes("w-full items-center"):
+        ui.button("New", on_click=new_project, icon="note_add").mark("new-project")
         ui.button("Open project", on_click=open_project, icon="folder_open")
+        ui.button("Save", on_click=save_project, icon="save").mark("save-project")
         ui.button("Save as", on_click=save_as, icon="save")
+        ui.button("Reload", on_click=reload_project, icon="refresh").mark("reload-project")
         ui.button("Edit TOML", on_click=edit_source, icon="code")
         ui.button("Solver settings", on_click=edit_options, icon="tune").mark("solver-settings")
         ui.label("Preview: advanced project editing is not ready.")

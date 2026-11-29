@@ -62,7 +62,9 @@ adding parts, duplicating stock, and running the normal, test-fit,
 prototype-first, and parameter-search modes. The results view can navigate
 sheets and export PDF, CSV, or a ZIP of DXFs. Opening a project does not rewrite
 it; valid committed edits auto-save, with conflict detection. Invalid drafts
-remain in memory and do not overwrite the file.
+remain in memory and do not overwrite the file. New and Reload ask before
+discarding a draft; Save and Save As allow an explicit, conflict-checked
+overwrite.
 
 This is not yet a replacement for the Streamlit GUI: many project fields and
 workflows from the [functional design](nicegui-fdd.md) are not editable yet,
