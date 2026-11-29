@@ -171,6 +171,38 @@ def test_rename_parameter_updates_references_from_editor(monkeypatch, tmp_path):
     asyncio.run(exercise())
 
 
+def test_import_parts_requires_successful_current_preview(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            before = path.read_text()
+            user.find(marker="import-parts").click()
+            text = user.find(marker="import-data").elements.pop()
+            assert isinstance(text, ui.textarea)
+            text.set_value("name,length,width,quantity\nshelf,100,200,2\n")
+            user.find(marker="import-map").click()
+            user.find(marker="import-preview").click()
+            await user.should_see("1 parts ready to import")
+            assert path.read_text() == before
+            text.set_value("name,length,width,quantity\nshelf,110,200,2\n")
+            user.find(marker="import-commit").click()
+            await user.should_see("Preview the current data without errors before importing")
+            assert path.read_text() == before
+            user.find(marker="import-map").click()
+            user.find(marker="import-preview").click()
+            await user.should_see("1 parts ready to import")
+            user.find(marker="import-commit").click()
+            await user.should_see("Saved to")
+            part = ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]["parts"][-1]
+            assert part["name"] == "shelf"
+            assert part["quantity"] == 2
+
+    asyncio.run(exercise())
+
+
 def test_solver_settings_edit_auto_saves(tmp_path):
     path = tmp_path / "project.toml"
     path.write_text(SAMPLE_CUTLIST.read_text())

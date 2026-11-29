@@ -12,6 +12,8 @@ The results view also reports stock use, unplaced parts, banding, cost and
 cut-tree metrics where available; cut-tree analysis runs outside the UI thread.
 Stock, offcut, parameter, and banding IDs can be renamed; parameter references
 and part-edge banding assignments follow their renamed definitions.
+Parts can be imported from UTF-8 CSV files or pasted tab-separated tables.
+The preview maps columns and checks each row before an explicit import.
 
 ## 1. Purpose and boundaries
 

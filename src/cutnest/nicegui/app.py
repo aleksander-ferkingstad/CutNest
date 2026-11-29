@@ -18,6 +18,7 @@ from tomlkit.exceptions import TOMLKitError
 from cutnest.gui.core import EngineUnavailable, coerce_dim
 from cutnest.loader import ProjectError
 from cutnest.model import Options
+from cutnest.nicegui.bulk import FIELDS, ImportPreview, parse_table, preview_parts
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.export import ExportKind, export_result
 from cutnest.nicegui.solve import RunOptions, result_metrics, run_project
@@ -991,8 +992,167 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     ui.button("Apply", on_click=apply_banding).mark("apply-part-banding")
             dialog.open()
 
+        def import_parts() -> None:
+            assert selected_assembly is not None
+            assembly_id = selected_assembly
+            table_input: tuple[str, str] | None = None
+            header: list[str] = []
+            rows: list[tuple[int, list[str]]] = []
+            mapping_controls: dict[str, ui.select] = {}
+            preview: ImportPreview | None = None
+            preview_mapping: dict[str, int] = {}
+            with ui.dialog() as dialog, ui.card().classes("w-full max-w-4xl"):
+                ui.label(f"Import parts into {assembly_id}").classes("text-h6")
+                ui.label("Paste a table with a header row, or load a UTF-8 CSV file.")
+                text = ui.textarea("Table data").classes("w-full").mark("import-data")
+                delimiter = ui.select(
+                    {"csv": "Comma-separated CSV", "tsv": "Tab-separated spreadsheet paste"},
+                    value="csv",
+                    label="Format",
+                ).mark("import-format")
+
+                async def load_file() -> None:
+                    if not desktop or app.native.main_window is None:
+                        ui.notify("The file picker requires the desktop window.", type="warning")
+                        return
+                    files = await app.native.main_window.create_file_dialog(
+                        file_types=("CSV files (*.csv)", "All files (*.*)")
+                    )
+                    if files:
+                        try:
+                            content = await run.io_bound(
+                                Path(files[0]).read_text, encoding="utf-8-sig"
+                            )
+                        except (OSError, UnicodeError) as error:
+                            ui.notify(
+                                f"Could not read CSV: {error}", type="negative", multi_line=True
+                            )
+                            return
+                        if content is not None:
+                            text.set_value(content)
+                            delimiter.set_value("csv")
+
+                ui.button("Load CSV file", on_click=load_file).set_enabled(desktop)
+                mapping_container = ui.column().classes("w-full")
+                result_container = ui.column().classes("w-full")
+
+                def map_columns() -> None:
+                    nonlocal table_input, header, rows, preview
+                    try:
+                        data = text.value or ""
+                        mode = delimiter.value or "csv"
+                        header, rows = parse_table(data, "\t" if mode == "tsv" else ",")
+                    except ValueError as error:
+                        ui.notify(str(error), type="negative", multi_line=True)
+                        return
+                    table_input = (data, mode)
+                    preview = None
+                    mapping_controls.clear()
+                    mapping_container.clear()
+                    result_container.clear()
+                    options = {index: f"{index + 1}: {name}" for index, name in enumerate(header)}
+                    with mapping_container:
+                        ui.label("Map source columns to part fields; leave unused fields blank.")
+                        with ui.row().classes("w-full"):
+                            for field in FIELDS:
+                                matches = [
+                                    index
+                                    for index, name in enumerate(header)
+                                    if name.strip().lower() == field
+                                ]
+                                mapping_controls[field] = ui.select(
+                                    options,
+                                    label=field.title(),
+                                    value=matches[0] if len(matches) == 1 else None,
+                                    clearable=True,
+                                ).mark(f"import-map-{field}")
+
+                async def preview_import() -> None:
+                    nonlocal preview, preview_mapping
+                    if table_input != (text.value or "", delimiter.value or "csv"):
+                        ui.notify(
+                            "Read the column headers again after changing the data.", type="warning"
+                        )
+                        return
+                    mapping = {
+                        field: int(control.value)
+                        for field, control in mapping_controls.items()
+                        if control.value is not None
+                    }
+                    source = workspace.document.text
+                    try:
+                        result = await run.io_bound(
+                            preview_parts, source, assembly_id, header, rows, mapping
+                        )
+                    except (ProjectError, ValueError) as error:
+                        ui.notify(
+                            f"Cannot preview import: {error}", type="negative", multi_line=True
+                        )
+                        return
+                    if result is None:
+                        ui.notify("Import preview did not complete.", type="negative")
+                        return
+                    if workspace.document.text != source or table_input != (
+                        text.value or "",
+                        delimiter.value or "csv",
+                    ):
+                        ui.notify("Project or data changed; preview again.", type="warning")
+                        return
+                    preview, preview_mapping = result, mapping
+                    result_container.clear()
+                    with result_container:
+                        ui.label(
+                            "Correct all row errors before importing."
+                            if result.errors
+                            else f"{len(result.rows)} parts ready to import."
+                        )
+                        ui.table(
+                            row_key="line",
+                            columns=[
+                                {"name": "line", "label": "Line", "field": "line"},
+                                *[
+                                    {"name": field, "label": field.title(), "field": field}
+                                    for field in mapping
+                                ],
+                                {"name": "error", "label": "Error", "field": "error"},
+                            ],
+                            rows=result.rows,
+                        ).classes("w-full")
+
+                def commit_import() -> None:
+                    current_mapping = {
+                        field: int(control.value)
+                        for field, control in mapping_controls.items()
+                        if control.value is not None
+                    }
+                    if (
+                        preview is None
+                        or preview.errors
+                        or preview.source != workspace.document.text
+                        or preview_mapping != current_mapping
+                        or table_input != (text.value or "", delimiter.value or "csv")
+                        or selected_assembly != assembly_id
+                    ):
+                        ui.notify(
+                            "Preview the current data without errors before importing.",
+                            type="warning",
+                        )
+                        return
+                    workspace.replace_text(preview.result)
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Read column headers", on_click=map_columns).mark("import-map")
+                    ui.button("Preview", on_click=preview_import).mark("import-preview")
+                    ui.button("Import", on_click=commit_import).mark("import-commit")
+                    ui.button("Cancel", on_click=dialog.delete)
+            dialog.open()
+
         with ui.row():
             ui.button("Add part", on_click=add_part)
+            ui.button("Import parts", on_click=import_parts).mark("import-parts")
             ui.button("Duplicate selected part", on_click=duplicate_part)
             ui.button("Delete selected part", on_click=delete_part)
             ui.button("Edit selected part oversize", on_click=edit_part_oversize).mark(
