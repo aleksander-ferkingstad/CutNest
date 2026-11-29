@@ -109,6 +109,33 @@ def test_toml_editor_does_not_overwrite_an_intervening_grid_edit(tmp_path):
     asyncio.run(exercise())
 
 
+def test_toml_editor_does_not_apply_to_replaced_document_with_same_text(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find("Edit TOML").click()
+            textarea = user.find(marker="toml-source").elements.pop()
+            assert isinstance(textarea, ui.textarea)
+            textarea.set_value(original.replace("kitchen-cabinets", "edited-name"))
+            old_grid = user.find(marker="stock-grid").elements.pop()
+            user.find(marker="reload-project").click()
+            for _ in range(20):
+                if user.find(marker="stock-grid").elements.pop() is not old_grid:
+                    break
+                await asyncio.sleep(0.01)
+            assert user.find(marker="stock-grid").elements.pop() is not old_grid
+            user.find(marker="apply-toml-source").click()
+            await user.should_see("The project changed while this editor was open")
+            assert path.read_text() == original
+            assert "edited-name" in textarea.value
+
+    asyncio.run(exercise())
+
+
 def test_recover_draft_from_editor(monkeypatch, tmp_path):
     path = tmp_path / "project.toml"
     original = SAMPLE_CUTLIST.read_text()

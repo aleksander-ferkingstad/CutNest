@@ -285,7 +285,8 @@ def create_page(
         dialog.open()
 
     def edit_source() -> None:
-        original = workspace.document.text
+        original_document = workspace.document
+        original = original_document.text
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-5xl"):
             ui.label("Edit project TOML").classes("text-h6")
             ui.label(
@@ -296,7 +297,10 @@ def create_page(
             source.props("rows=24")
 
             def apply_source() -> None:
-                if workspace.document.text != original:
+                if (
+                    workspace.document is not original_document
+                    or workspace.document.text != original
+                ):
                     ui.notify(
                         "The project changed while this editor was open. "
                         "Copy your edits, then reopen the TOML editor.",
