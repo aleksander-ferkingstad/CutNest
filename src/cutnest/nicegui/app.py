@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -59,6 +60,9 @@ def create_page(
         workspace.status = f"Opened {workspace.document.path}"
     selected_assembly = next(iter(workspace.document.raw().get("assembly", {})), None)
     sheet_index = 0
+    preview_result: SavedResult | None = None
+    preview_index = -1
+    preview_image = ""
     ui.page_title("CutNest — NiceGUI preview")
 
     with ui.header().classes("items-center justify-between"):
@@ -388,7 +392,7 @@ def create_page(
                 ("respect_grain", "Respect grain"),
             ]
             if "prefer_fewer_cuts" in Options.model_fields:
-                switches.append(("prefer_fewer_cuts", "Prefer fewer cuts"))
+                switches.append(("prefer_fewer_cuts", "Prefer repeatable settings"))
             for field, label in switches:
                 controls[field] = ui.checkbox(label, value=bool(initial(field)))
             for field, label in dimensions:
@@ -428,18 +432,26 @@ def create_page(
         ui.button("Open project", on_click=open_project, icon="folder_open")
         ui.button("Save", on_click=save_project, icon="save").mark("save-project")
         ui.button("Save as", on_click=save_as, icon="save")
-        ui.button("Reload", on_click=reload_project, icon="refresh").mark("reload-project")
+        ui.button("Reload", on_click=reload_project, icon="refresh").props("outline").mark(
+            "reload-project"
+        )
         if recovery is not None:
-            ui.button("Recover draft", on_click=recover_draft).mark("recover-draft")
-        ui.button("Project name", on_click=edit_project).mark("edit-project")
-        ui.button("Convert units", on_click=convert_units).mark("convert-units")
-        ui.button("Edit TOML", on_click=edit_source, icon="code")
-        ui.button("Solver settings", on_click=edit_options, icon="tune").mark("solver-settings")
-        ui.label("Preview: advanced project editing is not ready.")
+            ui.button("Recover draft", on_click=recover_draft).props("outline").mark(
+                "recover-draft"
+            )
+    with ui.row().classes("w-full items-center"):
+        ui.label("Project settings").classes("text-weight-medium")
+        ui.button("Project name", on_click=edit_project).props("flat").mark("edit-project")
+        ui.button("Convert units", on_click=convert_units).props("flat").mark("convert-units")
+        ui.button("Edit TOML", on_click=edit_source, icon="code").props("flat")
+        ui.button("Solver settings", on_click=edit_options, icon="tune").props("flat").mark(
+            "solver-settings"
+        )
     if recovery is not None:
         ui.label(
             "Committed unsaved edits are kept for recovery when possible. "
-            "An active, uncommitted edit can still be lost when closing."
+            "Press Enter to commit a grid edit before another action or closing; "
+            "uncommitted edits can be lost."
         ).classes("text-warning")
         try:
             if recovery.list():
@@ -450,7 +462,8 @@ def create_page(
             )
     else:
         ui.label(
-            "Closing the window discards any unsaved draft. Check the save status first."
+            "Press Enter to commit a grid edit before another action. "
+            "Closing the window discards any unsaved draft."
         ).classes("text-warning")
 
     def changed(event: GenericEventArguments, *, section: str) -> None:
@@ -519,6 +532,17 @@ def create_page(
 
         ui.label(f"{raw['project']['name']} · {units}").classes("text-h6")
         ui.label("Edits to a saved project are validated and saved automatically.")
+        with ui.row().classes("items-center"):
+            ui.label("Jump to:")
+            for label, anchor in (
+                ("Stock", "project-stock"),
+                ("Offcuts", "project-offcuts"),
+                ("Parameters", "project-parameters"),
+                ("Banding", "project-banding"),
+                ("Parts", "project-parts"),
+            ):
+                ui.link(label, f"#{anchor}")
+        ui.link_target("project-stock")
         ui.label("Stock").classes("text-h6")
         stocks = [{"_stock_id": name, **row} for name, row in raw.get("stock", {}).items()]
         stock_grid = (
@@ -613,6 +637,7 @@ def create_page(
             ui.button("Rename selected stock", on_click=lambda: rename_entry("stock", stock_grid))
             ui.button("Delete selected stock", on_click=delete_stock)
 
+        ui.link_target("project-offcuts")
         ui.label("Reclaimed offcuts").classes("text-h6")
         ui.label("Offcuts are limited, free inventory; an entered cost does not affect solving.")
         offcuts = [{"_offcut_id": name, **row} for name, row in raw.get("offcut", {}).items()]
@@ -683,6 +708,7 @@ def create_page(
             )
             ui.button("Delete selected offcut", on_click=delete_offcut)
 
+        ui.link_target("project-parameters")
         ui.label("Parameters").classes("text-h6")
         ui.label("Use param.<ID> in a part dimension. Leave step blank for the default of 5 mm.")
         params = [{"_param_id": name, **row} for name, row in raw.get("param", {}).items()]
@@ -761,6 +787,7 @@ def create_page(
             )
             ui.button("Delete selected parameter", on_click=delete_param)
 
+        ui.link_target("project-banding")
         ui.label("Edge banding").classes("text-h6")
         ui.label("Thickness reduces the cut size on each banded edge; cost is per linear meter.")
         bands = [{"_band_id": name, **row} for name, row in raw.get("banding", {}).items()]
@@ -832,6 +859,7 @@ def create_page(
             ui.button("Delete selected banding", on_click=delete_band)
 
         assemblies = raw.get("assembly", {})
+        ui.link_target("project-parts")
         ui.label("Assemblies and parts").classes("text-h6")
 
         def assembly_id_dialog(action: str) -> None:
@@ -886,7 +914,7 @@ def create_page(
             value=selected_assembly,
             label="Assembly",
             on_change=choose_assembly,
-        )
+        ).classes("min-w-48")
 
         def edit_assembly() -> None:
             assert selected_assembly is not None
@@ -987,11 +1015,26 @@ def create_page(
             .mark("parts-grid")
         )
 
-        def add_part() -> None:
+        async def add_part() -> None:
             assert selected_assembly is not None
             workspace.add_part(selected_assembly)
+            parts = workspace.document.raw()["assembly"][selected_assembly]["parts"]
             update_status()
-            editor.refresh()
+            transaction = {
+                "add": [{"_assembly_id": selected_assembly, "_index": len(parts) - 1, **parts[-1]}]
+            }
+            try:
+                await ui.run_javascript(
+                    f"(() => {{ getElement({part_grid.id}).run_grid_method("
+                    f"'applyTransaction', {json.dumps(transaction)}); return true; }})()"
+                )
+            except TimeoutError:
+                ui.notify(
+                    "The part was added, but the grid did not respond. Check the connection; "
+                    "unsaved edits may need recovery.",
+                    type="negative",
+                    multi_line=True,
+                )
 
         async def delete_part() -> None:
             row = await part_grid.get_selected_row()
@@ -1381,10 +1424,12 @@ def create_page(
 
             @ui.refreshable
             def results() -> None:
-                nonlocal sheet_index
+                nonlocal sheet_index, preview_result, preview_index, preview_image
                 if workspace.running:
                     ui.label("Optimizing… Cancellation is not available in this preview.")
                 elif workspace.result is None:
+                    preview_result = None
+                    preview_image = ""
                     ui.label("Optimize to view a cutting plan.")
                 else:
                     saved = workspace.result
@@ -1583,16 +1628,20 @@ def create_page(
                     if solution.sheets:
                         sheet_index = min(sheet_index, len(solution.sheets) - 1)
                         sheet = solution.sheets[sheet_index]
-                        figures = render_figures(
-                            replace(solution, sheets=(sheet,)),
-                            project,
-                            for_screen=True,
-                            include_summary=False,
-                        )
-                        buffer = io.BytesIO()
-                        figures[0].savefig(buffer, format="png", dpi=120, bbox_inches="tight")
-                        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-                        ui.image(f"data:image/png;base64,{encoded}").classes("w-full")
+                        if preview_result is not saved or preview_index != sheet_index:
+                            figures = render_figures(
+                                replace(solution, sheets=(sheet,)),
+                                project,
+                                for_screen=True,
+                                include_summary=False,
+                            )
+                            buffer = io.BytesIO()
+                            figures[0].savefig(buffer, format="png", dpi=120, bbox_inches="tight")
+                            encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+                            preview_image = f"data:image/png;base64,{encoded}"
+                            preview_result = saved
+                            preview_index = sheet_index
+                        ui.image(preview_image).classes("w-full")
                         ui.label(
                             f"Sheet {sheet_index + 1} of {len(solution.sheets)} · {sheet.stock_id}"
                         )

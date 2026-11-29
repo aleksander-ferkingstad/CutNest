@@ -15,6 +15,10 @@ Stock, offcut, parameter, and banding IDs can be renamed; parameter references
 and part-edge banding assignments follow their renamed definitions.
 Parts can be imported from UTF-8 CSV files or pasted tab-separated tables.
 The preview maps columns and checks each row before an explicit import.
+Project-section links provide shortcuts through the editor, and adding a part
+does not recreate the grid while a previous cell edit is being delivered.
+Other editor actions can still refresh the grid; commit active edits with Enter
+before taking another action.
 Committed unsaved edits are kept in local recovery snapshots when possible,
 with private directory and file permissions on POSIX; failures are reported in
 the save status. The recovery dialog identifies

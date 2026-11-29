@@ -49,6 +49,38 @@ def test_grid_edits_are_saved_and_invalid_drafts_are_retained(tmp_path):
     asyncio.run(exercise())
 
 
+def test_adding_part_keeps_grid_available_for_in_flight_edit(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    store = RecoveryStore(tmp_path / "recovery")
+    assembly_id = next(iter(ProjectDocument.open(path).raw()["assembly"]))
+
+    async def exercise():
+        async with user_simulation(
+            lambda: create_page(path, desktop=False, recovery=store)
+        ) as user:
+            await user.open("/")
+            grid = user.find(marker="parts-grid").elements.pop()
+            user.find("Add part").click()
+            await user.should_see("Unsaved:")
+            assert user.find(marker="parts-grid").elements.pop() is grid
+            user.find(marker="parts-grid").trigger(
+                "cellValueChanged",
+                {
+                    "data": {"_assembly_id": assembly_id, "_index": 0},
+                    "colId": "name",
+                    "newValue": "changed side",
+                },
+            )
+            for _ in range(20):
+                if "changed side" in store.list()[0].text:
+                    break
+                await asyncio.sleep(0.05)
+            assert "changed side" in store.list()[0].text
+
+    asyncio.run(exercise())
+
+
 def test_recover_draft_from_editor(monkeypatch, tmp_path):
     path = tmp_path / "project.toml"
     original = SAMPLE_CUTLIST.read_text()
@@ -111,6 +143,13 @@ def test_recovery_discard_requires_confirmation_and_preserves_live_drafts(monkey
 
 
 def test_solve_results_become_stale_after_edit(monkeypatch):
+    renders = []
+    render_figures = app.render_figures
+
+    def track_render(*args, **kwargs):
+        renders.append(1)
+        return render_figures(*args, **kwargs)
+
     def fake_solve(raw, settings, *, on_trial=None):
         project = project_from_raw(raw)
         solution = NaiveStrategy().solve(
@@ -119,12 +158,14 @@ def test_solve_results_become_stale_after_edit(monkeypatch):
         return RunResult(project, solution, None)
 
     monkeypatch.setattr(app, "run_project", fake_solve)
+    monkeypatch.setattr(app, "render_figures", track_render)
 
     async def exercise():
         async with user_simulation(lambda: create_page(None, desktop=False)) as user:
             await user.open("/")
             user.find(marker="run-solver").click()
             await user.should_see("Sheet 1 of")
+            assert len(renders) == 1
             export_button = user.find(marker="export-pdf").elements.pop()
             assert isinstance(export_button, ui.button) and export_button.enabled
             user.find(marker="parts-grid").trigger(
@@ -136,8 +177,13 @@ def test_solve_results_become_stale_after_edit(monkeypatch):
                 },
             )
             await user.should_see("Out of date")
+            assert len(renders) == 1
             export_button = user.find(marker="export-pdf").elements.pop()
             assert isinstance(export_button, ui.button) and not export_button.enabled
+            user.find(marker="run-solver").click()
+            await user.should_not_see("Out of date")
+            await user.should_see("Sheet 1 of")
+            assert len(renders) == 2
 
     asyncio.run(exercise())
 
