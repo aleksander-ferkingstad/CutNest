@@ -15,7 +15,7 @@ from cutnest.loader import ProjectError
 from cutnest.model import Project
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.solve import RunOptions, RunResult
-from cutnest.units import _DIMENSION_KEYS, MM_PER_INCH, _is_scalar_measure, parse_measure
+from cutnest.units import _DIMENSION_KEYS, MM_PER_INCH, _is_scalar_measure, from_mm, parse_measure
 
 SAMPLE = """\
 [project]
@@ -378,3 +378,17 @@ class Workspace:
             and self.result.document_text == self.document.text
             and self.result.settings == settings
         )
+
+    def apply_parameter_values(self, settings: RunOptions) -> None:
+        if not self.result_is_current(settings) or self.result is None:
+            raise ValueError("Optimize the current project before applying parameter values.")
+        outcome = self.result.result.parameter_result
+        if outcome is None:
+            raise ValueError("The current result does not contain a parameter search.")
+        units = self.document.raw()["project"].get("units", "mm")
+        candidate = ProjectDocument(copy.deepcopy(self.document.document))
+        for param_id, value in outcome.best.values.items():
+            candidate.set_value(("param", param_id, "value"), from_mm(value, units))
+        Workspace(candidate).validate()
+        self.document.document = candidate.document
+        self.autosave()

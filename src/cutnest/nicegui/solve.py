@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,7 +29,12 @@ class RunResult:
     parameter_result: OptimizeResult | None
 
 
-def run_project(raw: dict[str, Any], settings: RunOptions) -> RunResult:
+def run_project(
+    raw: dict[str, Any],
+    settings: RunOptions,
+    *,
+    on_trial: Callable[[int, int], None] | None = None,
+) -> RunResult:
     """Solve an independent snapshot without changing the editable project."""
     snapshot = copy.deepcopy(raw)
     project = project_from_raw(snapshot)
@@ -40,6 +46,7 @@ def run_project(raw: dict[str, Any], settings: RunOptions) -> RunResult:
             project.param,
             project.options,
             max_trials=settings.max_trials,
+            on_trial=on_trial,
             test_fit=settings.test_fit,
             prototype_first=settings.prototype_first,
         )

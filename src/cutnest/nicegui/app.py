@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 from dataclasses import replace
@@ -983,6 +984,27 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                 except ValueError:
                     return False
 
+            async def apply_parameters() -> None:
+                saved = workspace.result
+                if saved is None or not result_is_current():
+                    ui.notify(
+                        "Optimize the current project before applying values.", type="warning"
+                    )
+                    return
+                if not await _confirm("Apply selected parameter values to the project?"):
+                    return
+                try:
+                    if workspace.result is not saved:
+                        raise ValueError(
+                            "The result changed. Optimize again before applying values."
+                        )
+                    workspace.apply_parameter_values(settings())
+                except (ProjectError, ValueError, OSError) as error:
+                    ui.notify(f"Could not apply values: {error}", type="negative", multi_line=True)
+                    return
+                update_status()
+                editor.refresh()
+
             async def export(kind: ExportKind) -> None:
                 saved = workspace.result
                 if saved is None or not result_is_current():
@@ -1060,10 +1082,48 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     if solution.unplaced:
                         ui.label("Some parts were not placed.").classes("text-negative")
                     if saved.result.parameter_result:
+                        outcome = saved.result.parameter_result
+                        units = project.project.units
                         ui.label(
-                            f"Selected parameter values (mm): "
-                            f"{saved.result.parameter_result.best.values}"
+                            f"Parameter search: {outcome.trials_run} of {outcome.grid_total} "
+                            "combinations evaluated."
                         )
+                        ui.table(
+                            row_key="parameter",
+                            columns=[
+                                {"name": "parameter", "label": "Parameter", "field": "parameter"},
+                                {
+                                    "name": "nominal",
+                                    "label": f"Nominal ({units})",
+                                    "field": "nominal",
+                                },
+                                {
+                                    "name": "selected",
+                                    "label": f"Selected ({units})",
+                                    "field": "selected",
+                                },
+                            ],
+                            rows=[
+                                {
+                                    "parameter": key,
+                                    "nominal": format(
+                                        from_mm(outcome.nominal.values[key], units), ".12g"
+                                    ),
+                                    "selected": f"{from_mm(value, units):.12g}",
+                                }
+                                for key, value in outcome.best.values.items()
+                            ],
+                        ).classes("w-full")
+                        ui.label(
+                            "Search comparison — "
+                            f"nominal: {outcome.nominal.sheets} sheets, "
+                            f"{outcome.nominal.unplaced} unplaced; "
+                            f"selected: {outcome.best.sheets} sheets, "
+                            f"{outcome.best.unplaced} unplaced."
+                        )
+                        ui.button("Apply selected values", on_click=apply_parameters).set_enabled(
+                            current
+                        ).mark("apply-parameter-values")
                     with ui.row():
                         ui.button("Export PDF", on_click=lambda: export("pdf")).set_enabled(
                             current
@@ -1138,9 +1198,17 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                 text = workspace.document.text
                 raw = workspace.document.raw()
                 workspace.running = True
+                progress.set_text("Starting optimization…")
                 results.refresh()
+                loop = asyncio.get_running_loop()
+
+                def on_trial(index: int, total: int) -> None:
+                    loop.call_soon_threadsafe(
+                        progress.set_text, f"Evaluating parameter combination {index} of {total}…"
+                    )
+
                 try:
-                    result = await run.io_bound(run_project, raw, run_settings)
+                    result = await run.io_bound(run_project, raw, run_settings, on_trial=on_trial)
                 except (ProjectError, EngineUnavailable, ParamError, OSError, ValueError) as error:
                     ui.notify(f"Optimization failed: {error}", type="negative", multi_line=True)
                 else:
@@ -1151,9 +1219,11 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                         sheet_index = 0
                 finally:
                     workspace.running = False
+                    progress.set_text("")
                     results.refresh()
 
             for control in (test_fit, prototype, parameter_search, trials):
                 control.on_value_change(lambda _: results.refresh())
             ui.button("Optimize", on_click=optimize, icon="play_arrow").mark("run-solver")
+            progress = ui.label().mark("solver-progress")
             results()

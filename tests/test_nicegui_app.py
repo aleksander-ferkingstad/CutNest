@@ -19,8 +19,9 @@ from cutnest.nicegui import app
 from cutnest.nicegui.app import create_page
 from cutnest.nicegui.document import ProjectDocument
 from cutnest.nicegui.solve import RunResult
+from cutnest.params import OptimizeResult, Trial
 
-from .conftest import SAMPLE_CUTLIST, NaiveStrategy
+from .conftest import REPO_ROOT, SAMPLE_CUTLIST, NaiveStrategy
 
 
 def test_grid_edits_are_saved_and_invalid_drafts_are_retained(tmp_path):
@@ -47,7 +48,7 @@ def test_grid_edits_are_saved_and_invalid_drafts_are_retained(tmp_path):
 
 
 def test_solve_results_become_stale_after_edit(monkeypatch):
-    def fake_solve(raw, settings):
+    def fake_solve(raw, settings, *, on_trial=None):
         project = project_from_raw(raw)
         solution = NaiveStrategy().solve(
             expand(project, test_fit=settings.test_fit), project.options
@@ -74,6 +75,37 @@ def test_solve_results_become_stale_after_edit(monkeypatch):
             await user.should_see("Out of date")
             export_button = user.find(marker="export-pdf").elements.pop()
             assert isinstance(export_button, ui.button) and not export_button.enabled
+
+    asyncio.run(exercise())
+
+
+def test_parameter_search_requires_explicit_application(monkeypatch, tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text((REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text())
+
+    def fake_solve(raw, settings, *, on_trial):
+        project = project_from_raw(raw)
+        solution = NaiveStrategy().solve(expand(project), project.options)
+        nominal = Trial({"len": 605}, project, solution, 4, 0, 0, "sheets")
+        best = Trial({"len": 590}, project, solution, 2, 0, 0, "sheets")
+        on_trial(1, 4)
+        return RunResult(project, solution, OptimizeResult(best, nominal, 4, 4))
+
+    async def confirm(_message):
+        return True
+
+    monkeypatch.setattr(app, "run_project", fake_solve)
+    monkeypatch.setattr(app, "_confirm", confirm)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="run-solver").click()
+            await user.should_see("Search comparison")
+            assert ProjectDocument.open(path).raw()["param"]["len"]["value"] == 605
+            user.find(marker="apply-parameter-values").click()
+            await user.should_see("Out of date")
+            assert ProjectDocument.open(path).raw()["param"]["len"]["value"] == 590
 
     asyncio.run(exercise())
 

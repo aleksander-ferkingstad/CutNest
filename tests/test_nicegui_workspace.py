@@ -6,10 +6,12 @@ pytest.importorskip("tomlkit")
 
 from cutnest.loader import ProjectError
 from cutnest.nicegui.document import ProjectDocument
-from cutnest.nicegui.workspace import Workspace
+from cutnest.nicegui.solve import RunOptions, RunResult
+from cutnest.nicegui.workspace import SavedResult, Workspace
+from cutnest.params import OptimizeResult, Trial
 from cutnest.units import to_mm
 
-from .conftest import REPO_ROOT, SAMPLE_CUTLIST
+from .conftest import REPO_ROOT, SAMPLE_CUTLIST, NaiveStrategy
 
 
 def test_valid_edit_is_saved_without_discarding_other_fields(tmp_path):
@@ -23,6 +25,32 @@ def test_valid_edit_is_saved_without_discarding_other_fields(tmp_path):
     assert saved["assembly"]["60cm-cabinet"]["parts"][0]["id"] == 1
     assert saved["stock"] == before["stock"]
     assert workspace.status.startswith("Saved")
+
+
+def test_apply_parameter_values_converts_units_and_rejects_stale_results(tmp_path):
+    from cutnest.expand import expand
+
+    path = tmp_path / "project.toml"
+    path.write_text((REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text())
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.change_units("inch")
+    project = workspace.validate()
+    solution = NaiveStrategy().solve(expand(project), project.options)
+    nominal = Trial({"len": 605}, project, solution, 4, 0, 0, "sheets")
+    best = Trial({"len": 590}, project, solution, 2, 0, 0, "sheets")
+    outcome = OptimizeResult(best, nominal, 4, 4)
+    settings = RunOptions(optimize_dimensions=True)
+    workspace.result = SavedResult(
+        RunResult(project, solution, outcome), workspace.document.text, settings
+    )
+
+    workspace.apply_parameter_values(settings)
+    saved = ProjectDocument.open(path)
+    assert saved.raw()["param"]["len"]["value"] == pytest.approx(590 / 25.4)
+    assert saved.raw()["assembly"]["panel"]["parts"][0]["length"] == "param.len"
+    assert saved.validate().param["len"].value == pytest.approx(590)
+    with pytest.raises(ValueError, match="current project"):
+        workspace.apply_parameter_values(settings)
 
 
 def test_invalid_edit_stays_in_draft_without_changing_file(tmp_path):

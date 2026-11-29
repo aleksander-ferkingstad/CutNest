@@ -5,6 +5,9 @@
 **Status:** implementation started. An experimental parallel desktop preview
 supports a subset of editing, solving, and exports; it has not passed the
 feasibility and feature-parity gates below.
+The preview reports parameter-search progress and compares nominal and selected
+values. Applying selected values requires confirmation and leaves the previous
+result stale when the project changes.
 
 ## 1. Purpose and boundaries
 

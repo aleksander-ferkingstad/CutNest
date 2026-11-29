@@ -60,16 +60,20 @@ def test_parameter_search_uses_normalized_input_and_run_options(monkeypatch):
 
     monkeypatch.setattr(solve, "optimize_params", fake_optimize)
     monkeypatch.setattr(solve, "solve", fake_solve)
+    progress = []
     result = solve.run_project(
         raw,
         solve.RunOptions(
             optimize_dimensions=True, max_trials=17, test_fit=True, prototype_first=True
         ),
+        on_trial=lambda index, total: progress.append((index, total)),
     )
     assert calls["normalized"]["param"]["len"]["value"] == pytest.approx(605 * 25.4)
     assert calls["normalized"]["assembly"]["panel"]["parts"][0]["length"] == "param.len"
     assert calls["max_trials"] == 17
     assert calls["test_fit"] and calls["prototype_first"]
+    calls["on_trial"](1, 4)
+    assert progress == [(1, 4)]
     assert result.parameter_result is not None
     assert raw == original
 
