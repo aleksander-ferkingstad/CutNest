@@ -151,3 +151,27 @@ def test_assembly_edits_preserve_parts_and_invalid_drafts(tmp_path):
             assert ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"] == saved
 
     asyncio.run(exercise())
+
+
+def test_parameter_editor_adds_and_saves_a_parameter(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="add-param").click()
+            name = user.find(marker="param-id").elements.pop()
+            assert isinstance(name, ui.input)
+            name.set_value("depth")
+            user.find(marker="confirm-add-param").click()
+            await user.should_see("Unsaved:")
+            for field, value in (("value", "600"), ("min", "580"), ("max", "620")):
+                user.find(marker="param-grid").trigger(
+                    "cellValueChanged",
+                    {"data": {"_param_id": "depth"}, "colId": field, "newValue": value},
+                )
+            await user.should_see("Saved to")
+            assert ProjectDocument.open(path).raw()["param"]["depth"]["value"] == 600
+
+    asyncio.run(exercise())

@@ -18,7 +18,13 @@ from cutnest.model import Options
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.export import ExportKind, export_result
 from cutnest.nicegui.solve import RunOptions, run_project
-from cutnest.nicegui.workspace import PART_FIELDS, STOCK_FIELDS, SavedResult, Workspace
+from cutnest.nicegui.workspace import (
+    PARAM_FIELDS,
+    PART_FIELDS,
+    STOCK_FIELDS,
+    SavedResult,
+    Workspace,
+)
 from cutnest.params import ParamError
 from cutnest.render.pdf import render_figures
 from cutnest.units import fmt_length, from_mm
@@ -226,11 +232,13 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
     def changed(event: GenericEventArguments, *, section: str) -> None:
         data = event.args["data"]
         field = event.args["colId"]
-        allowed = STOCK_FIELDS if section == "stock" else PART_FIELDS
+        allowed = {"stock": STOCK_FIELDS, "part": PART_FIELDS, "param": PARAM_FIELDS}[section]
         if field not in allowed:
             return
         if section == "stock":
             path = ("stock", data["_stock_id"], field)
+        elif section == "param":
+            path = ("param", data["_param_id"], field)
         else:
             path = ("assembly", data["_assembly_id"], "parts", data["_index"], field)
         workspace.edit_cell(path, event.args["newValue"])
@@ -298,6 +306,81 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         with ui.row():
             ui.button("Duplicate stock", on_click=add_stock)
             ui.button("Delete selected stock", on_click=delete_stock)
+
+        ui.label("Parameters").classes("text-h6")
+        ui.label("Use param.<ID> in a part dimension. Leave step blank for the default of 5 mm.")
+        params = [{"_param_id": name, **row} for name, row in raw.get("param", {}).items()]
+        param_grid = (
+            ui.aggrid(
+                {
+                    "columnDefs": [
+                        {"field": "_param_id", "headerName": "ID"},
+                        *[
+                            {
+                                "field": field,
+                                "headerName": f"{label} ({units})",
+                                "editable": True,
+                                "cellDataType": False,
+                            }
+                            for field, label in (
+                                ("value", "Nominal"),
+                                ("min", "Minimum"),
+                                ("max", "Maximum"),
+                                ("step", "Step (optional)"),
+                            )
+                        ],
+                    ],
+                    "rowData": params,
+                    "rowSelection": {"mode": "singleRow"},
+                    "stopEditingWhenCellsLoseFocus": True,
+                }
+            )
+            .classes("w-full h-48")
+            .on(
+                "cellValueChanged",
+                lambda event: changed(event, section="param"),
+                ["data", "colId", "newValue"],
+            )
+            .mark("param-grid")
+        )
+
+        def add_param() -> None:
+            with ui.dialog() as dialog, ui.card():
+                ui.label("Add parameter").classes("text-h6")
+                name = ui.input("Parameter ID").mark("param-id")
+
+                def add() -> None:
+                    try:
+                        workspace.add_param(name.value or "")
+                    except ValueError as error:
+                        ui.notify(str(error), type="negative")
+                        return
+                    dialog.close()
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.delete)
+                    ui.button("Add", on_click=add).mark("confirm-add-param")
+            dialog.open()
+
+        async def delete_param() -> None:
+            row = await param_grid.get_selected_row()
+            if not row:
+                ui.notify("Select a parameter row first.", type="warning")
+                return
+            param_id = row["_param_id"]
+            if await _confirm(
+                f"Delete parameter {param_id}? Parts that reference it will become invalid."
+            ):
+                workspace.delete_param(param_id)
+                update_status()
+                editor.refresh()
+
+        with ui.row():
+            ui.button("Add parameter", on_click=add_param).mark("add-param")
+            ui.button("Delete selected parameter", on_click=delete_param)
 
         assemblies = raw.get("assembly", {})
         if not assemblies:

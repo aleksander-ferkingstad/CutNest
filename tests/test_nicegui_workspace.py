@@ -8,7 +8,7 @@ from cutnest.loader import ProjectError
 from cutnest.nicegui.document import ProjectDocument
 from cutnest.nicegui.workspace import Workspace
 
-from .conftest import SAMPLE_CUTLIST
+from .conftest import REPO_ROOT, SAMPLE_CUTLIST
 
 
 def test_valid_edit_is_saved_without_discarding_other_fields(tmp_path):
@@ -130,3 +130,62 @@ def test_editing_legacy_minimum_replaces_alias(tmp_path):
     options = ProjectDocument.open(path).raw()["options"]
     assert options["min_reusable_side"] == 150.0
     assert "min_offcut_to_track" not in options
+
+
+def test_parameter_edits_preserve_references_and_invalid_drafts(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text((REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text())
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.edit_cell(("param", "len", "value"), "600")
+    saved = ProjectDocument.open(path).raw()
+    assert saved["param"]["len"]["value"] == 600
+    assert saved["assembly"]["panel"]["parts"][0]["length"] == "param.len"
+    assert "# nominal:" in path.read_text()
+    workspace.edit_cell(("param", "len", "min"), "700")
+    assert workspace.status.startswith("Unsaved:")
+    assert ProjectDocument.open(path).raw() == saved
+    workspace.edit_cell(("param", "len", "min"), "580")
+    workspace.edit_cell(("param", "len", "step"), "")
+    assert "step" not in ProjectDocument.open(path).raw()["param"]["len"]
+
+
+def test_add_parameter_prevents_overwrites_and_preserves_incomplete_draft(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+    workspace = Workspace(ProjectDocument.open(path))
+    with pytest.raises(ValueError, match="Enter"):
+        workspace.add_param(" ")
+    workspace.add_param("depth")
+    with pytest.raises(ValueError, match="already exists"):
+        workspace.add_param("depth")
+    assert path.read_text() == original
+    assert workspace.status.startswith("Unsaved:")
+    for field, value in (("value", "600"), ("min", "580"), ("max", "620")):
+        workspace.edit_cell(("param", "depth", field), value)
+    assert ProjectDocument.open(path).raw()["param"]["depth"] == {
+        "value": 600,
+        "min": 580,
+        "max": 620,
+    }
+
+
+def test_deleting_referenced_parameter_does_not_save_invalid_project(tmp_path):
+    path = tmp_path / "project.toml"
+    original = (REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text()
+    path.write_text(original)
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.delete_param("len")
+    assert workspace.status.startswith("Unsaved:")
+    assert path.read_text() == original
+
+
+def test_parameter_fields_accept_fractional_inches(tmp_path):
+    source = (REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text()
+    path = tmp_path / "project.toml"
+    path.write_text(source.replace('units = "mm"', 'units = "inch"'))
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.edit_cell(("param", "len", "step"), "1/2")
+    saved = ProjectDocument.open(path)
+    assert saved.raw()["param"]["len"]["step"] == "1/2"
+    assert saved.validate().param["len"].step == pytest.approx(12.7)

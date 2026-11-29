@@ -35,6 +35,7 @@ parts = [{ name = "side", length = 600, width = 300, quantity = 2 }]
 
 STOCK_FIELDS = frozenset({"material", "length", "width", "thickness", "quantity", "grain", "cost"})
 PART_FIELDS = frozenset({"id", "name", "length", "width", "quantity", "stock", "grain"})
+PARAM_FIELDS = frozenset({"value", "min", "max", "step"})
 DIM_FIELDS = frozenset({"length", "width", "thickness"})
 OPTIONAL_FIELDS = frozenset({"id", "grain", "cost", "stock"})
 
@@ -94,6 +95,13 @@ class Workspace:
 
     def edit_cell(self, path: tuple[str | int, ...], value: Any) -> None:
         field = path[-1]
+        if path[0] == "param" and field in PARAM_FIELDS:
+            if field == "step" and (value is None or not str(value).strip()):
+                self.document.remove_value(path)
+            else:
+                self.document.set_value(path, coerce_dim(value))
+            self.autosave()
+            return
         if field in OPTIONAL_FIELDS and (
             value is None or (isinstance(value, str) and not value.strip())
         ):
@@ -154,6 +162,21 @@ class Workspace:
 
     def delete_stock(self, stock_id: str) -> None:
         del self.document.document["stock"][stock_id]
+        self.autosave()
+
+    def add_param(self, param_id: str) -> None:
+        param_id = param_id.strip()
+        if not param_id:
+            raise ValueError("Enter a parameter ID.")
+        if param_id in self.document.raw().get("param", {}):
+            raise ValueError(f"Parameter {param_id!r} already exists.")
+        if "param" not in self.document.document:
+            self.document.document["param"] = tomlkit.table()
+        self.document.document["param"][param_id] = {"value": "", "min": "", "max": ""}
+        self.autosave()
+
+    def delete_param(self, param_id: str) -> None:
+        del self.document.document["param"][param_id]
         self.autosave()
 
     def save_as(self, path: Path, *, overwrite: bool = False) -> None:
