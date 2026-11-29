@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import tomlkit
 
@@ -96,6 +96,14 @@ class Workspace:
 
     def edit_cell(self, path: tuple[str | int, ...], value: Any) -> None:
         field = path[-1]
+        if (
+            path[0] == "offcut"
+            and field == "quantity"
+            and (value is None or not str(value).strip())
+        ):
+            self.document.remove_value(path)
+            self.autosave()
+            return
         if path[0] == "param" and field in PARAM_FIELDS:
             if field == "step" and (value is None or not str(value).strip()):
                 self.document.remove_value(path)
@@ -167,6 +175,38 @@ class Workspace:
 
     def delete_stock(self, stock_id: str) -> None:
         del self.document.document["stock"][stock_id]
+        self.autosave()
+
+    def create_inventory(self, section: Literal["stock", "offcut"], item_id: str) -> None:
+        item_id = item_id.strip()
+        if not item_id:
+            raise ValueError("Enter an inventory ID.")
+        raw = self.document.raw()
+        if item_id in raw.get("stock", {}) or item_id in raw.get("offcut", {}):
+            raise ValueError(f"Inventory ID {item_id!r} already exists.")
+        if section not in self.document.document:
+            self.document.document[section] = tomlkit.table()
+        self.document.document[section][item_id] = {
+            "material": "",
+            "length": "",
+            "width": "",
+            "thickness": "",
+            "quantity": 1,
+        }
+        self.autosave()
+
+    def duplicate_offcut(self, offcut_id: str) -> None:
+        raw = self.document.raw()
+        number = 1
+        while f"offcut{number}" in raw.get("stock", {}) or f"offcut{number}" in raw["offcut"]:
+            number += 1
+        self.document.document["offcut"][f"offcut{number}"] = copy.deepcopy(
+            raw["offcut"][offcut_id]
+        )
+        self.autosave()
+
+    def delete_offcut(self, offcut_id: str) -> None:
+        del self.document.document["offcut"][offcut_id]
         self.autosave()
 
     def add_param(self, param_id: str) -> None:

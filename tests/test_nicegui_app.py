@@ -243,3 +243,35 @@ def test_new_and_reload_preserve_or_discard_draft_only_with_confirmation(tmp_pat
             assert path.read_text() == original
 
     asyncio.run(exercise())
+
+
+def test_offcut_grid_creates_inventory_without_overwriting_stock(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    initial_stock = ProjectDocument.open(path).raw()["stock"]
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="add-offcut").click()
+            name = user.find(marker="inventory-id").elements.pop()
+            assert isinstance(name, ui.input)
+            name.set_value("scrap")
+            user.find(marker="confirm-add-inventory").click()
+            await user.should_see("Unsaved:")
+            for field, value in (
+                ("material", "plywood"),
+                ("length", "500"),
+                ("width", "400"),
+                ("thickness", "18"),
+            ):
+                user.find(marker="offcut-grid").trigger(
+                    "cellValueChanged",
+                    {"data": {"_offcut_id": "scrap"}, "colId": field, "newValue": value},
+                )
+            await user.should_see("Saved to")
+            saved = ProjectDocument.open(path)
+            assert saved.raw()["stock"] == initial_stock
+            assert saved.validate().stock["scrap"].is_offcut
+
+    asyncio.run(exercise())

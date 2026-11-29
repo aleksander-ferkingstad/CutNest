@@ -222,3 +222,43 @@ def test_banding_catalog_and_part_edges_preserve_other_data(tmp_path):
     workspace.delete_banding("oak")
     assert workspace.status.startswith("Unsaved:")
     assert path.read_text() == before_delete
+
+
+def test_offcut_edits_preserve_inventory_and_default_quantity(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text((REPO_ROOT / "benchmarks" / "projects" / "offcut-reuse.toml").read_text())
+    workspace = Workspace(ProjectDocument.open(path))
+    before = workspace.document.raw()
+    workspace.edit_cell(("offcut", "scrap-a", "length"), "800")
+    workspace.edit_cell(("offcut", "scrap-a", "quantity"), "")
+    saved = ProjectDocument.open(path)
+    assert saved.raw()["offcut"]["scrap-a"]["length"] == 800
+    assert "quantity" not in saved.raw()["offcut"]["scrap-a"]
+    assert saved.validate().stock["scrap-a"].quantity == 1
+    assert saved.raw()["stock"] == before["stock"]
+    workspace.duplicate_offcut("scrap-a")
+    assert "offcut1" in ProjectDocument.open(path).raw()["offcut"]
+
+
+def test_new_stock_and_offcuts_cannot_collide_and_save_only_when_valid(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+    workspace = Workspace(ProjectDocument.open(path))
+    with pytest.raises(ValueError, match="already exists"):
+        workspace.create_inventory("offcut", "plywood-18mm")
+    workspace.create_inventory("offcut", "scrap")
+    assert workspace.status.startswith("Unsaved:")
+    assert path.read_text() == original
+    with pytest.raises(ValueError, match="already exists"):
+        workspace.create_inventory("stock", "scrap")
+    for field, value in (
+        ("material", "plywood"),
+        ("length", "500"),
+        ("width", "400"),
+        ("thickness", "18"),
+    ):
+        workspace.edit_cell(("offcut", "scrap", field), value)
+    assert ProjectDocument.open(path).validate().stock["scrap"].is_offcut
+    workspace.delete_offcut("scrap")
+    assert "scrap" not in ProjectDocument.open(path).raw().get("offcut", {})

@@ -293,6 +293,7 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         field = event.args["colId"]
         allowed = {
             "stock": STOCK_FIELDS,
+            "offcut": STOCK_FIELDS - {"cost"},
             "part": PART_FIELDS,
             "param": PARAM_FIELDS,
             "banding": BANDING_FIELDS,
@@ -301,6 +302,8 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
             return
         if section == "stock":
             path = ("stock", data["_stock_id"], field)
+        elif section == "offcut":
+            path = ("offcut", data["_offcut_id"], field)
         elif section == "param":
             path = ("param", data["_param_id"], field)
         elif section == "banding":
@@ -325,12 +328,23 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     "columnDefs": [
                         {"field": "_stock_id", "headerName": "ID"},
                         {"field": "material", "editable": True},
-                        {"field": "length", "headerName": f"Length ({units})", "editable": True},
-                        {"field": "width", "headerName": f"Width ({units})", "editable": True},
+                        {
+                            "field": "length",
+                            "headerName": f"Length ({units})",
+                            "editable": True,
+                            "cellDataType": False,
+                        },
+                        {
+                            "field": "width",
+                            "headerName": f"Width ({units})",
+                            "editable": True,
+                            "cellDataType": False,
+                        },
                         {
                             "field": "thickness",
                             "headerName": f"Thickness ({units})",
                             "editable": True,
+                            "cellDataType": False,
                         },
                         {"field": "quantity", "editable": True},
                         {"field": "grain", "editable": True},
@@ -369,9 +383,102 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                 update_status()
                 editor.refresh()
 
+        def create_inventory(section: str) -> None:
+            with ui.dialog() as dialog, ui.card():
+                label = "stock" if section == "stock" else "offcut"
+                ui.label(f"Add {label}").classes("text-h6")
+                name = ui.input("Inventory ID").mark("inventory-id")
+
+                def add() -> None:
+                    try:
+                        if section == "stock":
+                            workspace.create_inventory("stock", name.value or "")
+                        else:
+                            workspace.create_inventory("offcut", name.value or "")
+                    except ValueError as error:
+                        ui.notify(str(error), type="negative")
+                        return
+                    dialog.close()
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.delete)
+                    ui.button("Add", on_click=add).mark("confirm-add-inventory")
+            dialog.open()
+
         with ui.row():
+            ui.button("Add stock", on_click=lambda: create_inventory("stock")).mark("add-stock")
             ui.button("Duplicate stock", on_click=add_stock)
             ui.button("Delete selected stock", on_click=delete_stock)
+
+        ui.label("Reclaimed offcuts").classes("text-h6")
+        ui.label("Offcuts are limited, free inventory; an entered cost does not affect solving.")
+        offcuts = [{"_offcut_id": name, **row} for name, row in raw.get("offcut", {}).items()]
+        offcut_grid = (
+            ui.aggrid(
+                {
+                    "columnDefs": [
+                        {"field": "_offcut_id", "headerName": "ID"},
+                        {"field": "material", "editable": True},
+                        *[
+                            {
+                                "field": field,
+                                "headerName": f"{label} ({units})",
+                                "editable": True,
+                                "cellDataType": False,
+                            }
+                            for field, label in (
+                                ("length", "Length"),
+                                ("width", "Width"),
+                                ("thickness", "Thickness"),
+                            )
+                        ],
+                        {
+                            "field": "quantity",
+                            "headerName": "Quantity (default 1)",
+                            "editable": True,
+                        },
+                        {"field": "grain", "editable": True},
+                    ],
+                    "rowData": offcuts,
+                    "rowSelection": {"mode": "singleRow"},
+                    "stopEditingWhenCellsLoseFocus": True,
+                }
+            )
+            .classes("w-full h-48")
+            .on(
+                "cellValueChanged",
+                lambda event: changed(event, section="offcut"),
+                ["data", "colId", "newValue"],
+            )
+            .mark("offcut-grid")
+        )
+
+        async def duplicate_offcut() -> None:
+            row = await offcut_grid.get_selected_row()
+            if not row:
+                ui.notify("Select an offcut row first.", type="warning")
+                return
+            workspace.duplicate_offcut(row["_offcut_id"])
+            update_status()
+            editor.refresh()
+
+        async def delete_offcut() -> None:
+            row = await offcut_grid.get_selected_row()
+            if not row:
+                ui.notify("Select an offcut row first.", type="warning")
+                return
+            if await _confirm(f"Delete offcut {row['_offcut_id']}?"):
+                workspace.delete_offcut(row["_offcut_id"])
+                update_status()
+                editor.refresh()
+
+        with ui.row():
+            ui.button("Add offcut", on_click=lambda: create_inventory("offcut")).mark("add-offcut")
+            ui.button("Duplicate selected offcut", on_click=duplicate_offcut)
+            ui.button("Delete selected offcut", on_click=delete_offcut)
 
         ui.label("Parameters").classes("text-h6")
         ui.label("Use param.<ID> in a part dimension. Leave step blank for the default of 5 mm.")
@@ -589,8 +696,18 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     "columnDefs": [
                         {"field": "id", "headerName": "ID (optional)", "editable": True},
                         {"field": "name", "editable": True},
-                        {"field": "length", "headerName": f"Length ({units})", "editable": True},
-                        {"field": "width", "headerName": f"Width ({units})", "editable": True},
+                        {
+                            "field": "length",
+                            "headerName": f"Length ({units})",
+                            "editable": True,
+                            "cellDataType": False,
+                        },
+                        {
+                            "field": "width",
+                            "headerName": f"Width ({units})",
+                            "editable": True,
+                            "cellDataType": False,
+                        },
                         {"field": "quantity", "editable": True},
                         {"field": "stock", "headerName": "Material override", "editable": True},
                         {"field": "grain", "editable": True},
