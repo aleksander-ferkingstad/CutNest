@@ -23,6 +23,7 @@ def main() -> None:
         from cutnest.nicegui.access import LocalAccess
         from cutnest.nicegui.app import create_page
         from cutnest.nicegui.document import ProjectDocument
+        from cutnest.nicegui.recovery import RecoveryStore, recovery_dir
     except ModuleNotFoundError as error:
         if error.name not in {"nicegui", "tomlkit", "webview"}:
             raise
@@ -39,7 +40,7 @@ def main() -> None:
 
     @ui.page("/")
     def index() -> None:
-        create_page(args.project, desktop=not args.browser)
+        create_page(args.project, desktop=not args.browser, recovery=RecoveryStore(recovery_dir()))
 
     url = f"http://127.0.0.1:{port}/?token={token}"
     if args.browser:

@@ -21,6 +21,7 @@ from cutnest.model import Options
 from cutnest.nicegui.bulk import FIELDS, ImportPreview, parse_table, preview_parts
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.export import ExportKind, export_result
+from cutnest.nicegui.recovery import RecoveryBusyError, RecoveryStore
 from cutnest.nicegui.solve import RunOptions, checked_grid_size, result_metrics, run_project
 from cutnest.nicegui.workspace import (
     BANDING_FIELDS,
@@ -46,9 +47,14 @@ async def _confirm(message: str) -> bool:
     return bool(result)
 
 
-def create_page(initial_path: Path | None, *, desktop: bool) -> None:
+def create_page(
+    initial_path: Path | None, *, desktop: bool, recovery: RecoveryStore | None = None
+) -> None:
     """Create one independent editing session."""
-    workspace = Workspace(ProjectDocument.open(initial_path) if initial_path else None)
+    workspace = Workspace(
+        ProjectDocument.open(initial_path) if initial_path else None, recovery=recovery
+    )
+    ui.context.client.on_delete(workspace.release_recovery)
     if initial_path:
         workspace.status = f"Opened {workspace.document.path}"
     selected_assembly = next(iter(workspace.document.raw().get("assembly", {})), None)
@@ -71,7 +77,13 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
             return
         if workspace.document.dirty and not await _confirm("Discard the current unsaved draft?"):
             return
-        workspace.replace(Workspace().document)
+        try:
+            workspace.replace(Workspace().document)
+        except OSError as error:
+            ui.notify(
+                f"Could not discard recovery draft: {error}", type="negative", multi_line=True
+            )
+            return
         selected_assembly = next(iter(workspace.document.raw().get("assembly", {})), None)
         update_status()
         editor.refresh()
@@ -92,7 +104,13 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         except (OSError, UnicodeError, TOMLKitError, ProjectError) as error:
             ui.notify(f"Could not reload project: {error}", type="negative", multi_line=True)
             return
-        workspace.replace(document)
+        try:
+            workspace.replace(document)
+        except OSError as error:
+            ui.notify(
+                f"Could not discard recovery draft: {error}", type="negative", multi_line=True
+            )
+            return
         selected_assembly = next(iter(document.raw().get("assembly", {})), None)
         update_status()
         editor.refresh()
@@ -142,7 +160,13 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
             ui.notify(f"Could not open project: {error}", type="negative", multi_line=True)
             return
         nonlocal selected_assembly
-        workspace.replace(document)
+        try:
+            workspace.replace(document)
+        except OSError as error:
+            ui.notify(
+                f"Could not discard recovery draft: {error}", type="negative", multi_line=True
+            )
+            return
         selected_assembly = next(iter(document.raw().get("assembly", {})), None)
         update_status()
         editor.refresh()
@@ -168,6 +192,80 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         except (ProjectError, OSError) as error:
             ui.notify(f"Could not save project: {error}", type="negative", multi_line=True)
         update_status()
+
+    def recover_draft() -> None:
+        if recovery is None:
+            ui.notify("Draft recovery is not available.", type="warning")
+            return
+        store = recovery
+        try:
+            records = store.list()
+        except (OSError, ValueError) as error:
+            ui.notify(f"Could not list recovery drafts: {error}", type="negative", multi_line=True)
+            return
+        if not records:
+            ui.notify("No recovery drafts were found.", type="info")
+            return
+        with ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl"):
+            ui.label("Recover draft").classes("text-h6")
+            ui.label("Recovered drafts open as unsaved copies and never overwrite their source.")
+            for record in records:
+                source = record.source or "Untitled project"
+                with ui.row().classes("items-center"):
+                    ui.label(f"{source} — {record.updated}")
+
+                    async def restore(record_id: str = record.id, name: str = source) -> None:
+                        nonlocal selected_assembly
+                        if workspace.running:
+                            ui.notify("Wait for optimization to finish.", type="warning")
+                            return
+                        message = f"Restore the draft from {name} as an unsaved copy?"
+                        if workspace.document.dirty:
+                            message += " The current unsaved draft will be discarded."
+                        if not await _confirm(message):
+                            return
+                        try:
+                            workspace.restore_recovery(record_id)
+                        except (OSError, ValueError, TOMLKitError, RecoveryBusyError) as error:
+                            ui.notify(
+                                f"Could not restore draft: {error}",
+                                type="negative",
+                                multi_line=True,
+                            )
+                            return
+                        selected_assembly = next(
+                            iter(workspace.document.raw().get("assembly", {})), None
+                        )
+                        dialog.delete()
+                        update_status()
+                        editor.refresh()
+
+                    ui.button("Restore", on_click=restore).mark(f"restore-{record.id}")
+
+                    async def discard(record_id: str = record.id, name: str = source) -> None:
+                        if not await _confirm(
+                            f"Permanently discard the recovery draft from {name}?"
+                        ):
+                            return
+                        try:
+                            lease = store.claim(record_id)
+                            try:
+                                lease.clear()
+                            finally:
+                                lease.close()
+                        except (OSError, ValueError, RecoveryBusyError) as error:
+                            ui.notify(
+                                f"Could not discard draft: {error}",
+                                type="negative",
+                                multi_line=True,
+                            )
+                            return
+                        ui.notify("Recovery draft discarded.", type="info")
+                        dialog.delete()
+
+                    ui.button("Discard", on_click=discard).mark(f"discard-{record.id}")
+            ui.button("Close", on_click=dialog.delete)
+        dialog.open()
 
     def edit_source() -> None:
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-5xl"):
@@ -331,14 +429,29 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         ui.button("Save", on_click=save_project, icon="save").mark("save-project")
         ui.button("Save as", on_click=save_as, icon="save")
         ui.button("Reload", on_click=reload_project, icon="refresh").mark("reload-project")
+        if recovery is not None:
+            ui.button("Recover draft", on_click=recover_draft).mark("recover-draft")
         ui.button("Project name", on_click=edit_project).mark("edit-project")
         ui.button("Convert units", on_click=convert_units).mark("convert-units")
         ui.button("Edit TOML", on_click=edit_source, icon="code")
         ui.button("Solver settings", on_click=edit_options, icon="tune").mark("solver-settings")
         ui.label("Preview: advanced project editing is not ready.")
-    ui.label("Closing the window discards any unsaved draft. Check the save status first.").classes(
-        "text-warning"
-    )
+    if recovery is not None:
+        ui.label(
+            "Committed unsaved edits are kept for recovery when possible. "
+            "An active, uncommitted edit can still be lost when closing."
+        ).classes("text-warning")
+        try:
+            if recovery.list():
+                ui.label("Recovery drafts are available; use Recover draft to inspect them.")
+        except (OSError, ValueError) as error:
+            ui.notify(
+                f"Could not inspect recovery drafts: {error}", type="negative", multi_line=True
+            )
+    else:
+        ui.label(
+            "Closing the window discards any unsaved draft. Check the save status first."
+        ).classes("text-warning")
 
     def changed(event: GenericEventArguments, *, section: str) -> None:
         data = event.args["data"]

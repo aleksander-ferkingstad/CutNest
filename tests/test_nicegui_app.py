@@ -19,6 +19,7 @@ from cutnest.gui.core import project_from_raw
 from cutnest.nicegui import app
 from cutnest.nicegui.app import create_page
 from cutnest.nicegui.document import ProjectDocument
+from cutnest.nicegui.recovery import RecoveryStore
 from cutnest.nicegui.solve import RunResult
 from cutnest.params import OptimizeResult, Trial
 
@@ -44,6 +45,67 @@ def test_grid_edits_are_saved_and_invalid_drafts_are_retained(tmp_path):
             )
             await user.should_see("Unsaved:")
             assert ProjectDocument.open(path).raw()["stock"]["plywood-18mm"]["length"] == 2500
+
+    asyncio.run(exercise())
+
+
+def test_recover_draft_from_editor(monkeypatch, tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+    store = RecoveryStore(tmp_path / "recovery")
+    document = ProjectDocument.open(path)
+    document.set_value(("stock", "plywood-18mm", "length"), -1)
+    lease = store.create()
+    lease.write(document.text, str(path))
+    record_id = lease.id
+    lease.close()
+
+    async def confirm(_message):
+        return True
+
+    monkeypatch.setattr(app, "_confirm", confirm)
+
+    async def exercise():
+        async with user_simulation(
+            lambda: create_page(path, desktop=False, recovery=store)
+        ) as user:
+            await user.open("/")
+            await user.should_see("Recovery drafts are available")
+            user.find(marker="recover-draft").click()
+            await user.should_see("Recovered drafts open as unsaved copies")
+            user.find(marker=f"restore-{record_id}").click()
+            await user.should_see("Recovered unsaved draft")
+            assert path.read_text() == original
+            assert store.list()[0].text == document.text
+
+    asyncio.run(exercise())
+
+
+def test_recovery_discard_requires_confirmation_and_preserves_live_drafts(monkeypatch, tmp_path):
+    store = RecoveryStore(tmp_path / "recovery")
+    lease = store.create()
+    lease.write(SAMPLE_CUTLIST.read_text(), "unfinished")
+    record_id = lease.id
+
+    async def confirm(_message):
+        return True
+
+    monkeypatch.setattr(app, "_confirm", confirm)
+
+    async def exercise():
+        async with user_simulation(
+            lambda: create_page(None, desktop=False, recovery=store)
+        ) as user:
+            await user.open("/")
+            user.find(marker="recover-draft").click()
+            user.find(marker=f"discard-{record_id}").click()
+            await user.should_see("Could not discard draft")
+            assert len(store.list()) == 1
+            lease.close()
+            user.find(marker=f"discard-{record_id}").click()
+            await user.should_see("Recovery draft discarded.")
+            assert store.list() == []
 
     asyncio.run(exercise())
 

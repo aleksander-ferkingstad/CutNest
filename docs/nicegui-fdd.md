@@ -15,6 +15,15 @@ Stock, offcut, parameter, and banding IDs can be renamed; parameter references
 and part-edge banding assignments follow their renamed definitions.
 Parts can be imported from UTF-8 CSV files or pasted tab-separated tables.
 The preview maps columns and checks each row before an explicit import.
+Committed unsaved edits are kept in local recovery snapshots when possible,
+with private directory and file permissions on POSIX; failures are reported in
+the save status. The recovery dialog identifies
+the source and time and asks before restoring a draft as an unsaved copy or
+discarding it. Active drafts are locked against other windows, and snapshots are
+removed after a successful save or explicit replacement. An edit still active in
+an input or grid is not necessarily captured. Recovery does not provide the
+planned native close confirmation, and Windows locking and permissions have not
+been verified.
 On macOS, both real PackingSolver modes, parameter search, and PDF/CSV/DXF
 exports have been smoke-tested; the isolated repository suite passed with those
 binaries. Native close safety and cross-platform desktop gates remain open.

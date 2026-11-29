@@ -9,11 +9,13 @@ from pathlib import Path
 from typing import Any, Literal
 
 import tomlkit
+from tomlkit.exceptions import TOMLKitError
 
 from cutnest.gui.core import coerce_dim
 from cutnest.loader import ProjectError
 from cutnest.model import Project
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
+from cutnest.nicegui.recovery import RecoveryBusyError, RecoveryLease, RecoveryStore
 from cutnest.nicegui.solve import ResultMetrics, RunOptions, RunResult
 from cutnest.units import _DIMENSION_KEYS, MM_PER_INCH, _is_scalar_measure, from_mm, parse_measure
 
@@ -82,16 +84,83 @@ class SavedResult:
 class Workspace:
     """Keep edits, save status, and solved snapshots together."""
 
-    def __init__(self, document: ProjectDocument | None = None) -> None:
+    def __init__(
+        self, document: ProjectDocument | None = None, *, recovery: RecoveryStore | None = None
+    ) -> None:
         self.document = document or ProjectDocument.from_text(SAMPLE)
         self.status = "Unsaved — choose a location to save this project."
         self.result: SavedResult | None = None
         self.running = False
+        self.recovery = recovery
+        self._lease: RecoveryLease | None = None
+        self._recovery_source = str(self.document.path) if self.document.path else None
 
     def replace(self, document: ProjectDocument) -> None:
+        if self._lease is not None:
+            self._lease.clear()
+            self.release_recovery()
         self.document = document
         self.result = None
+        self._recovery_source = str(document.path) if document.path else None
         self.status = f"Opened {document.path}" if document.path else "Unsaved project"
+
+    def release_recovery(self) -> None:
+        if self._lease is not None:
+            lease, self._lease = self._lease, None
+            lease.close()
+
+    def restore_recovery(self, record_id: str) -> None:
+        if self.recovery is None:
+            raise ValueError("Draft recovery is not available.")
+        lease = self.recovery.claim(record_id)
+        try:
+            record = lease.read()
+            candidate = ProjectDocument.from_text(record.text)
+            raw = candidate.raw()
+            project = raw.get("project")
+            if not isinstance(project, dict) or not isinstance(project.get("name"), str):
+                raise ValueError("Recovery draft does not contain an editable project.")
+            if not isinstance(raw.get("assembly", {}), dict) or not isinstance(
+                raw.get("stock", {}), dict
+            ):
+                raise ValueError("Recovery draft does not contain editable tables.")
+            for section in ("stock", "offcut", "param", "banding", "assembly"):
+                entries = raw.get(section, {})
+                if not isinstance(entries, dict) or any(
+                    not isinstance(entry, dict) for entry in entries.values()
+                ):
+                    raise ValueError(f"Recovery draft has an invalid {section} table.")
+            for assembly in raw.get("assembly", {}).values():
+                parts = assembly.get("parts")
+                if not isinstance(parts, list) or any(not isinstance(part, dict) for part in parts):
+                    raise ValueError("Recovery draft has an invalid parts list.")
+            self.replace(candidate)
+        except (OSError, ValueError, TOMLKitError):
+            lease.close()
+            raise
+        self._lease = lease
+        self._recovery_source = record.source
+        self.status = "Recovered unsaved draft — choose Save As to save it."
+
+    def _write_recovery(self) -> str | None:
+        if self.recovery is None:
+            return None
+        try:
+            if self._lease is None:
+                self._lease = self.recovery.create()
+            self._lease.write(self.document.text, self._recovery_source)
+        except (OSError, RecoveryBusyError) as error:
+            return str(error)
+        return None
+
+    def _clear_recovery(self) -> str | None:
+        if self._lease is None:
+            return None
+        try:
+            self._lease.clear()
+        except OSError as error:
+            return str(error)
+        return None
 
     def replace_text(self, text: str) -> None:
         candidate = ProjectDocument(tomlkit.parse(text))
@@ -178,16 +247,24 @@ class Workspace:
         self.autosave()
 
     def autosave(self) -> None:
+        recovery_error = self._write_recovery()
         try:
             self.validate()
             if self.document.path is None:
                 self.status = "Unsaved — choose a location to save this project."
-                return
-            self.document.save()
+            else:
+                self.document.save()
         except (ProjectError, OSError, SaveConflictError) as error:
             self.status = f"Unsaved: {error}"
         else:
-            self.status = f"Saved to {self.document.path}"
+            if self.document.path is not None:
+                self.status = f"Saved to {self.document.path}"
+                recovery_error = self._clear_recovery()
+                if recovery_error:
+                    self.status += f" — could not remove recovery copy: {recovery_error}"
+                return
+        if recovery_error:
+            self.status += f" — draft recovery unavailable: {recovery_error}"
 
     def add_part(self, assembly_id: str) -> None:
         parts = self.document.document["assembly"][assembly_id]["parts"]
@@ -401,17 +478,25 @@ class Workspace:
     def save_as(self, path: Path, *, overwrite: bool = False) -> None:
         self.validate()
         self.document.save(path, overwrite=overwrite)
+        self._recovery_source = str(self.document.path)
         self.status = f"Saved to {self.document.path}"
+        if error := self._clear_recovery():
+            self.status += f" — could not remove recovery copy: {error}"
 
     def overwrite(self, path: Path, expected_current: bytes | None) -> None:
         self.validate()
         self.document.save(path, overwrite=True, expected_current=expected_current)
+        self._recovery_source = str(self.document.path)
         self.status = f"Saved to {self.document.path}"
+        if error := self._clear_recovery():
+            self.status += f" — could not remove recovery copy: {error}"
 
     def save(self) -> None:
         self.validate()
         self.document.save()
         self.status = f"Saved to {self.document.path}"
+        if error := self._clear_recovery():
+            self.status += f" — could not remove recovery copy: {error}"
 
     def validate(self) -> Project:
         project = self.document.validate()
