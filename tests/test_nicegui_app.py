@@ -115,3 +115,39 @@ def test_solver_settings_use_source_units_without_writing_defaults(tmp_path):
     document = ProjectDocument.open(path)
     assert document.validate().options.kerf == pytest.approx(3.175)
     assert document.raw()["options"] == {**before, "kerf": "1/8"}
+
+
+def test_assembly_edits_preserve_parts_and_invalid_drafts(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    before = ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="edit-assembly").click()
+            quantity = user.find(marker="assembly-quantity").elements.pop()
+            assert isinstance(quantity, ui.input)
+            quantity.set_value("4")
+            material = user.find(marker="assembly-material").elements.pop()
+            assert isinstance(material, ui.input)
+            material.set_value("plywood | hardboard")
+            user.find(marker="assembly-prototype").click()
+            user.find(marker="apply-assembly").click()
+            await user.should_see("Saved to")
+            saved = ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]
+            assert saved == {
+                **before,
+                "quantity": 4,
+                "stock": "plywood | hardboard",
+                "prototype": True,
+            }
+            user.find(marker="edit-assembly").click()
+            quantity = user.find(marker="assembly-quantity").elements.pop()
+            assert isinstance(quantity, ui.input)
+            quantity.set_value("0")
+            user.find(marker="apply-assembly").click()
+            await user.should_see("Unsaved:")
+            assert ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"] == saved
+
+    asyncio.run(exercise())

@@ -119,11 +119,12 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     ui.notify(f"Cannot apply project: {error}", type="negative", multi_line=True)
                     return
                 dialog.close()
+                dialog.delete()
                 update_status()
                 editor.refresh()
 
             with ui.row():
-                ui.button("Cancel", on_click=dialog.close)
+                ui.button("Cancel", on_click=dialog.delete)
                 ui.button("Apply", on_click=apply_source)
         dialog.open()
 
@@ -204,10 +205,11 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     changes[field] = value
                 workspace.edit_options(changes)
                 dialog.close()
+                dialog.delete()
                 update_status()
 
             with ui.row():
-                ui.button("Cancel", on_click=dialog.close)
+                ui.button("Cancel", on_click=dialog.delete)
                 ui.button("Apply", on_click=apply_options).mark("apply-options")
         dialog.open()
 
@@ -315,6 +317,51 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
             label="Assembly",
             on_change=choose_assembly,
         )
+
+        def edit_assembly() -> None:
+            assert selected_assembly is not None
+            assembly_id = selected_assembly
+            assembly = assemblies[assembly_id]
+            with ui.dialog() as dialog, ui.card().classes("w-full max-w-xl"):
+                ui.label(f"Edit assembly: {assembly_id}").classes("text-h6")
+                ui.label(
+                    "Separate compatible material names with |. Part quantities are per assembly."
+                )
+                material = (
+                    ui.input("Default material (optional)", value=assembly.get("stock", ""))
+                    .classes("w-full")
+                    .mark("assembly-material")
+                )
+                quantity = ui.input("Assembly quantity", value=str(assembly.get("quantity", 1)))
+                quantity.mark("assembly-quantity")
+                prototype_flag = ui.checkbox(
+                    "Mark as prototype", value=assembly.get("prototype", False)
+                ).mark("assembly-prototype")
+                initial = (material.value, quantity.value, prototype_flag.value)
+
+                def apply_assembly() -> None:
+                    changes = {}
+                    if material.value != initial[0]:
+                        changes["stock"] = (material.value or "").strip()
+                    if quantity.value != initial[1]:
+                        try:
+                            changes["quantity"] = int((quantity.value or "").strip())
+                        except ValueError:
+                            changes["quantity"] = (quantity.value or "").strip()
+                    if prototype_flag.value != initial[2]:
+                        changes["prototype"] = prototype_flag.value
+                    workspace.edit_assembly(assembly_id, changes)
+                    dialog.close()
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.delete)
+                    ui.button("Apply", on_click=apply_assembly).mark("apply-assembly")
+            dialog.open()
+
+        ui.button("Edit assembly", on_click=edit_assembly).mark("edit-assembly")
         ui.label("Part quantities are per assembly.")
         parts = [
             {"_assembly_id": selected_assembly, "_index": index, **part}

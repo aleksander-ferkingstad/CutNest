@@ -81,6 +81,17 @@ class Workspace:
                 self.document.set_value(path, value)
         self.autosave()
 
+    def edit_assembly(self, assembly_id: str, changes: dict[str, Any]) -> None:
+        if not changes:
+            return
+        for field, value in changes.items():
+            path = ("assembly", assembly_id, field)
+            if field == "stock" and not value.strip():
+                self.document.remove_value(path)
+            else:
+                self.document.set_value(path, value)
+        self.autosave()
+
     def edit_cell(self, path: tuple[str | int, ...], value: Any) -> None:
         field = path[-1]
         if field in OPTIONAL_FIELDS and (
