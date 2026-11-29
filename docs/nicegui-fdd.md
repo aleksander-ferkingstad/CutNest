@@ -19,7 +19,8 @@ The preview maps columns and checks each row before an explicit import.
 Project-section links provide shortcuts through the editor, and adding a part
 does not recreate the grid while a previous cell edit is being delivered.
 Other editor actions can still refresh the grid; commit active edits with Enter
-before taking another action.
+before taking another action. The TOML editor refuses to apply an outdated
+snapshot if another edit arrives while it is open.
 Committed unsaved edits are kept in local recovery snapshots when possible,
 with private directory and file permissions on POSIX; failures are reported in
 the save status. The recovery dialog identifies

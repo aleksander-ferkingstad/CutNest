@@ -81,6 +81,34 @@ def test_adding_part_keeps_grid_available_for_in_flight_edit(tmp_path):
     asyncio.run(exercise())
 
 
+def test_toml_editor_does_not_overwrite_an_intervening_grid_edit(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find("Edit TOML").click()
+            await user.should_see("Edit project TOML")
+            textarea = user.find(marker="toml-source").elements.pop()
+            assert isinstance(textarea, ui.textarea)
+            textarea.set_value(original.replace("kitchen-cabinets", "edited-name"))
+            user.find(marker="stock-grid").trigger(
+                "cellValueChanged",
+                {"data": {"_stock_id": "plywood-18mm"}, "colId": "length", "newValue": "2500"},
+            )
+            await user.should_see("Saved to")
+            user.find(marker="apply-toml-source").click()
+            await user.should_see("The project changed while this editor was open")
+            saved = ProjectDocument.open(path).raw()
+            assert saved["stock"]["plywood-18mm"]["length"] == 2500
+            assert saved["project"]["name"] == "kitchen-cabinets"
+            assert "edited-name" in textarea.value
+
+    asyncio.run(exercise())
+
+
 def test_recover_draft_from_editor(monkeypatch, tmp_path):
     path = tmp_path / "project.toml"
     original = SAMPLE_CUTLIST.read_text()

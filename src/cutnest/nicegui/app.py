@@ -285,16 +285,25 @@ def create_page(
         dialog.open()
 
     def edit_source() -> None:
+        original = workspace.document.text
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-5xl"):
             ui.label("Edit project TOML").classes("text-h6")
             ui.label(
                 "Changing units here does not convert measurements. "
                 "Invalid changes are not applied."
             )
-            source = ui.textarea(value=workspace.document.text).classes("w-full")
+            source = ui.textarea(value=original).classes("w-full").mark("toml-source")
             source.props("rows=24")
 
             def apply_source() -> None:
+                if workspace.document.text != original:
+                    ui.notify(
+                        "The project changed while this editor was open. "
+                        "Copy your edits, then reopen the TOML editor.",
+                        type="negative",
+                        multi_line=True,
+                    )
+                    return
                 try:
                     workspace.replace_text(source.value or "")
                 except (TOMLKitError, ProjectError) as error:
@@ -307,7 +316,7 @@ def create_page(
 
             with ui.row():
                 ui.button("Cancel", on_click=dialog.delete)
-                ui.button("Apply", on_click=apply_source)
+                ui.button("Apply", on_click=apply_source).mark("apply-toml-source")
         dialog.open()
 
     def edit_project() -> None:
