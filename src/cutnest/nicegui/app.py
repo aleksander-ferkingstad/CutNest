@@ -1,0 +1,484 @@
+"""Experimental NiceGUI desktop workspace."""
+
+from __future__ import annotations
+
+import base64
+import io
+from dataclasses import replace
+from pathlib import Path
+
+import webview
+from nicegui import app, run, ui
+from nicegui.events import GenericEventArguments
+from tomlkit.exceptions import TOMLKitError
+
+from cutnest.gui.core import EngineUnavailable
+from cutnest.loader import ProjectError
+from cutnest.nicegui.document import ProjectDocument, SaveConflictError
+from cutnest.nicegui.export import ExportKind, export_result
+from cutnest.nicegui.solve import RunOptions, run_project
+from cutnest.nicegui.workspace import PART_FIELDS, STOCK_FIELDS, SavedResult, Workspace
+from cutnest.params import ParamError
+from cutnest.render.pdf import render_figures
+from cutnest.units import fmt_length
+
+
+async def _confirm(message: str) -> bool:
+    with ui.dialog() as dialog, ui.card():
+        ui.label(message)
+        with ui.row():
+            ui.button("Cancel", on_click=lambda: dialog.submit(False))
+            ui.button("Continue", on_click=lambda: dialog.submit(True))
+    return bool(await dialog)
+
+
+def create_page(initial_path: Path | None, *, desktop: bool) -> None:
+    """Create one independent editing session."""
+    workspace = Workspace(ProjectDocument.open(initial_path) if initial_path else None)
+    if initial_path:
+        workspace.status = f"Opened {workspace.document.path}"
+    selected_assembly = next(iter(workspace.document.raw().get("assembly", {})), None)
+    sheet_index = 0
+    ui.page_title("CutNest — NiceGUI preview")
+
+    with ui.header().classes("items-center justify-between"):
+        ui.label("CutNest · NiceGUI preview").classes("text-h6")
+        status = ui.label(workspace.status)
+
+    def update_status() -> None:
+        status.set_text(workspace.status)
+        results.refresh()
+
+    async def open_project() -> None:
+        if not desktop or app.native.main_window is None:
+            ui.notify("The file picker requires the desktop window.", type="warning")
+            return
+        if workspace.running:
+            ui.notify("Wait for the current optimization to finish.", type="warning")
+            return
+        if workspace.document.dirty and not await _confirm("Discard the current unsaved draft?"):
+            return
+        files = await app.native.main_window.create_file_dialog(
+            file_types=("TOML files (*.toml)", "All files (*.*)")
+        )
+        if not files:
+            return
+        try:
+            document = ProjectDocument.open(Path(files[0]))
+        except (OSError, UnicodeError, TOMLKitError, ProjectError) as error:
+            ui.notify(f"Could not open project: {error}", type="negative", multi_line=True)
+            return
+        nonlocal selected_assembly
+        workspace.replace(document)
+        selected_assembly = next(iter(document.raw().get("assembly", {})), None)
+        update_status()
+        editor.refresh()
+
+    async def save_as() -> None:
+        if not desktop or app.native.main_window is None:
+            ui.notify("The file picker requires the desktop window.", type="warning")
+            return
+        files = await app.native.main_window.create_file_dialog(
+            dialog_type=webview.FileDialog.SAVE,
+            save_filename=workspace.document.path.name
+            if workspace.document.path
+            else "cutlist.toml",
+            file_types=("TOML files (*.toml)",),
+        )
+        if not files:
+            return
+        path = Path(files[0])
+        try:
+            workspace.save_as(path)
+        except SaveConflictError:
+            if not await _confirm(f"Overwrite {path}?"):
+                return
+            try:
+                workspace.save_as(path, overwrite=True)
+            except (ProjectError, OSError, SaveConflictError) as error:
+                ui.notify(f"Could not save project: {error}", type="negative", multi_line=True)
+        except (ProjectError, OSError) as error:
+            ui.notify(f"Could not save project: {error}", type="negative", multi_line=True)
+        update_status()
+
+    def edit_source() -> None:
+        with ui.dialog() as dialog, ui.card().classes("w-full max-w-5xl"):
+            ui.label("Edit project TOML").classes("text-h6")
+            ui.label(
+                "Changing units here does not convert measurements. "
+                "Invalid changes are not applied."
+            )
+            source = ui.textarea(value=workspace.document.text).classes("w-full")
+            source.props("rows=24")
+
+            def apply_source() -> None:
+                try:
+                    workspace.replace_text(source.value or "")
+                except (TOMLKitError, ProjectError) as error:
+                    ui.notify(f"Cannot apply project: {error}", type="negative", multi_line=True)
+                    return
+                dialog.close()
+                update_status()
+                editor.refresh()
+
+            with ui.row():
+                ui.button("Cancel", on_click=dialog.close)
+                ui.button("Apply", on_click=apply_source)
+        dialog.open()
+
+    with ui.row().classes("w-full items-center"):
+        ui.button("Open project", on_click=open_project, icon="folder_open")
+        ui.button("Save as", on_click=save_as, icon="save")
+        ui.button("Edit TOML", on_click=edit_source, icon="code")
+        ui.label("Preview: advanced project editing is not ready.")
+    ui.label("Closing the window discards any unsaved draft. Check the save status first.").classes(
+        "text-warning"
+    )
+
+    def changed(event: GenericEventArguments, *, section: str) -> None:
+        data = event.args["data"]
+        field = event.args["colId"]
+        allowed = STOCK_FIELDS if section == "stock" else PART_FIELDS
+        if field not in allowed:
+            return
+        if section == "stock":
+            path = ("stock", data["_stock_id"], field)
+        else:
+            path = ("assembly", data["_assembly_id"], "parts", data["_index"], field)
+        workspace.edit_cell(path, event.args["newValue"])
+        update_status()
+
+    @ui.refreshable
+    def editor() -> None:
+        nonlocal selected_assembly
+        raw = workspace.document.raw()
+        units = raw["project"].get("units", "mm")
+        ui.label(f"{raw['project']['name']} · {units}").classes("text-h6")
+        ui.label("Edits to a saved project are validated and saved automatically.")
+        ui.label("Stock").classes("text-h6")
+        stocks = [{"_stock_id": name, **row} for name, row in raw.get("stock", {}).items()]
+        stock_grid = (
+            ui.aggrid(
+                {
+                    "columnDefs": [
+                        {"field": "_stock_id", "headerName": "ID"},
+                        {"field": "material", "editable": True},
+                        {"field": "length", "headerName": f"Length ({units})", "editable": True},
+                        {"field": "width", "headerName": f"Width ({units})", "editable": True},
+                        {
+                            "field": "thickness",
+                            "headerName": f"Thickness ({units})",
+                            "editable": True,
+                        },
+                        {"field": "quantity", "editable": True},
+                        {"field": "grain", "editable": True},
+                        {"field": "cost", "headerName": "Cost/sheet", "editable": True},
+                    ],
+                    "rowData": stocks,
+                    "rowSelection": {"mode": "singleRow"},
+                    "stopEditingWhenCellsLoseFocus": True,
+                }
+            )
+            .classes("w-full h-64")
+            .on(
+                "cellValueChanged",
+                lambda event: changed(event, section="stock"),
+                ["data", "colId", "newValue"],
+            )
+            .mark("stock-grid")
+        )
+
+        async def add_stock() -> None:
+            row = await stock_grid.get_selected_row()
+            if not row:
+                ui.notify("Select a stock row first.", type="warning")
+                return
+            workspace.add_stock(row["_stock_id"])
+            update_status()
+            editor.refresh()
+
+        async def delete_stock() -> None:
+            row = await stock_grid.get_selected_row()
+            if not row:
+                ui.notify("Select a stock row first.", type="warning")
+                return
+            if await _confirm(f"Delete stock {row['_stock_id']}?"):
+                workspace.delete_stock(row["_stock_id"])
+                update_status()
+                editor.refresh()
+
+        with ui.row():
+            ui.button("Duplicate stock", on_click=add_stock)
+            ui.button("Delete selected stock", on_click=delete_stock)
+
+        assemblies = raw.get("assembly", {})
+        if not assemblies:
+            ui.label("No assemblies in this project.")
+            return
+        if selected_assembly not in assemblies:
+            selected_assembly = next(iter(assemblies))
+
+        def choose_assembly(event) -> None:
+            nonlocal selected_assembly
+            selected_assembly = event.value
+            editor.refresh()
+
+        ui.select(
+            list(assemblies),
+            value=selected_assembly,
+            label="Assembly",
+            on_change=choose_assembly,
+        )
+        ui.label("Part quantities are per assembly.")
+        parts = [
+            {"_assembly_id": selected_assembly, "_index": index, **part}
+            for index, part in enumerate(assemblies[selected_assembly].get("parts", []))
+        ]
+        part_grid = (
+            ui.aggrid(
+                {
+                    "columnDefs": [
+                        {"field": "id", "headerName": "ID (optional)", "editable": True},
+                        {"field": "name", "editable": True},
+                        {"field": "length", "headerName": f"Length ({units})", "editable": True},
+                        {"field": "width", "headerName": f"Width ({units})", "editable": True},
+                        {"field": "quantity", "editable": True},
+                        {"field": "stock", "headerName": "Material override", "editable": True},
+                        {"field": "grain", "editable": True},
+                    ],
+                    "rowData": parts,
+                    "rowSelection": {"mode": "singleRow"},
+                    "stopEditingWhenCellsLoseFocus": True,
+                }
+            )
+            .classes("w-full h-80")
+            .on(
+                "cellValueChanged",
+                lambda event: changed(event, section="part"),
+                ["data", "colId", "newValue"],
+            )
+            .mark("parts-grid")
+        )
+
+        def add_part() -> None:
+            assert selected_assembly is not None
+            workspace.add_part(selected_assembly)
+            update_status()
+            editor.refresh()
+
+        async def delete_part() -> None:
+            row = await part_grid.get_selected_row()
+            if not row:
+                ui.notify("Select a part row first.", type="warning")
+                return
+            if await _confirm(f"Delete part {row['name']}?"):
+                workspace.delete_part(row["_assembly_id"], row["_index"])
+                update_status()
+                editor.refresh()
+
+        with ui.row():
+            ui.button("Add part", on_click=add_part)
+            ui.button("Delete selected part", on_click=delete_part)
+
+    with ui.tabs().classes("w-full") as tabs:
+        project_tab = ui.tab("Project")
+        results_tab = ui.tab("Results")
+    with ui.tab_panels(tabs, value=project_tab).classes("w-full"):
+        with ui.tab_panel(project_tab):
+            editor()
+        with ui.tab_panel(results_tab):
+            test_fit = ui.checkbox("Test fit")
+            prototype = ui.checkbox("Prototype first")
+            parameter_search = ui.checkbox("Optimize parameters")
+            trials = ui.number("Maximum parameter combinations", value=2000, min=1, step=1)
+
+            def settings() -> RunOptions:
+                if trials.value is None or trials.value < 1 or not float(trials.value).is_integer():
+                    raise ValueError("Maximum parameter combinations must be a positive integer")
+                return RunOptions(
+                    test_fit=bool(test_fit.value),
+                    prototype_first=bool(prototype.value),
+                    optimize_dimensions=bool(parameter_search.value),
+                    max_trials=int(trials.value),
+                )
+
+            def result_is_current() -> bool:
+                try:
+                    return workspace.result_is_current(settings())
+                except ValueError:
+                    return False
+
+            async def export(kind: ExportKind) -> None:
+                saved = workspace.result
+                if saved is None or not result_is_current():
+                    ui.notify("Optimize the current project before exporting.", type="warning")
+                    return
+                if not desktop or app.native.main_window is None:
+                    ui.notify("Export requires the desktop window.", type="warning")
+                    return
+                if saved.result.solution.unplaced and not await _confirm(
+                    "Some parts are unplaced. Export this incomplete plan?"
+                ):
+                    return
+                extension = {"pdf": "pdf", "csv": "csv", "dxf": "zip"}[kind]
+                files = await app.native.main_window.create_file_dialog(
+                    dialog_type=webview.FileDialog.SAVE,
+                    save_filename=f"cutnest-{kind}.{extension}",
+                    file_types=(f"{extension.upper()} files (*.{extension})",),
+                )
+                if not files:
+                    return
+                path = Path(files[0])
+                if not path.suffix:
+                    path = path.with_suffix(f".{extension}")
+                if path.suffix.lower() != f".{extension}":
+                    ui.notify(f"Choose a .{extension} file.", type="negative")
+                    return
+                if workspace.document.path and path.resolve() == workspace.document.path:
+                    ui.notify("The export cannot overwrite the open project.", type="negative")
+                    return
+                try:
+                    existing = path.read_bytes() if path.exists() else None
+                    if existing is not None and not await _confirm(f"Overwrite {path}?"):
+                        return
+                    if not result_is_current() or workspace.result is not saved:
+                        ui.notify(
+                            "The result changed. Optimize again before exporting.", type="warning"
+                        )
+                        return
+                    written = await run.io_bound(
+                        export_result, saved.result, path, kind, expected=existing
+                    )
+                except (OSError, ValueError, SaveConflictError) as error:
+                    ui.notify(f"Export failed: {error}", type="negative", multi_line=True)
+                else:
+                    if written is None:
+                        ui.notify("Export did not complete.", type="negative")
+                    elif not result_is_current():
+                        ui.notify(
+                            "Exported an earlier revision; the project has since changed.",
+                            type="warning",
+                        )
+                    else:
+                        ui.notify(f"Exported {path}", type="positive")
+
+            @ui.refreshable
+            def results() -> None:
+                nonlocal sheet_index
+                if workspace.running:
+                    ui.label("Optimizing… Cancellation is not available in this preview.")
+                elif workspace.result is None:
+                    ui.label("Optimize to view a cutting plan.")
+                else:
+                    saved = workspace.result
+                    current = result_is_current()
+                    if not current:
+                        ui.label("Out of date — optimize again.").classes("text-negative")
+                    solution = saved.result.solution
+                    project = saved.result.project
+                    stats = solution.stats(stocks=project.stock)
+                    ui.label(
+                        f"{stats['sheets_used']} sheets · {stats['parts_placed']} placed · "
+                        f"{stats['parts_unplaced']} unplaced · "
+                        f"{stats['total_yield'] * 100:.1f}% yield"
+                    ).classes("text-h6")
+                    if solution.unplaced:
+                        ui.label("Some parts were not placed.").classes("text-negative")
+                    if saved.result.parameter_result:
+                        ui.label(
+                            f"Selected parameter values (mm): "
+                            f"{saved.result.parameter_result.best.values}"
+                        )
+                    with ui.row():
+                        ui.button("Export PDF", on_click=lambda: export("pdf")).set_enabled(
+                            current
+                        ).mark("export-pdf")
+                        ui.button("Export CSV", on_click=lambda: export("csv")).set_enabled(current)
+                        ui.button("Export DXF zip", on_click=lambda: export("dxf")).set_enabled(
+                            current
+                        )
+                    ui.label("DXF uses millimetres and is not a CNC toolpath.")
+                    if solution.sheets:
+                        sheet_index = min(sheet_index, len(solution.sheets) - 1)
+                        sheet = solution.sheets[sheet_index]
+                        figures = render_figures(
+                            replace(solution, sheets=(sheet,)),
+                            project,
+                            for_screen=True,
+                            include_summary=False,
+                        )
+                        buffer = io.BytesIO()
+                        figures[0].savefig(buffer, format="png", dpi=120, bbox_inches="tight")
+                        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+                        ui.image(f"data:image/png;base64,{encoded}").classes("w-full")
+                        ui.label(
+                            f"Sheet {sheet_index + 1} of {len(solution.sheets)} · {sheet.stock_id}"
+                        )
+
+                        def move_sheet(offset: int) -> None:
+                            nonlocal sheet_index
+                            sheet_index += offset
+                            results.refresh()
+
+                        with ui.row():
+                            ui.button(
+                                "Previous sheet", on_click=lambda: move_sheet(-1)
+                            ).set_enabled(sheet_index > 0)
+                            ui.button("Next sheet", on_click=lambda: move_sheet(1)).set_enabled(
+                                sheet_index + 1 < len(solution.sheets)
+                            )
+                        units = project.project.units
+                        ui.table(
+                            row_key="_index",
+                            columns=[
+                                {"name": "assembly", "label": "Assembly", "field": "assembly"},
+                                {"name": "part", "label": "Part", "field": "part"},
+                                {"name": "length", "label": f"Length ({units})", "field": "length"},
+                                {"name": "width", "label": f"Width ({units})", "field": "width"},
+                                {"name": "rotated", "label": "Rotated", "field": "rotated"},
+                            ],
+                            rows=[
+                                {
+                                    "_index": index,
+                                    "assembly": placement.instance.assembly_id,
+                                    "part": placement.instance.part_name,
+                                    "length": fmt_length(placement.length, units),
+                                    "width": fmt_length(placement.width, units),
+                                    "rotated": "Yes" if placement.rotated else "No",
+                                }
+                                for index, placement in enumerate(sheet.placements)
+                            ],
+                        ).classes("w-full")
+
+            async def optimize() -> None:
+                nonlocal sheet_index
+                if workspace.running:
+                    return
+                try:
+                    workspace.validate()
+                    run_settings = settings()
+                except (ProjectError, TypeError, ValueError) as error:
+                    ui.notify(f"Cannot optimize: {error}", type="negative", multi_line=True)
+                    return
+                text = workspace.document.text
+                raw = workspace.document.raw()
+                workspace.running = True
+                results.refresh()
+                try:
+                    result = await run.io_bound(run_project, raw, run_settings)
+                except (ProjectError, EngineUnavailable, ParamError, OSError, ValueError) as error:
+                    ui.notify(f"Optimization failed: {error}", type="negative", multi_line=True)
+                else:
+                    if result is None:
+                        ui.notify("Optimization did not complete.", type="negative")
+                    else:
+                        workspace.result = SavedResult(result, text, run_settings)
+                        sheet_index = 0
+                finally:
+                    workspace.running = False
+                    results.refresh()
+
+            for control in (test_fit, prototype, parameter_search, trials):
+                control.on_value_change(lambda _: results.refresh())
+            ui.button("Optimize", on_click=optimize, icon="play_arrow").mark("run-solver")
+            results()

@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from cutnest.expand import expand
 from cutnest.model import Options, Param, Project
 from cutnest.pack.base import Solution
+from cutnest.pack.prototype import PrototypeFirstStrategy
 from cutnest.pack.registry import pool_for
 
 _PARAM_PREFIX = "param."
@@ -130,7 +131,14 @@ class Trial:
         return (self.unplaced, float(self.sheets), self.sheets, self.waste_area)
 
 
-def _evaluate(raw: dict[str, Any], values: dict[str, float], options: Options) -> Trial | None:
+def _evaluate(
+    raw: dict[str, Any],
+    values: dict[str, float],
+    options: Options,
+    *,
+    test_fit: bool,
+    prototype_first: bool,
+) -> Trial | None:
     """Resolve ``values`` into a project and pack it with the engine.
 
     Returns ``None`` when the combination is infeasible (a part no longer fits
@@ -141,11 +149,19 @@ def _evaluate(raw: dict[str, Any], values: dict[str, float], options: Options) -
     except ValidationError:
         return None
 
-    plan = expand(project)
+    plan = expand(project, test_fit=test_fit)
     pool = pool_for(options.cut_method)
     if not pool:
         return None
-    best = pool[0].solve(plan, options)
+    strategy = pool[0]
+    if prototype_first:
+        prototype_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
+        if prototype_ids:
+            best = PrototypeFirstStrategy(strategy, prototype_ids).solve(plan, options)
+        else:
+            best = strategy.solve(plan, options)
+    else:
+        best = strategy.solve(plan, options)
 
     total_area = sum(s.total_area for s in best.sheets)
     used_area = sum(s.used_area for s in best.sheets)
@@ -181,6 +197,8 @@ def optimize_params(
     *,
     max_trials: int,
     on_trial: Callable[[int, int], None] | None = None,
+    test_fit: bool = False,
+    prototype_first: bool = False,
 ) -> OptimizeResult:
     """Grid-search ``params`` for the dimensions that best meet the selected objective.
 
@@ -219,7 +237,9 @@ def optimize_params(
     # Round to match the grid's representation so the nominal point is
     # recognized during the sweep and evaluated exactly once.
     nominal_values = {name: round(float(p.value), 6) for name, p in params.items()}
-    nominal = _evaluate(raw, nominal_values, options)
+    nominal = _evaluate(
+        raw, nominal_values, options, test_fit=test_fit, prototype_first=prototype_first
+    )
     if nominal is None:
         raise ParamError("nominal (baseline) dimensions are infeasible")
 
@@ -229,7 +249,11 @@ def optimize_params(
         run += 1
         if on_trial is not None:
             on_trial(run, total)
-        trial = nominal if combo == nominal_values else _evaluate(raw, combo, options)
+        trial = (
+            nominal
+            if combo == nominal_values
+            else _evaluate(raw, combo, options, test_fit=test_fit, prototype_first=prototype_first)
+        )
         if trial is None:
             continue
         if trial.sort_key < best.sort_key:

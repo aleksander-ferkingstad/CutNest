@@ -41,6 +41,13 @@ dependencies = [
     "tqdm>=4.66",
 ]
 
+[project.optional-dependencies]
+nicegui = [
+    "nicegui>=3.19,<4",
+    "pywebview>=6",
+    "tomlkit>=0.13",
+]
+
 # Packing engine: CutNest shells out to the PackingSolver binary
 # (fontanf/packingsolver, MIT). It is resolved from $CUTNEST_PACKINGSOLVER_BIN
 # or a binary at cutnest/_bin/packingsolver_rectangleguillotine inside the
@@ -59,6 +66,7 @@ cutnest-bench = "cutnest.bench:main"
 cutnest-diff = "cutnest.diff:main"
 cutnest-install-packsolver = "cutnest.install_packsolver:main"
 cutnest-gui = "cutnest.gui.launch:main"
+cutnest-gui-nice = "cutnest.nicegui.launch:main"
 
 [build-system]
 requires = ["hatchling", "packaging"]

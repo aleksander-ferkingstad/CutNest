@@ -45,4 +45,33 @@ cutnest-gui path/to/project.toml # opens that file and auto-saves edits back to 
 
 The GUI needs the same PackingSolver binary the CLI uses — see [Install](install.md).
 
+## Experimental NiceGUI preview
+
+The NiceGUI desktop preview is separate from the existing Streamlit GUI. In a
+development checkout, install the optional dependencies and launch it with:
+
+```sh
+uv sync --extra nicegui
+uv run --extra nicegui cutnest-gui-nice
+uv run --extra nicegui cutnest-gui-nice path/to/project.toml
+```
+
+It currently supports opening a valid project, editing stock and part rows,
+adding parts, duplicating stock, and running the normal, test-fit,
+prototype-first, and parameter-search modes. The results view can navigate
+sheets and export PDF, CSV, or a ZIP of DXFs. Opening a project does not rewrite
+it; valid committed edits auto-save, with conflict detection. Invalid drafts
+remain in memory and do not overwrite the file.
+
+This is not yet a replacement for the Streamlit GUI: many project fields and
+workflows from the [functional design](nicegui-fdd.md) are not editable yet,
+there is no cancellation or draft recovery, and closing the window loses any
+unsaved draft. Desktop packaging and native file dialogs have not yet been
+verified on all supported platforms. Use a copy of important projects while
+testing.
+
+For browser-based development, `cutnest-gui-nice --browser` prints a local
+per-launch access URL. Native file dialogs and exports require the desktop mode.
+The preview still requires the appropriate PackingSolver binary.
+
 [Streamlit]: https://streamlit.io/

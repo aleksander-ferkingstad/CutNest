@@ -1,0 +1,153 @@
+"""State and safe edits for one NiceGUI window."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import tomlkit
+
+from cutnest.gui.core import coerce_dim
+from cutnest.loader import ProjectError
+from cutnest.model import Project
+from cutnest.nicegui.document import ProjectDocument, SaveConflictError
+from cutnest.nicegui.solve import RunOptions, RunResult
+
+SAMPLE = """\
+[project]
+name = "My project"
+units = "mm"
+
+[stock.ply18]
+material = "plywood"
+length = 2440
+width = 1220
+thickness = 18
+quantity = 10
+
+[assembly.cabinet]
+stock = "plywood"
+quantity = 1
+parts = [{ name = "side", length = 600, width = 300, quantity = 2 }]
+"""
+
+STOCK_FIELDS = frozenset({"material", "length", "width", "thickness", "quantity", "grain", "cost"})
+PART_FIELDS = frozenset({"id", "name", "length", "width", "quantity", "stock", "grain"})
+DIM_FIELDS = frozenset({"length", "width", "thickness"})
+OPTIONAL_FIELDS = frozenset({"id", "grain", "cost", "stock"})
+
+
+@dataclass(frozen=True)
+class SavedResult:
+    result: RunResult
+    document_text: str
+    settings: RunOptions
+
+
+class Workspace:
+    """Keep edits, save status, and solved snapshots together."""
+
+    def __init__(self, document: ProjectDocument | None = None) -> None:
+        self.document = document or ProjectDocument.from_text(SAMPLE)
+        self.status = "Unsaved — choose a location to save this project."
+        self.result: SavedResult | None = None
+        self.running = False
+
+    def replace(self, document: ProjectDocument) -> None:
+        self.document = document
+        self.result = None
+        self.status = f"Opened {document.path}" if document.path else "Unsaved project"
+
+    def replace_text(self, text: str) -> None:
+        candidate = ProjectDocument(tomlkit.parse(text))
+        Workspace(candidate).validate()
+        self.document.document = candidate.document
+        self.autosave()
+
+    def edit_cell(self, path: tuple[str | int, ...], value: Any) -> None:
+        field = path[-1]
+        if field in OPTIONAL_FIELDS and (
+            value is None or (isinstance(value, str) and not value.strip())
+        ):
+            self.document.remove_value(path)
+            self.autosave()
+            return
+        if field in DIM_FIELDS or field == "cost":
+            value = coerce_dim(value)
+        elif field in ("quantity", "id"):
+            try:
+                value = int(str(value).strip())
+            except ValueError:
+                value = str(value).strip()
+        else:
+            value = str(value).strip()
+        self.document.set_value(path, value)
+        self.autosave()
+
+    def autosave(self) -> None:
+        try:
+            self.validate()
+            if self.document.path is None:
+                self.status = "Unsaved — choose a location to save this project."
+                return
+            self.document.save()
+        except (ProjectError, OSError, SaveConflictError) as error:
+            self.status = f"Unsaved: {error}"
+        else:
+            self.status = f"Saved to {self.document.path}"
+
+    def add_part(self, assembly_id: str) -> None:
+        parts = self.document.document["assembly"][assembly_id]["parts"]
+        assembly = self.document.raw()["assembly"][assembly_id]
+        part = {"name": "", "length": "", "width": "", "quantity": 1}
+        if not assembly.get("stock") and assembly.get("parts"):
+            stock = assembly["parts"][0].get("stock")
+            if stock:
+                part["stock"] = stock
+        parts.append(part)
+        self.autosave()
+
+    def delete_part(self, assembly_id: str, index: int) -> None:
+        del self.document.document["assembly"][assembly_id]["parts"][index]
+        self.autosave()
+
+    def add_stock(self, stock_id: str) -> None:
+        stocks = self.document.document["stock"]
+        current = self.document.raw()["stock"]
+        number = 1
+        offcuts = self.document.raw().get("offcut", {})
+        while f"stock{number}" in current or f"stock{number}" in offcuts:
+            number += 1
+        stock = copy.deepcopy(current[stock_id])
+        stock.pop("id", None)
+        stock["quantity"] = 1
+        stocks[f"stock{number}"] = stock
+        self.autosave()
+
+    def delete_stock(self, stock_id: str) -> None:
+        del self.document.document["stock"][stock_id]
+        self.autosave()
+
+    def save_as(self, path: Path, *, overwrite: bool = False) -> None:
+        self.validate()
+        self.document.save(path, overwrite=overwrite)
+        self.status = f"Saved to {self.document.path}"
+
+    def validate(self) -> Project:
+        project = self.document.validate()
+        if not project.project.name.strip():
+            raise ProjectError("project: enter a name")
+        for assembly_id, assembly in project.assembly.items():
+            for index, part in enumerate(assembly.parts, 1):
+                if not part.name.strip():
+                    raise ProjectError(f"assembly {assembly_id!r}, part {index}: enter a name")
+        return project
+
+    def result_is_current(self, settings: RunOptions) -> bool:
+        return (
+            self.result is not None
+            and self.result.document_text == self.document.text
+            and self.result.settings == settings
+        )
