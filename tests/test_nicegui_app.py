@@ -275,3 +275,53 @@ def test_offcut_grid_creates_inventory_without_overwriting_stock(tmp_path):
             assert saved.validate().stock["scrap"].is_offcut
 
     asyncio.run(exercise())
+
+
+def test_assembly_can_be_added_as_an_incomplete_draft(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="add-assembly").click()
+            name = user.find(marker="new-assembly-id").elements.pop()
+            assert isinstance(name, ui.input)
+            name.set_value("new")
+            user.find(marker="apply-assembly-id").click()
+            await user.should_see("Unsaved:")
+            assert path.read_text() == original
+
+    asyncio.run(exercise())
+
+
+def test_oversize_dialog_saves_named_axes(tmp_path, monkeypatch):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+
+    async def selected_part(_grid):
+        return {"_assembly_id": "60cm-cabinet", "_index": 0}
+
+    monkeypatch.setattr(ui.aggrid, "get_selected_row", selected_part)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="edit-oversize").click()
+            await user.should_see(marker="oversize-mode")
+            mode = user.find(marker="oversize-mode").elements.pop()
+            length = user.find(marker="oversize-length").elements.pop()
+            width = user.find(marker="oversize-width").elements.pop()
+            assert isinstance(mode, ui.select)
+            assert isinstance(length, ui.input)
+            assert isinstance(width, ui.input)
+            mode.set_value("axes")
+            length.set_value("1")
+            width.set_value("2")
+            user.find(marker="apply-oversize").click()
+            await user.should_see("Saved to")
+            part = ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]["parts"][0]
+            assert part["oversize"] == {"length": 1.0, "width": 2.0}
+
+    asyncio.run(exercise())

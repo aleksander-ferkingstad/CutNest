@@ -262,3 +262,43 @@ def test_new_stock_and_offcuts_cannot_collide_and_save_only_when_valid(tmp_path)
     assert ProjectDocument.open(path).validate().stock["scrap"].is_offcut
     workspace.delete_offcut("scrap")
     assert "scrap" not in ProjectDocument.open(path).raw().get("offcut", {})
+
+
+def test_assembly_management_preserves_parts_and_rejects_duplicate_ids(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    workspace = Workspace(ProjectDocument.open(path))
+    original = workspace.document.raw()["assembly"]["60cm-cabinet"]
+    with pytest.raises(ValueError, match="already exists"):
+        workspace.rename_assembly("60cm-cabinet", "80cm-cabinet")
+    workspace.rename_assembly("60cm-cabinet", "custom")
+    saved = ProjectDocument.open(path).raw()["assembly"]
+    assert "60cm-cabinet" not in saved
+    assert saved["custom"] == original
+    workspace.duplicate_assembly("custom", "copy")
+    assert ProjectDocument.open(path).raw()["assembly"]["copy"] == original
+    workspace.duplicate_part("copy", 0)
+    parts = ProjectDocument.open(path).raw()["assembly"]["copy"]["parts"]
+    assert parts[-1] == {key: value for key, value in parts[0].items() if key != "id"}
+    workspace.delete_assembly("copy")
+    assert "copy" not in ProjectDocument.open(path).raw()["assembly"]
+    before_new = path.read_text()
+    workspace.add_assembly("new")
+    assert workspace.status.startswith("Unsaved:")
+    assert path.read_text() == before_new
+
+
+def test_part_oversize_keeps_shape_until_explicitly_changed(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.edit_part_oversize("60cm-cabinet", 0, 2.0)
+    part = ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]["parts"][0]
+    assert part["oversize"] == 2.0
+    workspace.edit_part_oversize("60cm-cabinet", 0, {"length": 1.0, "width": 2.0})
+    part = ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]["parts"][0]
+    assert part["oversize"] == {"length": 1.0, "width": 2.0}
+    workspace.edit_part_oversize("60cm-cabinet", 0, None)
+    assert (
+        "oversize" not in ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]["parts"][0]
+    )

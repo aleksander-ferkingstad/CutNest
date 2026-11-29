@@ -623,6 +623,44 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
             ui.button("Delete selected banding", on_click=delete_band)
 
         assemblies = raw.get("assembly", {})
+        ui.label("Assemblies and parts").classes("text-h6")
+
+        def assembly_id_dialog(action: str) -> None:
+            current_id = selected_assembly
+            with ui.dialog() as dialog, ui.card():
+                ui.label(f"{action.title()} assembly").classes("text-h6")
+                name = ui.input("Assembly ID", value=current_id if action == "rename" else "").mark(
+                    "new-assembly-id"
+                )
+
+                def apply() -> None:
+                    nonlocal selected_assembly
+                    new_id = (name.value or "").strip()
+                    try:
+                        if action == "add":
+                            workspace.add_assembly(new_id)
+                            selected_assembly = new_id
+                        elif action == "duplicate":
+                            assert current_id is not None
+                            workspace.duplicate_assembly(current_id, new_id)
+                            selected_assembly = new_id
+                        else:
+                            assert current_id is not None
+                            selected_assembly = workspace.rename_assembly(current_id, new_id)
+                    except ValueError as error:
+                        ui.notify(str(error), type="negative")
+                        return
+                    dialog.close()
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.delete)
+                    ui.button("Apply", on_click=apply).mark("apply-assembly-id")
+            dialog.open()
+
+        ui.button("Add assembly", on_click=lambda: assembly_id_dialog("add")).mark("add-assembly")
         if not assemblies:
             ui.label("No assemblies in this project.")
             return
@@ -684,7 +722,21 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     ui.button("Apply", on_click=apply_assembly).mark("apply-assembly")
             dialog.open()
 
-        ui.button("Edit assembly", on_click=edit_assembly).mark("edit-assembly")
+        async def delete_assembly() -> None:
+            nonlocal selected_assembly
+            assert selected_assembly is not None
+            assembly_id = selected_assembly
+            if await _confirm(f"Delete assembly {assembly_id} and all its parts?"):
+                workspace.delete_assembly(assembly_id)
+                selected_assembly = None
+                update_status()
+                editor.refresh()
+
+        with ui.row():
+            ui.button("Edit assembly", on_click=edit_assembly).mark("edit-assembly")
+            ui.button("Rename assembly", on_click=lambda: assembly_id_dialog("rename"))
+            ui.button("Duplicate assembly", on_click=lambda: assembly_id_dialog("duplicate"))
+            ui.button("Delete assembly", on_click=delete_assembly)
         ui.label("Part quantities are per assembly.")
         parts = [
             {"_assembly_id": selected_assembly, "_index": index, **part}
@@ -742,6 +794,68 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                 update_status()
                 editor.refresh()
 
+        async def duplicate_part() -> None:
+            row = await part_grid.get_selected_row()
+            if not row:
+                ui.notify("Select a part row first.", type="warning")
+                return
+            workspace.duplicate_part(row["_assembly_id"], row["_index"])
+            update_status()
+            editor.refresh()
+
+        async def edit_part_oversize() -> None:
+            row = await part_grid.get_selected_row()
+            if not row:
+                ui.notify("Select a part row first.", type="warning")
+                return
+            assembly_id, index = row["_assembly_id"], row["_index"]
+            part = workspace.document.raw()["assembly"][assembly_id]["parts"][index]
+            oversize = part.get("oversize")
+            mode = "axes" if isinstance(oversize, dict) else "none" if oversize is None else "same"
+            with ui.dialog() as dialog, ui.card():
+                ui.label(f"Oversize: {part.get('name', '')}").classes("text-h6")
+                ui.label("Extra cut size in each named axis.")
+                kind = ui.select(
+                    {"none": "None", "same": "Same on both axes", "axes": "Per axis"},
+                    label="Oversize",
+                    value=mode,
+                ).mark("oversize-mode")
+                same = ui.input(
+                    f"Same amount ({units})",
+                    value=str(oversize) if mode == "same" else "",
+                ).mark("oversize-same")
+                length = ui.input(
+                    f"Length ({units})",
+                    value=str(oversize.get("length", 0)) if isinstance(oversize, dict) else "",
+                ).mark("oversize-length")
+                width = ui.input(
+                    f"Width ({units})",
+                    value=str(oversize.get("width", 0)) if isinstance(oversize, dict) else "",
+                ).mark("oversize-width")
+                initial = (kind.value, same.value, length.value, width.value)
+
+                def apply_oversize() -> None:
+                    if (kind.value, same.value, length.value, width.value) != initial:
+                        if kind.value == "same":
+                            value = coerce_dim(same.value or "")
+                        elif kind.value == "axes":
+                            value = {
+                                "length": coerce_dim(length.value or ""),
+                                "width": coerce_dim(width.value or ""),
+                            }
+                        else:
+                            value = None
+                        workspace.edit_part_oversize(assembly_id, index, value)
+                    dialog.close()
+                    dialog.delete()
+                    update_status()
+                    editor.refresh()
+
+                with ui.row():
+                    ui.button("Cancel", on_click=dialog.delete)
+                    ui.button("Apply", on_click=apply_oversize).mark("apply-oversize")
+            dialog.open()
+
         async def edit_part_banding() -> None:
             row = await part_grid.get_selected_row()
             if not row:
@@ -785,7 +899,11 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
 
         with ui.row():
             ui.button("Add part", on_click=add_part)
+            ui.button("Duplicate selected part", on_click=duplicate_part)
             ui.button("Delete selected part", on_click=delete_part)
+            ui.button("Edit selected part oversize", on_click=edit_part_oversize).mark(
+                "edit-oversize"
+            )
             ui.button("Edit selected part banding", on_click=edit_part_banding).mark(
                 "edit-part-banding"
             )

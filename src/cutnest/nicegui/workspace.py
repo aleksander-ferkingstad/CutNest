@@ -160,6 +160,68 @@ class Workspace:
         del self.document.document["assembly"][assembly_id]["parts"][index]
         self.autosave()
 
+    def duplicate_part(self, assembly_id: str, index: int) -> None:
+        part = copy.deepcopy(self.document.raw()["assembly"][assembly_id]["parts"][index])
+        part.pop("id", None)
+        self.document.document["assembly"][assembly_id]["parts"].append(part)
+        self.autosave()
+
+    def edit_part_oversize(self, assembly_id: str, index: int, value: Any) -> None:
+        path = ("assembly", assembly_id, "parts", index, "oversize")
+        if value is None:
+            self.document.remove_value(path)
+        else:
+            self.document.set_value(path, value)
+        self.autosave()
+
+    def add_assembly(self, assembly_id: str) -> None:
+        assembly_id = assembly_id.strip()
+        if not assembly_id:
+            raise ValueError("Enter an assembly ID.")
+        if assembly_id in self.document.raw().get("assembly", {}):
+            raise ValueError(f"Assembly {assembly_id!r} already exists.")
+        if "assembly" not in self.document.document:
+            self.document.document["assembly"] = tomlkit.table()
+        self.document.document["assembly"][assembly_id] = {
+            "quantity": 1,
+            "parts": [{"name": "", "length": "", "width": "", "quantity": 1}],
+        }
+        self.autosave()
+
+    def duplicate_assembly(self, assembly_id: str, new_id: str) -> None:
+        new_id = new_id.strip()
+        if not new_id:
+            raise ValueError("Enter an assembly ID.")
+        raw = self.document.raw()["assembly"]
+        if new_id in raw:
+            raise ValueError(f"Assembly {new_id!r} already exists.")
+        duplicate = copy.deepcopy(raw[assembly_id])
+        if "id" in duplicate:
+            duplicate["id"] = new_id
+        self.document.document["assembly"][new_id] = duplicate
+        self.autosave()
+
+    def rename_assembly(self, assembly_id: str, new_id: str) -> str:
+        new_id = new_id.strip()
+        if not new_id:
+            raise ValueError("Enter an assembly ID.")
+        if new_id == assembly_id:
+            return new_id
+        assemblies = self.document.document["assembly"]
+        if new_id in self.document.raw()["assembly"]:
+            raise ValueError(f"Assembly {new_id!r} already exists.")
+        assembly = assemblies[assembly_id]
+        if assembly.get("id") == assembly_id:
+            assembly["id"] = new_id
+        assemblies[new_id] = assembly
+        del assemblies[assembly_id]
+        self.autosave()
+        return new_id
+
+    def delete_assembly(self, assembly_id: str) -> None:
+        del self.document.document["assembly"][assembly_id]
+        self.autosave()
+
     def add_stock(self, stock_id: str) -> None:
         stocks = self.document.document["stock"]
         current = self.document.raw()["stock"]
