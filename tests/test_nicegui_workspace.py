@@ -7,6 +7,7 @@ pytest.importorskip("tomlkit")
 from cutnest.loader import ProjectError
 from cutnest.nicegui.document import ProjectDocument
 from cutnest.nicegui.workspace import Workspace
+from cutnest.units import to_mm
 
 from .conftest import REPO_ROOT, SAMPLE_CUTLIST
 
@@ -302,3 +303,99 @@ def test_part_oversize_keeps_shape_until_explicitly_changed(tmp_path):
     assert (
         "oversize" not in ProjectDocument.open(path).raw()["assembly"]["60cm-cabinet"]["parts"][0]
     )
+
+
+def test_unit_conversion_preserves_physical_values_and_references(tmp_path):
+    source = """\
+[project]
+name = "units"
+units = "mm"
+[stock.s]
+material = "plywood"
+length = 2440 # original stock length
+width = 1220
+thickness = 18
+quantity = 10
+[offcut.o]
+material = "plywood"
+length = 800
+width = 400
+thickness = 18
+[param.d]
+value = 600
+min = 550
+max = 650
+step = 5
+[banding.b]
+thickness = 2
+cost = 3
+[assembly.a]
+stock = "plywood"
+[[assembly.a.parts]]
+name = "panel"
+length = "param.d"
+width = 300
+quantity = 1
+oversize = {length = 1, width = 2}
+banding = {left = "b"}
+[options]
+kerf = 3
+part_spacing = 2
+trim_edge = 5
+min_reusable_side = 100
+max_reusable_side = 300
+"""
+    path = tmp_path / "project.toml"
+    path.write_text(source)
+    workspace = Workspace(ProjectDocument.open(path))
+    expected = workspace.document.raw()
+
+    def compare(actual, original):
+        if isinstance(original, dict):
+            assert actual.keys() == original.keys()
+            for key, value in original.items():
+                compare(actual[key], value)
+        elif isinstance(original, list):
+            assert len(actual) == len(original)
+            for value, expected_value in zip(actual, original, strict=True):
+                compare(value, expected_value)
+        elif isinstance(original, int | float):
+            assert actual == pytest.approx(original, abs=1e-8)
+        else:
+            assert actual == original
+
+    for _ in range(10):
+        workspace.change_units("inch")
+        raw = workspace.document.raw()
+        assert raw["assembly"]["a"]["parts"][0]["length"] == "param.d"
+        normalised = to_mm(raw)
+        normalised["project"]["units"] = "mm"
+        compare(normalised, expected)
+        workspace.change_units("mm")
+    compare(workspace.document.raw(), expected)
+    assert "# original stock length" in path.read_text()
+
+
+def test_unit_conversion_refuses_an_invalid_draft(tmp_path):
+    path = tmp_path / "project.toml"
+    original = SAMPLE_CUTLIST.read_text()
+    path.write_text(original)
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.edit_cell(("stock", "plywood-18mm", "length"), "-1")
+    draft = workspace.document.text
+    with pytest.raises(ProjectError):
+        workspace.change_units("inch")
+    assert workspace.document.text == draft
+    assert path.read_text() == original
+
+
+def test_unit_conversion_handles_fractional_inches(tmp_path):
+    source = (REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text()
+    source = source.replace('units = "mm"', 'units = "inch"').replace("step  = 10", 'step = "1/2"')
+    path = tmp_path / "project.toml"
+    path.write_text(source)
+    workspace = Workspace(ProjectDocument.open(path))
+    workspace.change_units("mm")
+    saved = ProjectDocument.open(path)
+    assert saved.raw()["param"]["len"]["step"] == pytest.approx(12.7)
+    assert saved.raw()["assembly"]["panel"]["parts"][0]["length"] == "param.len"

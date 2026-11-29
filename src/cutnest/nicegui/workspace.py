@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import MutableMapping, MutableSequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -14,6 +15,7 @@ from cutnest.loader import ProjectError
 from cutnest.model import Project
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.solve import RunOptions, RunResult
+from cutnest.units import _DIMENSION_KEYS, MM_PER_INCH, _is_scalar_measure, parse_measure
 
 SAMPLE = """\
 [project]
@@ -41,6 +43,19 @@ DIM_FIELDS = frozenset({"length", "width", "thickness"})
 OPTIONAL_FIELDS = frozenset({"id", "grain", "cost", "stock"})
 
 
+def _convert_units(node: Any, factor: float) -> None:
+    # Match the solver's normalization keys and treatment of parameter references.
+    if isinstance(node, MutableMapping):
+        for key, value in list(node.items()):
+            if key in _DIMENSION_KEYS and _is_scalar_measure(value):
+                node[key] = parse_measure(value) * factor
+            else:
+                _convert_units(value, factor)
+    elif isinstance(node, MutableSequence):
+        for value in node:
+            _convert_units(value, factor)
+
+
 @dataclass(frozen=True)
 class SavedResult:
     result: RunResult
@@ -66,6 +81,19 @@ class Workspace:
         candidate = ProjectDocument(tomlkit.parse(text))
         Workspace(candidate).validate()
         self.document.document = candidate.document
+        self.autosave()
+
+    def change_units(self, units: Literal["mm", "inch"]) -> None:
+        self.validate()
+        current = self.document.raw()["project"].get("units", "mm")
+        if units == current:
+            return
+        candidate = copy.deepcopy(self.document.document)
+        factor = MM_PER_INCH if units == "mm" else 1 / MM_PER_INCH
+        _convert_units(candidate, factor)
+        candidate["project"]["units"] = units
+        Workspace(ProjectDocument(candidate)).validate()
+        self.document.document = candidate
         self.autosave()
 
     def edit_options(self, changes: dict[str, Any]) -> None:

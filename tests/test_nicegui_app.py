@@ -325,3 +325,29 @@ def test_oversize_dialog_saves_named_axes(tmp_path, monkeypatch):
             assert part["oversize"] == {"length": 1.0, "width": 2.0}
 
     asyncio.run(exercise())
+
+
+def test_project_name_and_unit_conversion_controls(tmp_path):
+    path = tmp_path / "project.toml"
+    path.write_text(SAMPLE_CUTLIST.read_text())
+    old_length = ProjectDocument.open(path).validate().stock["plywood-18mm"].length
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(path, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="edit-project").click()
+            name = user.find(marker="project-name").elements.pop()
+            assert isinstance(name, ui.input)
+            name.set_value("Renamed")
+            user.find(marker="apply-project-name").click()
+            await user.should_see("Renamed")
+            user.find(marker="convert-units").click()
+            units = user.find(marker="project-units").elements.pop()
+            assert isinstance(units, ui.select)
+            units.set_value("inch")
+            user.find(marker="apply-project-units").click()
+            await user.should_see("Renamed · inch")
+            saved = ProjectDocument.open(path)
+            assert saved.validate().stock["plywood-18mm"].length == pytest.approx(old_length)
+
+    asyncio.run(exercise())

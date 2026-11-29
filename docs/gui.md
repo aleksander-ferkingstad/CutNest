@@ -56,7 +56,8 @@ uv run --extra nicegui cutnest-gui-nice
 uv run --extra nicegui cutnest-gui-nice path/to/project.toml
 ```
 
-It currently supports opening a valid project, editing solver settings, parameters,
+It currently supports opening a valid project, editing the name, converting units,
+editing solver settings and parameters,
 banding definitions and part edges, assemblies, part oversize, stock, reclaimed
 offcuts and part rows, duplicating inventory and parts, and running the normal, test-fit,
 prototype-first, and parameter-search modes. The results view can navigate

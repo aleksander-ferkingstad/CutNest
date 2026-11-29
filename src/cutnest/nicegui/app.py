@@ -190,6 +190,51 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                 ui.button("Apply", on_click=apply_source)
         dialog.open()
 
+    def edit_project() -> None:
+        raw = workspace.document.raw()["project"]
+        with ui.dialog() as dialog, ui.card():
+            ui.label("Project name").classes("text-h6")
+            name = ui.input("Name", value=raw["name"]).mark("project-name")
+
+            def apply_name() -> None:
+                workspace.edit_cell(("project", "name"), name.value or "")
+                dialog.close()
+                dialog.delete()
+                update_status()
+                editor.refresh()
+
+            with ui.row():
+                ui.button("Cancel", on_click=dialog.delete)
+                ui.button("Apply", on_click=apply_name).mark("apply-project-name")
+        dialog.open()
+
+    def convert_units() -> None:
+        current = workspace.document.raw()["project"].get("units", "mm")
+        with ui.dialog() as dialog, ui.card():
+            ui.label("Convert project units").classes("text-h6")
+            ui.label("All measurements are converted; parameter references are retained.")
+            units = ui.select(
+                {"mm": "Millimetres", "inch": "Inches"}, value=current, label="Units"
+            ).mark("project-units")
+
+            def apply_units() -> None:
+                try:
+                    if units.value not in ("mm", "inch"):
+                        raise ValueError("Choose millimetres or inches.")
+                    workspace.change_units(units.value)
+                except (ProjectError, ValueError, ZeroDivisionError, TypeError) as error:
+                    ui.notify(f"Cannot convert units: {error}", type="negative", multi_line=True)
+                    return
+                dialog.close()
+                dialog.delete()
+                update_status()
+                editor.refresh()
+
+            with ui.row():
+                ui.button("Cancel", on_click=dialog.delete)
+                ui.button("Convert", on_click=apply_units).mark("apply-project-units")
+        dialog.open()
+
     def edit_options() -> None:
         raw = workspace.document.raw()
         stored = raw.get("options", {})
@@ -281,6 +326,8 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
         ui.button("Save", on_click=save_project, icon="save").mark("save-project")
         ui.button("Save as", on_click=save_as, icon="save")
         ui.button("Reload", on_click=reload_project, icon="refresh").mark("reload-project")
+        ui.button("Project name", on_click=edit_project).mark("edit-project")
+        ui.button("Convert units", on_click=convert_units).mark("convert-units")
         ui.button("Edit TOML", on_click=edit_source, icon="code")
         ui.button("Solver settings", on_click=edit_options, icon="tune").mark("solver-settings")
         ui.label("Preview: advanced project editing is not ready.")
