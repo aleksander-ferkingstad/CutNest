@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from cutnest.loader import ProjectError
 from cutnest.model import Options
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
 from cutnest.nicegui.export import ExportKind, export_result
-from cutnest.nicegui.solve import RunOptions, run_project
+from cutnest.nicegui.solve import RunOptions, result_metrics, run_project
 from cutnest.nicegui.workspace import (
     BANDING_FIELDS,
     PARAM_FIELDS,
@@ -29,7 +30,7 @@ from cutnest.nicegui.workspace import (
 )
 from cutnest.params import ParamError
 from cutnest.render.pdf import render_figures
-from cutnest.units import fmt_length, from_mm
+from cutnest.units import fmt_area, fmt_length, fmt_run_meters, from_mm
 
 
 async def _confirm(message: str) -> bool:
@@ -1073,6 +1074,17 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                         ui.label("Out of date — optimize again.").classes("text-negative")
                     solution = saved.result.solution
                     project = saved.result.project
+                    modes = []
+                    if saved.settings.test_fit:
+                        modes.append("test fit")
+                    if saved.settings.prototype_first:
+                        modes.append("prototype first")
+                    if saved.settings.optimize_dimensions:
+                        modes.append("parameter search")
+                    ui.label(
+                        f"Project: {project.project.name} · Strategy: {solution.strategy} · "
+                        f"Run: {', '.join(modes) if modes else 'normal'}"
+                    )
                     stats = solution.stats(stocks=project.stock)
                     ui.label(
                         f"{stats['sheets_used']} sheets · {stats['parts_placed']} placed · "
@@ -1081,6 +1093,106 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     ).classes("text-h6")
                     if solution.unplaced:
                         ui.label("Some parts were not placed.").classes("text-negative")
+                        unplaced = Counter(
+                            (
+                                part.assembly_id,
+                                part.part_id,
+                                part.part_name,
+                                part.material,
+                                part.length,
+                                part.width,
+                            )
+                            for part in solution.unplaced
+                        )
+                        ui.table(
+                            row_key="_index",
+                            columns=[
+                                {"name": "assembly", "label": "Assembly", "field": "assembly"},
+                                {"name": "id", "label": "Part ID", "field": "id"},
+                                {"name": "part", "label": "Part", "field": "part"},
+                                {"name": "material", "label": "Material", "field": "material"},
+                                {
+                                    "name": "dimensions",
+                                    "label": "Cut dimensions",
+                                    "field": "dimensions",
+                                },
+                                {"name": "quantity", "label": "Quantity", "field": "quantity"},
+                            ],
+                            rows=[
+                                {
+                                    "_index": index,
+                                    "assembly": assembly,
+                                    "id": part_id if part_id is not None else "",
+                                    "part": name,
+                                    "material": material,
+                                    "dimensions": (
+                                        f"{from_mm(length, project.project.units):.12g} x "
+                                        f"{from_mm(width, project.project.units):.12g} "
+                                        f"{project.project.units}"
+                                    ),
+                                    "quantity": count,
+                                }
+                                for index, (
+                                    (assembly, part_id, name, material, length, width),
+                                    count,
+                                ) in enumerate(unplaced.items())
+                            ],
+                        ).classes("w-full")
+                        ui.label("The cause may be inventory, size, or other constraints.")
+                    if solution.sheets:
+                        with ui.expansion("By stock").classes("w-full"):
+                            for stock_id, count in solution.sheets_per_stock().items():
+                                sheets = [s for s in solution.sheets if s.stock_id == stock_id]
+                                total = sum(s.total_area for s in sheets)
+                                used = sum(s.used_area for s in sheets)
+                                yield_pct = used / total * 100 if total else 0
+                                available = project.stock[stock_id].quantity
+                                ui.label(
+                                    f"{stock_id}: {count}/{available} used · "
+                                    f"{sum(len(s.placements) for s in sheets)} parts · "
+                                    f"{yield_pct:.1f}% yield"
+                                )
+                    cost = stats.get("total_cost")
+                    ui.label(
+                        f"Purchase cost: {cost:.2f}"
+                        if cost is not None
+                        else "Purchase cost unavailable."
+                    )
+                    if project.offcut_ids:
+                        used = sum(s.stock_id in project.offcut_ids for s in solution.sheets)
+                        available = sum(project.stock[i].quantity for i in project.offcut_ids)
+                        ui.label(f"Reclaimed offcuts used: {used} of {available}.")
+                    metrics = saved.metrics
+                    if metrics is not None:
+                        if metrics.reusable_area is None or metrics.largest_offcut is None:
+                            ui.label("Cut-tree metrics unavailable for this layout.")
+                        else:
+                            area = fmt_area(metrics.reusable_area, project.project.units)
+                            ui.label(
+                                f"Reusable scrap: {area} "
+                                f"({metrics.reusable_count} pieces) · largest: "
+                                f"{fmt_area(metrics.largest_offcut, project.project.units)} · "
+                                f"part-fit count: {metrics.part_fit_count}"
+                            )
+                        if metrics.cuts is not None:
+                            ui.label(f"Saw cuts: {metrics.cuts}")
+                        if cost is not None and metrics.savings is not None:
+                            ui.label(
+                                f"Effective cost after reusable scrap: {cost - metrics.savings:.2f}"
+                            )
+                        if metrics.banding:
+                            with ui.expansion("Edge-banding BOM").classes("w-full"):
+                                for band in metrics.banding:
+                                    band_cost = (
+                                        f"{band.cost:.2f}"
+                                        if band.cost is not None
+                                        else "unavailable"
+                                    )
+                                    ui.label(
+                                        f"{band.name or band.band_id}: "
+                                        f"{fmt_run_meters(band.meters, project.project.units)} · "
+                                        f"cost {band_cost}"
+                                    )
                     if saved.result.parameter_result:
                         outcome = saved.result.parameter_result
                         units = project.project.units
@@ -1114,12 +1226,23 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                                 for key, value in outcome.best.values.items()
                             ],
                         ).classes("w-full")
+                        for label, trial in (
+                            ("Nominal", outcome.nominal),
+                            ("Selected", outcome.best),
+                        ):
+                            trial_stats = trial.solution.stats(stocks=trial.project.stock)
+                            trial_cost = trial_stats["total_cost"]
+                            cost_text = (
+                                f"{trial_cost:.2f}" if trial_cost is not None else "unavailable"
+                            )
+                            ui.label(
+                                f"Search comparison — {label}: {trial.sheets} sheets, "
+                                f"{trial.unplaced} unplaced, "
+                                f"{trial_stats['total_yield'] * 100:.1f}% yield, "
+                                f"purchase cost {cost_text}."
+                            )
                         ui.label(
-                            "Search comparison — "
-                            f"nominal: {outcome.nominal.sheets} sheets, "
-                            f"{outcome.nominal.unplaced} unplaced; "
-                            f"selected: {outcome.best.sheets} sheets, "
-                            f"{outcome.best.unplaced} unplaced."
+                            "The displayed plan is the final solve of the selected dimensions."
                         )
                         ui.button("Apply selected values", on_click=apply_parameters).set_enabled(
                             current
@@ -1209,13 +1332,18 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
 
                 try:
                     result = await run.io_bound(run_project, raw, run_settings, on_trial=on_trial)
+                    if result is not None:
+                        progress.set_text("Preparing result summaries…")
+                        metrics = await run.io_bound(result_metrics, result)
                 except (ProjectError, EngineUnavailable, ParamError, OSError, ValueError) as error:
                     ui.notify(f"Optimization failed: {error}", type="negative", multi_line=True)
                 else:
                     if result is None:
                         ui.notify("Optimization did not complete.", type="negative")
+                    elif metrics is None:
+                        ui.notify("Result summaries did not complete.", type="negative")
                     else:
-                        workspace.result = SavedResult(result, text, run_settings)
+                        workspace.result = SavedResult(result, text, run_settings, metrics)
                         sheet_index = 0
                 finally:
                     workspace.running = False

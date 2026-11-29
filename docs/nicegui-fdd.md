@@ -8,6 +8,8 @@ feasibility and feature-parity gates below.
 The preview reports parameter-search progress and compares nominal and selected
 values. Applying selected values requires confirmation and leaves the previous
 result stale when the project changes.
+The results view also reports stock use, unplaced parts, banding, cost and
+cut-tree metrics where available; cut-tree analysis runs outside the UI thread.
 
 ## 1. Purpose and boundaries
 

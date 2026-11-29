@@ -10,6 +10,16 @@ from typing import Any
 from cutnest.gui.core import project_from_raw, solve
 from cutnest.model import Project
 from cutnest.pack.base import Solution
+from cutnest.pack.cut_tree import NonGuillotinableError, recoverable_offcuts_per_sheet
+from cutnest.pack.metrics import (
+    BandTotal,
+    banding_bom,
+    largest_reusable_offcut_area,
+    part_fit_count,
+    reusable_cost_savings,
+    total_cuts_count,
+    total_reusable_offcut_area,
+)
 from cutnest.params import OptimizeResult, optimize_params
 from cutnest.units import to_mm
 
@@ -27,6 +37,48 @@ class RunResult:
     project: Project
     solution: Solution
     parameter_result: OptimizeResult | None
+
+
+@dataclass(frozen=True)
+class ResultMetrics:
+    banding: list[BandTotal]
+    cuts: int | None
+    reusable_area: float | None
+    largest_offcut: float | None
+    reusable_count: int | None
+    part_fit_count: int | None
+    savings: float | None
+
+
+def result_metrics(result: RunResult) -> ResultMetrics:
+    """Calculate potentially expensive cut-tree metrics away from the UI thread."""
+    project, solution = result.project, result.solution
+    options = project.options
+    try:
+        reusable_area = total_reusable_offcut_area(solution, options)
+        largest_offcut = largest_reusable_offcut_area(solution, options)
+        reusable_count = sum(
+            len(regions)
+            for _, regions in recoverable_offcuts_per_sheet(
+                solution.sheets,
+                min_side=options.min_reusable_side,
+                max_side=options.max_reusable_side,
+            )
+        )
+        fits = part_fit_count(solution, project, options)
+        cuts = total_cuts_count(solution, options) if options.cut_method == "guillotine" else None
+        savings = reusable_cost_savings(solution, project.stock, options)
+    except NonGuillotinableError:
+        reusable_area = largest_offcut = reusable_count = fits = cuts = savings = None
+    return ResultMetrics(
+        banding_bom(solution, project.banding),
+        cuts,
+        reusable_area,
+        largest_offcut,
+        reusable_count,
+        fits,
+        savings,
+    )
 
 
 def run_project(

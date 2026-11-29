@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -106,6 +107,40 @@ def test_parameter_search_requires_explicit_application(monkeypatch, tmp_path):
             user.find(marker="apply-parameter-values").click()
             await user.should_see("Out of date")
             assert ProjectDocument.open(path).raw()["param"]["len"]["value"] == 590
+
+    asyncio.run(exercise())
+
+
+def test_results_show_unplaced_details_and_computed_metrics(monkeypatch):
+    def fake_solve(raw, settings, *, on_trial):
+        project = project_from_raw(raw)
+        plan = expand(project)
+        solution = NaiveStrategy().solve(plan, project.options)
+        solution = replace(solution, unplaced=(plan.instances[0], plan.instances[0]))
+        return RunResult(project, solution, None)
+
+    monkeypatch.setattr(app, "run_project", fake_solve)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(None, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="run-solver").click()
+            await user.should_see("Some parts were not placed")
+            await user.should_see("Reusable scrap")
+            await user.should_see("By stock")
+            assert user.client is not None
+            tables = [
+                element
+                for element in user.client.elements.values()
+                if isinstance(element, ui.table)
+            ]
+            unplaced = next(
+                table
+                for table in tables
+                if table._props.get("rows") and table._props["rows"][0].get("quantity") == 2
+            )
+            assert unplaced._props["rows"][0]["assembly"] == "cabinet"
+            assert unplaced._props["rows"][0]["part"] == "side"
 
     asyncio.run(exercise())
 

@@ -14,7 +14,7 @@ from cutnest.gui.core import coerce_dim
 from cutnest.loader import ProjectError
 from cutnest.model import Project
 from cutnest.nicegui.document import ProjectDocument, SaveConflictError
-from cutnest.nicegui.solve import RunOptions, RunResult
+from cutnest.nicegui.solve import ResultMetrics, RunOptions, RunResult
 from cutnest.units import _DIMENSION_KEYS, MM_PER_INCH, _is_scalar_measure, from_mm, parse_measure
 
 SAMPLE = """\
@@ -61,6 +61,7 @@ class SavedResult:
     result: RunResult
     document_text: str
     settings: RunOptions
+    metrics: ResultMetrics | None = None
 
 
 class Workspace:

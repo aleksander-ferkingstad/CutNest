@@ -100,3 +100,28 @@ def test_parameter_search_evaluates_test_fit_and_prototype_first(monkeypatch):
     result = optimize_params(raw, project.param, project.options, max_trials=10, test_fit=True)
     assert seen and all(indexes == {0} for indexes in seen)
     assert result.best.solution.parts_placed == 1
+
+
+def test_result_metrics_reports_non_guillotinable_layout(monkeypatch):
+    from cutnest.expand import expand
+    from cutnest.pack.cut_tree import NonGuillotinableError
+    from cutnest.pack.metrics import total_reusable_offcut_area
+
+    with SAMPLE_CUTLIST.open("rb") as file:
+        raw = tomllib.load(file)
+    project = solve.project_from_raw(raw)
+    solution = NaiveStrategy().solve(expand(project), project.options)
+    result = solve.RunResult(project, solution, None)
+
+    metrics = solve.result_metrics(result)
+    assert metrics.reusable_area == total_reusable_offcut_area(solution, project.options)
+    assert metrics.cuts is not None
+
+    def no_cut_tree(*_args):
+        raise NonGuillotinableError("no guillotine tree")
+
+    monkeypatch.setattr(solve, "total_reusable_offcut_area", no_cut_tree)
+    unavailable = solve.result_metrics(result)
+    assert unavailable.reusable_area is None
+    assert unavailable.cuts is None
+    assert unavailable.part_fit_count is None
