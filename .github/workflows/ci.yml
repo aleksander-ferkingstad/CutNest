@@ -117,3 +117,26 @@ jobs:
 
       - name: Benchmark regression
         run: uv run cutnest-bench --no-pdf
+
+  nicegui_platform_tests:
+    name: NiceGUI state and workflows (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Sync dependencies (locked)
+        run: uv sync --frozen --extra nicegui
+
+      - name: Test NiceGUI state and workflows
+        run: uv run --extra nicegui pytest -q tests/test_nicegui_app.py tests/test_nicegui_document.py tests/test_nicegui_recovery.py tests/test_nicegui_workspace.py

@@ -40,7 +40,9 @@ planned native close confirmation, and Windows locking and permissions have not
 been verified.
 On macOS, both real PackingSolver modes, parameter search, and PDF/CSV/DXF
 exports have been smoke-tested; the isolated repository suite passed with those
-binaries. Native close safety and cross-platform desktop gates remain open.
+binaries. CI also exercises document, recovery, and GUI workflows on macOS and
+Windows without a native window. Native close safety and cross-platform desktop
+gates remain open.
 
 ## 1. Purpose and boundaries
 
