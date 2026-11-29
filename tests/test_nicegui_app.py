@@ -158,6 +158,24 @@ def test_results_show_unplaced_details_and_computed_metrics(monkeypatch):
     asyncio.run(exercise())
 
 
+def test_zero_placements_warns_about_possible_solver_failure(monkeypatch):
+    def fake_solve(raw, settings, *, on_trial):
+        project = project_from_raw(raw)
+        plan = expand(project)
+        solution = NaiveStrategy().solve(plan, project.options)
+        return RunResult(project, replace(solution, sheets=(), unplaced=plan.instances), None)
+
+    monkeypatch.setattr(app, "run_project", fake_solve)
+
+    async def exercise():
+        async with user_simulation(lambda: create_page(None, desktop=False)) as user:
+            await user.open("/")
+            user.find(marker="run-solver").click()
+            await user.should_see("may indicate a solver failure")
+
+    asyncio.run(exercise())
+
+
 def test_rename_parameter_updates_references_from_editor(monkeypatch, tmp_path):
     path = tmp_path / "project.toml"
     path.write_text((REPO_ROOT / "tests" / "fixtures" / "param_sample.toml").read_text())

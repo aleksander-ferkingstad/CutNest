@@ -15,6 +15,9 @@ Stock, offcut, parameter, and banding IDs can be renamed; parameter references
 and part-edge banding assignments follow their renamed definitions.
 Parts can be imported from UTF-8 CSV files or pasted tab-separated tables.
 The preview maps columns and checks each row before an explicit import.
+On macOS, both real PackingSolver modes, parameter search, and PDF/CSV/DXF
+exports have been smoke-tested; the isolated repository suite passed with those
+binaries. Native close safety and cross-platform desktop gates remain open.
 
 ## 1. Purpose and boundaries
 

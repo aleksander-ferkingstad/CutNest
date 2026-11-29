@@ -1299,6 +1299,11 @@ def create_page(initial_path: Path | None, *, desktop: bool) -> None:
                     ).classes("text-h6")
                     if solution.unplaced:
                         ui.label("Some parts were not placed.").classes("text-negative")
+                        if not solution.sheets:
+                            ui.label(
+                                "No placements were returned. This may indicate a solver failure "
+                                "or unavailable stock; check the application logs and constraints."
+                            ).classes("text-negative")
                         unplaced = Counter(
                             (
                                 part.assembly_id,
