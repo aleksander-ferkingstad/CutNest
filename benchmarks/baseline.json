@@ -1,7 +1,7 @@
 {
   "schema_version": 6,
   "cutnest_version": "0.1.0",
-  "generated_at": "2026-12-06T12:54:55+00:00",
+  "generated_at": "2026-12-06T21:16:32+00:00",
   "projects": {
     "bookshelf-simple": {
       "parts_total": 27,
@@ -366,38 +366,45 @@
       }
     },
     "kitchen-v2": {
-      "parts_total": 96,
+      "parts_total": 170,
       "strategies": {
         "packsolver": {
-          "sheets_used": 10,
-          "parts_placed": 96,
+          "sheets_used": 17,
+          "parts_placed": 170,
           "parts_unplaced": 0,
-          "total_yield": 0.6991,
+          "total_yield": 0.8389,
           "yield_per_sheet": [
-            0.9361,
-            0.9404,
-            0.8624,
-            0.3106,
-            0.8394,
-            0.6879,
-            0.3399,
+            0.9686,
+            0.9685,
+            0.9497,
+            0.9743,
+            0.9642,
+            0.9443,
+            0.9038,
+            0.8679,
+            0.7285,
+            0.823,
+            0.7901,
+            0.8763,
+            0.8304,
+            0.5968,
             0.8726,
             0.893,
             0.3092
           ],
           "sheets_per_stock": {
-            "plywood-12mm": 3,
+            "plywood-12mm": 5,
             "plywood-15mm": 3,
-            "plywood-18mm": 4
+            "plywood-18mm": 9
           },
-          "total_cost": 17238.0,
+          "total_cost": 30264.0,
           "largest_offcut": [
-            2480.0,
-            741.0
+            1497.0,
+            1230.0
           ],
-          "largest_offcut_ratio": 3.35,
-          "cuts_total": 124,
-          "settings_total": 54
+          "largest_offcut_ratio": 1.22,
+          "cuts_total": 233,
+          "settings_total": 99
         }
       }
     },

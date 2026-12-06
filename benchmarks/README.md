@@ -27,7 +27,7 @@ Each project file is a regular CutNest `cutlist.toml`. The file stem
 | `cutlistevo-comparison` | External benchmark from the cutlistevo screenshot: 96 panels, 6 unique sizes, single 2440x2000 stock at qty 5. Used as a head-to-head reference vs cutlist optimizer / cutlistevo. |
 | `kitchen-cabinets` | Mirror of the top-level `cutlist.toml`. Real-world cabinet job. |
 | `kitchen` | Earlier kitchen with 8 base cabinets and 4 pantries; drawer assemblies are commented out. |
-| `kitchen-v2` | Domino kitchen: 7 carcasses and 12 drawer boxes, 96 parts across 18/15/12 mm plywood. Includes appliance carcass blanks and hidden trays. |
+| `kitchen-v2` | Domino kitchen: 7 base carcasses, 12 drawer boxes and a modular tall wall, 170 parts across 18/15/12 mm plywood. |
 | `bookshelf-simple` | Three identical bookshelves from a single stock. Few part types, lots of duplication. |
 | `multi-stock` | Cabinets with plywood carcasses + hardboard backs. Exercises per-stock partitioning. |
 | `many-strips` | 200 thin strips from one stock. Many-small-parts stress test for the inner shelf-packing loop. |
@@ -91,20 +91,22 @@ etc. Two near-identical projects don't add coverage.
 
 ## Kitchen v2
 
-`kitchen-v2.toml` has four 600 mm carcasses (bays 1, 2, 4 and 6), one
-800 mm storage carcass (bay 5), and two 800 mm appliance carcass blanks
-(hob and basin, bays 3 and 7). The 96 parts comprise 31 in 18 mm plywood,
-48 in 15 mm, and 17 in 12 mm.
+`kitchen-v2.toml` has four 600 mm base carcasses, three 800 mm storage
+carcasses, 12 drawer boxes, and a modular tall wall. The 170 parts comprise
+95 in 18 mm plywood, 48 in 15 mm, and 27 in 12 mm.
 
-- Carcass sides are 800 x 560 mm. Bottoms and front/rear stretchers span
-  564 or 764 mm, with both stretchers 80 mm wide. The five standard carcasses
-  have 12 mm rebated backs; the appliance blanks include only sides and bottoms.
+- Base carcass sides are 800 x 560 mm. Bottoms and front/rear stretchers span
+  564 or 764 mm, with both stretchers 80 mm wide. All have 12 mm rebated backs.
 - The drawer list contains six 600 mm and two 800 mm deep main drawers, two
   600 mm upper main drawers beneath trays, and two 600 mm hidden trays. Each
   has 15 mm sides, structural front and back, and a 12 mm bottom. Decorative
   fronts and appliance-specific drawer blanks are not included.
+- The tall wall includes fridge and oven towers, a coffee base, counter and
+  upper unit, plus separate plinth frames and fascias. Counter and shelf
+  laminates are net sizes; allow for final trimming if needed.
 - Stock remains 2500 x 1250 mm plywood, with a 3 mm kerf and 10 mm edge trim.
 
-Appliance clearances, pipe/duct cutouts and joinery machining are not modelled
-by rectangular nesting; this is a material-planning benchmark, not a verified
-appliance-fit cut list.
+Measure the plywood, fit widths and check appliance manuals first. Appliance
+clearances, ventilation, scribing, pipe/duct cutouts and joinery machining are
+not modelled by rectangular nesting; this is a material-planning benchmark,
+not a verified appliance-fit cut list.

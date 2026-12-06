@@ -4,8 +4,8 @@ units = "mm"
 
 # Domino-joined carcasses and drawer boxes; no decorative fronts, pantry,
 # hardware or joinery machining. Dimensions below are the supplied cut sizes.
-# Appliance carcasses include only sides and bottom blanks; appliance
-# clearances and cutouts are not modelled.
+# Appliance clearances, ventilation and cutouts are not modelled.
+# Stock quantities are optimizer placeholders.
 
 [stock.plywood-18mm]
 material = "plywood-18mm"
@@ -85,6 +85,81 @@ parts = [
     { id = 2, name = "drawer structural front", length = 721, width = 290, quantity = 1, stock = "plywood-15mm" },
     { id = 3, name = "drawer back", length = 721, width = 290, quantity = 1, stock = "plywood-15mm" },
     { id = 4, name = "drawer bottom", length = 730, width = 489, quantity = 1, stock = "plywood-12mm" },
+]
+
+# Tall-wall plywood blanks: measure plywood, fit widths and check appliance manuals first.
+# Appliance ventilation and scribing are subsequent operations. Decorative fronts are separate.
+# Counter and shelf laminates are net sizes. Allow for final trimming if needed.
+
+[assembly.60cm-fridge-tower]
+quantity = 1
+parts = [
+    { id = 1, name = "side panel", length = 2220, width = 560, quantity = 2, stock = "plywood-18mm" },
+    { id = 2, name = "bottom and top blank", length = 564, width = 560, quantity = 2, stock = "plywood-18mm" },
+    { id = 3, name = "appliance compartment ceiling blank", length = 564, width = 560, quantity = 1, stock = "plywood-18mm" },
+    { id = 4, name = "upper adjustable shelf", length = 562, width = 500, quantity = 1, stock = "plywood-18mm" },
+    { id = 5, name = "rear fixing rail", length = 564, width = 80, quantity = 2, stock = "plywood-18mm" },
+]
+
+[assembly.60cm-oven-tower]
+quantity = 1
+parts = [
+    { id = 1, name = "side panel", length = 2220, width = 560, quantity = 2, stock = "plywood-18mm" },
+    { id = 2, name = "bottom and top blank", length = 564, width = 560, quantity = 2, stock = "plywood-18mm" },
+    { id = 3, name = "oven support blank", length = 564, width = 560, quantity = 1, stock = "plywood-18mm" },
+    { id = 4, name = "ceiling divider blank", length = 564, width = 560, quantity = 1, stock = "plywood-18mm" },
+    { id = 5, name = "adjustable storage shelf", length = 562, width = 500, quantity = 2, stock = "plywood-18mm" },
+    { id = 6, name = "rear fixing rail", length = 564, width = 80, quantity = 2, stock = "plywood-18mm" },
+    { id = 7, name = "oven support bearing cleat", length = 470, width = 45, quantity = 2, stock = "plywood-18mm" },
+]
+
+[assembly.coffee-base]
+quantity = 1
+parts = [
+    { id = 1, name = "side panel", length = 640, width = 500, quantity = 2, stock = "plywood-18mm" },
+    { id = 2, name = "bottom panel", length = 1242, width = 500, quantity = 1, stock = "plywood-18mm" },
+    { id = 3, name = "centre divider", length = 622, width = 488, quantity = 1, stock = "plywood-18mm" },
+    { id = 4, name = "adjustable shelf", length = 609, width = 470, quantity = 2, stock = "plywood-18mm" },
+    { id = 5, name = "flat top rail", length = 612, width = 80, quantity = 4, stock = "plywood-18mm" },
+    { id = 6, name = "inset back", length = 1242, width = 622, quantity = 1, stock = "plywood-12mm" },
+]
+
+[assembly.coffee-counter]
+quantity = 1
+parts = [
+    { id = 1, name = "counter core", length = 1278, width = 500, quantity = 1, stock = "plywood-18mm" },
+    { id = 2, name = "counter laminate", length = 1278, width = 500, quantity = 1, stock = "plywood-12mm" },
+]
+
+[assembly.coffee-upper]
+quantity = 1
+parts = [
+    { id = 1, name = "side cheek", length = 1550, width = 500, quantity = 2, stock = "plywood-18mm" },
+    { id = 2, name = "top cap core", length = 1242, width = 500, quantity = 1, stock = "plywood-18mm" },
+    { id = 3, name = "top cap laminate", length = 1242, width = 500, quantity = 1, stock = "plywood-12mm" },
+    { id = 4, name = "open shelf core", length = 1242, width = 300, quantity = 3, stock = "plywood-18mm" },
+    { id = 5, name = "open shelf laminate", length = 1242, width = 300, quantity = 3, stock = "plywood-12mm" },
+    { id = 6, name = "rear shelf ledger", length = 1242, width = 50, quantity = 3, stock = "plywood-18mm" },
+    { id = 7, name = "upper back lower section", length = 1242, width = 860, quantity = 1, stock = "plywood-12mm" },
+    { id = 8, name = "upper back upper section", length = 1242, width = 660, quantity = 1, stock = "plywood-12mm" },
+]
+
+[assembly.tall-wall-plinth-frames]
+quantity = 1
+parts = [
+    { id = 1, name = "appliance frame front and rear rail", length = 600, width = 80, quantity = 4, stock = "plywood-18mm" },
+    { id = 2, name = "appliance frame cross member", length = 424, width = 80, quantity = 6, stock = "plywood-18mm" },
+    { id = 3, name = "coffee frame front and rear rail", length = 1278, width = 80, quantity = 2, stock = "plywood-18mm" },
+    { id = 4, name = "coffee frame cross member", length = 364, width = 80, quantity = 4, stock = "plywood-18mm" },
+]
+
+[assembly.tall-wall-plinth-fascias]
+quantity = 1
+parts = [
+    { id = 1, name = "appliance pair fascia blank", length = 1200, width = 80, quantity = 1, stock = "plywood-18mm" },
+    { id = 2, name = "coffee fascia blank", length = 1278, width = 80, quantity = 1, stock = "plywood-18mm" },
+    { id = 3, name = "appliance end return blank", length = 460, width = 80, quantity = 1, stock = "plywood-18mm" },
+    { id = 4, name = "coffee end return blank", length = 400, width = 80, quantity = 1, stock = "plywood-18mm" },
 ]
 
 
