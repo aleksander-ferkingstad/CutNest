@@ -5,10 +5,15 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+import pytest
+
 from cutnest.expand import expand
 from cutnest.export.csv import COLUMNS, write_csv
 from cutnest.loader import load_project
+from cutnest.model import Project
+from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
+from cutnest.pack.validate import validate_solution
 from cutnest.render.pdf import render_figures
 from tests.conftest import NaiveStrategy
 
@@ -28,6 +33,69 @@ def test_write_csv_inch_project_uses_inch_columns_and_values(tmp_path: Path) -> 
     placed = [r for r in rows if r["sheet"] != "unplaced"]
     # The 72-inch side panel shows as decimal inches, not 1828 mm.
     assert any(abs(float(r["native_length_in"]) - 72.0) < 0.01 for r in placed)
+
+
+@pytest.mark.parametrize(("units", "suffix", "to_mm"), [("mm", "mm", 1.0), ("inch", "in", 25.4)])
+def test_write_csv_preserves_fractional_clearance_and_dimensions(
+    tmp_path: Path, units: str, suffix: str, to_mm: float
+) -> None:
+    project = Project.model_validate(
+        {
+            "project": {"name": "precision", "units": units},
+            "stock": {
+                "sheet": {
+                    "material": "m",
+                    "length": 200,
+                    "width": 100,
+                    "thickness": 18,
+                    "quantity": 1,
+                }
+            },
+            "assembly": {
+                "box": {
+                    "parts": [
+                        {"name": "a", "stock": "m", "length": 80.04, "width": 30.05, "quantity": 1},
+                        {
+                            "name": "b",
+                            "stock": "m",
+                            "length": 60.125,
+                            "width": 30.05,
+                            "quantity": 1,
+                        },
+                        {"name": "c", "stock": "m", "length": 20.0125, "width": 10, "quantity": 1},
+                    ]
+                }
+            },
+            "options": {"kerf": 2.2, "part_spacing": 0.1, "trim_edge": 0.15},
+        }
+    )
+    plan = expand(project)
+    a, b, c = plan.instances
+    sheet = Sheet(
+        "sheet",
+        0,
+        199.7,
+        99.7,
+        (
+            Placement(a, 0, 0, a.length, a.width, False),
+            Placement(b, 82.4, 0, b.length, b.width, False),
+        ),
+        0.15,
+    )
+    solution = Solution("test", (sheet,), (c,))
+    assert not validate_solution(solution, plan, project.options)
+
+    _, rows = _read(write_csv(solution, project, tmp_path / "cuts.csv"))
+    first, second, unplaced = rows
+    x1, x2 = (float(row[f"x_{suffix}"]) * to_mm for row in (first, second))
+    length = float(first[f"length_{suffix}"]) * to_mm
+    assert x1 == pytest.approx(0.15, abs=1e-10)
+    assert x2 == pytest.approx(82.55, abs=1e-10)
+    assert length == pytest.approx(80.04, abs=1e-10)
+    assert float(first[f"width_{suffix}"]) * to_mm == pytest.approx(30.05, abs=1e-10)
+    assert x2 - x1 - length >= project.options.kerf + project.options.part_spacing - 1e-9
+    assert unplaced["sheet"] == "unplaced"
+    assert float(unplaced[f"native_length_{suffix}"]) * to_mm == pytest.approx(20.0125, abs=1e-10)
 
 
 def _read(path: Path) -> tuple[list[str], list[dict[str, str]]]:

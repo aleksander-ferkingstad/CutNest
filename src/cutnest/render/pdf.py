@@ -30,7 +30,7 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.metrics import reusable_cost_savings, reusable_value, total_reusable_offcut_area
-from cutnest.units import fmt_area, fmt_dims, fmt_length, from_mm
+from cutnest.units import fmt_area, fmt_precise_length
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
@@ -397,22 +397,24 @@ def _draw_sheet_annotations(
     suffix = "in" if units == "inch" else "mm"
     extras: list[str] = []
     if trim > 0:
-        extras.append(f"trim {fmt_length(trim, units)} {suffix}")
+        extras.append(f"trim {fmt_precise_length(trim, units)} {suffix}")
     if kerf > 0:
-        extras.append(f"kerf {fmt_length(kerf, units)} {suffix}")
+        extras.append(f"kerf {fmt_precise_length(kerf, units)} {suffix}")
+    if project.options.part_spacing > 0:
+        spacing = fmt_precise_length(project.options.part_spacing, units)
+        extras.append(f"extra spacing {spacing} {suffix}")
     extras_suffix = ("   |   " + "   |   ".join(extras)) if extras else ""
     cuts_seg = f"{cut_count} inferred cuts   |   " if cut_count is not None else ""
     if setting_count is not None:
         cuts_seg += f"{setting_count} inferred dimensions   |   "
     footer = (
-        f"{fmt_length(nominal_l, units)} x {fmt_length(nominal_w, units)} {suffix}{extras_suffix}"
-        "   |   "
-        f"{len(sheet.placements)} parts placed   |   "
+        f"{fmt_precise_length(nominal_l, units)} x {fmt_precise_length(nominal_w, units)} "
+        f"{suffix}{extras_suffix}   |   {len(sheet.placements)} parts placed\n"
         f"{cuts_seg}"
         f"yield {sheet.yield_fraction * 100:.1f}%   |   "
         f"scale ~1:{scale:.0f} on A4 landscape"
     )
-    fig.text(0.5, 0.04, footer, ha="center", fontsize=9)
+    fig.text(0.5, 0.045, footer, ha="center", va="center", fontsize=9)
 
 
 def _draw_placement(
@@ -471,7 +473,7 @@ def _draw_placement(
     ax.text(
         cx,
         y0 + edge_inset,
-        fmt_length(length, units),
+        fmt_precise_length(length, units),
         ha="center",
         va="top",
         fontsize=dim_font,
@@ -480,7 +482,7 @@ def _draw_placement(
     ax.text(
         x0 + edge_inset,
         cy,
-        fmt_length(width, units),
+        fmt_precise_length(width, units),
         ha="center",
         va="bottom",
         rotation=90,
@@ -726,9 +728,9 @@ def _draw_summary(
     units = project.project.units
     if usable_area_mm2 is not None:
         if max_side is not None:
-            bounds = f"{fmt_length(min_side, units)}-{fmt_length(max_side, units)}"
+            bounds = f"{fmt_precise_length(min_side, units)}-{fmt_precise_length(max_side, units)}"
         else:
-            bounds = f">= {fmt_length(min_side, units)}"
+            bounds = f">= {fmt_precise_length(min_side, units)}"
         suffix = "in" if units == "inch" else "mm"
         lines.append("")
         lines.append(
@@ -746,7 +748,8 @@ def _draw_summary(
         for sheet, region in offcuts:
             tag = f"sheet {sheet_numbers[id(sheet)]} ({sheet.stock_id})"
             lines.append(
-                f"  {tag:<28}  {fmt_dims(region.length, region.width, units)}   "
+                f"  {tag:<28}  {fmt_precise_length(region.length, units)} x "
+                f"{fmt_precise_length(region.width, units)} {suffix}   "
                 f"ratio {region.aspect_ratio:>4.2f}"
             )
 
@@ -771,7 +774,7 @@ def _draw_setting_batches(project: Project, cut_metrics: ManualCutMetrics) -> li
     suffix = "in" if units == "inch" else "mm"
     letter_map = _assembly_letter_map(project)
     for batch in cut_metrics.setting_batches:
-        dimension = f"{from_mm(batch.dimension, units):.6f}".rstrip("0").rstrip(".")
+        dimension = fmt_precise_length(batch.dimension, units)
         refs = "; ".join(
             _format_setting_sheet(sheet, project, letter_map, include_dimensions=True)
             for sheet in batch.sheets
@@ -912,8 +915,8 @@ def _draw_small_part_reference(project: Project, solution: Solution) -> list[Fig
                 project,
                 letter_map,
             )
-            horizontal = f"{from_mm(length, units):.6f}".rstrip("0").rstrip(".")
-            vertical = f"{from_mm(width, units):.6f}".rstrip("0").rstrip(".")
+            horizontal = fmt_precise_length(length, units)
+            vertical = fmt_precise_length(width, units)
             lines.extend(
                 textwrap.wrap(
                     f"{reference} | H {horizontal} / V {vertical} {suffix}"
@@ -986,8 +989,8 @@ def _format_setting_sheet(
         if include_dimensions:
             units = project.project.units
             suffix = "in" if units == "inch" else "mm"
-            length_text = f"{from_mm(length, units):.6f}".rstrip("0").rstrip(".")
-            width_text = f"{from_mm(width, units):.6f}".rstrip("0").rstrip(".")
+            length_text = fmt_precise_length(length, units)
+            width_text = fmt_precise_length(width, units)
             ref += f" [{length_text} x {width_text} {suffix}]"
         part_refs.append(ref)
 

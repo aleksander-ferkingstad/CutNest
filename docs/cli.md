@@ -70,14 +70,17 @@ Trials use the same prototype-first behavior as the final solve.
 ```
 sheet,stock,assembly,copy,part_id,part_name,x_mm,y_mm,length_mm,width_mm,rotated,native_length_mm,native_width_mm,grain,plan_sheet
 1,plywood-18mm,80cm-cabinet,1,4,side panel,10,10,720,800,FALSE,720,800,,1
-1,plywood-18mm,80cm-cabinet,1,4,side panel,732,10,800,720,TRUE,720,800,,1
+1,plywood-18mm,80cm-cabinet,1,4,side panel,732.2,10,800,720,TRUE,720,800,,1
 ...
 ```
 
 Coordinates include the trim-edge offset so x/y are absolute on the nominal
-sheet (matching what the PDF prints). Rows are ordered `(stock, sheet, y, x)` for
+sheet (matching the PDF drawing). Rows are ordered `(stock, sheet, y, x)` for
 natural reading. Unplaced parts (if any) get tail rows with `sheet=unplaced` and
 empty position columns.
+Coordinates and dimensions retain fractional values in the project's units
+(`_mm` or `_in` columns); PDF cutting dimensions are displayed to up to six
+decimal places.
 The appended `plan_sheet` is the job-wide number matching GUI drawings, PDF
 pages, repeat references and DXF filenames. The existing `sheet` column retains
 its per-stock number for compatibility; use `plan_sheet` when locating a

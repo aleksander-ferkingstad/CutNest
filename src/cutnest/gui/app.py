@@ -73,6 +73,7 @@ from cutnest.units import (
     fmt_area,
     fmt_dims,
     fmt_length,
+    fmt_precise_length,
     fmt_run_meters,
     from_mm,
     length_suffix,
@@ -1055,8 +1056,8 @@ def _sheet_dimension_rows(sheet: Sheet, project: Project) -> list[dict[str, str 
     return [
         {
             "Label": part_label(inst, letters, prototypes),
-            f"Horizontal ({suffix})": _fmt_num(from_mm(length, units)),
-            f"Vertical ({suffix})": _fmt_num(from_mm(width, units)),
+            f"Horizontal ({suffix})": fmt_precise_length(length, units),
+            f"Vertical ({suffix})": fmt_precise_length(width, units),
             "Qty": count,
             "Part": inst.part_name,
             "Copy": f"{inst.assembly_index + 1}/{project.assembly[inst.assembly_id].quantity}",
@@ -1076,7 +1077,7 @@ def _setting_reference_rows(solution: Solution, project: Project) -> list[dict[s
             "Cut lines": "Vertical / length-axis"
             if batch.axis == "x"
             else "Horizontal / width-axis",
-            f"Inferred span ({length_suffix(units)})": _fmt_num(from_mm(batch.dimension, units)),
+            f"Inferred span ({length_suffix(units)})": fmt_precise_length(batch.dimension, units),
             "Inferred slice cuts": str(batch.slice_cuts),
             "Use": "Repeated" if batch.slice_cuts > 1 else "One-off",
             "Sheet / part references": "; ".join(

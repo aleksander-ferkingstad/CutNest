@@ -4,11 +4,11 @@ The CSV is one row per placed part, plus tail rows for any unplaced
 parts so the file is a complete record of the run. Rows are ordered
 ``(stock, sheet, y, x)`` so they read top-down, left-to-right on each
 sheet — exactly how a cutter would walk the layout. Coordinates are
-in millimetres relative to the **nominal** sheet origin (top-left,
-trim band included), matching what the PDF prints.
+in the project's units relative to the **nominal** sheet origin (top-left,
+trim band included), matching the PDF drawing.
 
 Intentionally simple, hand-readable schema: no embedded JSON, no
-multi-line cells, integer mm wherever possible. The columns are
+multi-line cells, integer values wherever possible. The columns are
 stable enough that the CSV can be imported into Excel / Google
 Sheets, diffed line-by-line, or fed into a CAM script without a
 parser library.
@@ -23,12 +23,12 @@ from pathlib import Path
 from cutnest.expand import PartInstance
 from cutnest.model import Project
 from cutnest.pack.base import Solution
-from cutnest.units import fmt_length, length_suffix
+from cutnest.units import from_mm, length_suffix
 
 # Column order is part of the file's contract. Add new columns at the end so
 # downstream consumers that index by position keep working. Dimension columns
 # are suffixed with the project's unit (``_mm`` / ``_in``); values are written
-# in that unit (integer mm, or decimal inches).
+# in that unit, preserving fractional coordinates and dimensions.
 _BASE_COLUMNS: tuple[str, ...] = ("sheet", "stock", "assembly", "copy", "part_id", "part_name")
 
 
@@ -74,7 +74,13 @@ def write_csv(solution: Solution, project: Project, path: str | Path) -> Path:
 
 
 def _cell(v: float | None, units: str) -> str:
-    return "" if v is None else fmt_length(v, units)
+    if v is None:
+        return ""
+    value = from_mm(v, units)
+    if value == 0:
+        return "0"
+    text = str(value)
+    return text[:-2] if text.endswith(".0") else text
 
 
 def _fmt_bool(v: bool) -> str:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -239,6 +240,47 @@ def test_draw_sheet_title_shows_sheet_n_of_m(tmp_path: Path) -> None:
     assert any("Inferred cuts:" in text.get_text() for text in summary.texts)
     assert any("not a verified cutting sequence" in text.get_text() for text in summary.texts)
     assert any("repeat-stop batches" in figure.get_suptitle() for figure in figures)
+
+
+@pytest.mark.parametrize(
+    ("units", "kerf", "spacing", "trim", "length", "width"),
+    [
+        ("mm", "2.2", "0.35", "0.25", "100.25", "45.125"),
+        ("inch", "0.086614", "0.01378", "0.009843", "3.94685", "1.776575"),
+    ],
+)
+def test_sheet_cutting_dimensions_and_clearance_are_precise_and_readable(
+    units: str, kerf: str, spacing: str, trim: str, length: str, width: str
+) -> None:
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    project = load_project(SAMPLE_CUTLIST)
+    project = project.model_copy(
+        update={
+            "project": project.project.model_copy(update={"units": units}),
+            "options": project.options.model_copy(
+                update={"kerf": 2.2, "part_spacing": 0.35, "trim_edge": 0.25}
+            ),
+        }
+    )
+    instance = replace(expand(project).instances[0], length=100.25, width=45.125)
+    placement = Placement(instance, 0, 0, instance.length, instance.width, False)
+    sheet = Sheet("plywood-18mm", 0, 1199.5, 699.5, (placement,), 0.25)
+    figure = render_figures(Solution("test", (sheet,), ()), project, include_summary=False)[0]
+    suffix = "in" if units == "inch" else "mm"
+
+    footer = next(text for text in figure.texts if "kerf " in text.get_text())
+    assert f"kerf {kerf} {suffix}" in footer.get_text()
+    assert f"extra spacing {spacing} {suffix}" in footer.get_text()
+    assert f"trim {trim} {suffix}" in footer.get_text()
+    labels = [text.get_text() for text in figure.axes[0].texts]
+    assert length in labels and width in labels
+
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    bounds = footer.get_window_extent(canvas.get_renderer())
+    assert bounds.x0 >= 0 and bounds.x1 <= figure.bbox.x1
+    assert bounds.y0 >= 0 and bounds.y1 <= figure.axes[0].get_window_extent().y0
 
 
 @pytest.mark.parametrize("dimension", [400.5, 400.04])

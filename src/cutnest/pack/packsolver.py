@@ -46,12 +46,6 @@ _DEFAULT_TIME_S = 1.0
 # ``deep_budget`` (or pass ``--time-budget``) get clamped to this so a
 # misconfigured project can't wedge the CLI for minutes per material.
 _MAX_TIME_S = 10.0
-# Profit assigned to a prototype part in the knapsack front-sheet pack: large
-# enough that PackingSolver always keeps every prototype part (their combined
-# profit dwarfs any area-profit bulk could earn in the space they take), so a
-# full prototype set is guaranteed on the front sheets. Bulk parts earn their
-# area, so the solver fills the remaining space with as much bulk as fits.
-_HIGH_PROFIT = 10**12
 
 _ITEMS_CSV = "items.csv"
 _BINS_CSV = "bins.csv"
@@ -798,6 +792,10 @@ def _parse_plates(cert_p: Path) -> tuple[dict[int, list[dict]], dict[int, int], 
     return items_by_plate, plate_bin, plate_copies
 
 
+def _prototype_profit(bulk: list[PartInstance]) -> int:
+    return 1 + sum(_to_i_up(inst.length) * _to_i_up(inst.width) for inst in bulk)
+
+
 def knapsack_front(
     proto: list[PartInstance],
     bulk: list[PartInstance],
@@ -805,13 +803,14 @@ def knapsack_front(
     n_bins: int,
     options: Options,
     time_limit: float,
+    *,
+    profit_floor: int = 0,
 ) -> tuple[list[Sheet], list[PartInstance], list[PartInstance]]:
     """Densely pack proto + bulk onto ``n_bins`` sheets via PackingSolver's knapsack objective.
 
-    Proto parts carry ``_HIGH_PROFIT`` (guaranteed on front sheets); bulk parts
-    carry their area (filling leftover space). Returns ``(front_sheets,
-    leftover_bulk, leftover_proto)``; non-empty ``leftover_proto`` means the
-    front pack fell short.
+    Each prototype part outweighs all bulk parts combined; bulk parts carry
+    their area. Returns ``(front_sheets, leftover_bulk, leftover_proto)``;
+    non-empty ``leftover_proto`` means the front pack fell short.
     """
     binary = _binary()
     if binary is None or not proto or n_bins <= 0:
@@ -825,6 +824,7 @@ def knapsack_front(
     bulk_reps, bulk_members = _bucket(bulk, lock_fn)
     members = proto_members + bulk_members
     n_proto = len(proto_reps)
+    prototype_profit = max(profit_floor, _prototype_profit(bulk))
 
     with tempfile.TemporaryDirectory() as d:
         items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
@@ -834,7 +834,7 @@ def knapsack_front(
             for tid, rep in enumerate(proto_reps):
                 lock = lock_fn(rep) if lock_fn else None
                 wi, hi, oriented = _oriented_dims(rep, lock)
-                w.writerow([tid, wi, hi, len(proto_members[tid]), _HIGH_PROFIT, oriented])
+                w.writerow([tid, wi, hi, len(proto_members[tid]), prototype_profit, oriented])
             for j, rep in enumerate(bulk_reps):
                 lock = lock_fn(rep) if lock_fn else None
                 wi, hi, oriented = _oriented_dims(rep, lock)

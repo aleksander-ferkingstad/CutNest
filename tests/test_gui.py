@@ -133,7 +133,9 @@ def test_conv_text_cell(value, old, new, expected):
     assert _conv_text_cell(value, old, new) == expected
 
 
-@pytest.mark.parametrize("units,horizontal,vertical", [("mm", "25.4", "203.2"), ("inch", "1", "8")])
+@pytest.mark.parametrize(
+    "units,horizontal,vertical", [("mm", "25.400056", "203.2"), ("inch", "1.000002", "8")]
+)
 def test_sheet_dimensions_match_vector_labels_and_rotated_cut_sizes(units, horizontal, vertical):
     project = Project.model_validate(
         {
@@ -157,7 +159,7 @@ def test_sheet_dimensions_match_vector_labels_and_rotated_cut_sizes(units, horiz
                             "name": "strip <small>",
                             "stock": "plywood",
                             "length": 200,
-                            "width": 23.4,
+                            "width": 23.400056,
                             "quantity": 1,
                             "oversize": {"length": 1.6, "width": 1},
                         }
@@ -207,8 +209,8 @@ def test_sheet_dimensions_match_vector_labels_and_rotated_cut_sizes(units, horiz
     texts = [node.text for node in svg.findall(".//svg:text", ns)]
     assert "PA7" in texts
     assert "A7" in texts
-    assert ("25" if units == "mm" else "1.000") in texts
-    assert ("203" if units == "mm" else "8.000") in texts
+    assert horizontal in texts
+    assert vertical in texts
     assert not svg.findall(".//svg:image", ns)
 
 
@@ -1211,7 +1213,7 @@ def test_compared_cutlist_selection_updates_plan_and_applies_only_chosen_setting
     assert tomllib.loads(target.read_text())["options"]["cut_stages"] == 2
 
 
-@pytest.mark.parametrize("units,expected", [("mm", "600.04"), ("inch", "23.6236")])
+@pytest.mark.parametrize("units,expected", [("mm", "600.04"), ("inch", "23.623622")])
 def test_setting_reference_preserves_dimensions_and_copy_references(units, expected):
     raw = tomllib.loads(_MM_PROJECT)
     raw["assembly"]["a"]["quantity"] = 2

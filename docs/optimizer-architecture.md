@@ -180,7 +180,7 @@ variants prioritizing parts that fit only one grain group.
 It selects the candidate with fewest unplaced parts, then the selected
 objective. This is a heuristic, not a globally optimal allocation; it can
 require additional solver calls. Prototype-first uses its two-phase fallback
-for mixed-grain stock.
+for the entire job when any material group has mixed-grain stock.
 
 ### 3.4 Binary resolution
 
@@ -225,18 +225,31 @@ committing the full run. [`PrototypeFirstStrategy`](../src/cutnest/pack/prototyp
 wraps the inner strategy and splits instances into *prototype*
 (`assembly_index == 0` of a prototype assembly) and *bulk*:
 
-- **Guillotine inner** (`PackSolverStrategy`) → `_knapsack_solve`: solve the
-  prototype set alone to learn how many front sheets `N` it needs, then
-  `knapsack_front` densely co-packs the prototype set (profit `_HIGH_PROFIT =
-  10¹²`, so a full set is guaranteed on the front) with as much bulk as fits
-  (profit = area, so the solver fills the leftover space) onto those `N` sheets
-  using PackingSolver's `knapsack` objective. Leftover bulk then bin-packs onto
-  fresh sheets on reduced inventory. `knapsack_front` honours grain lock via the
-  same per-item `ORIENTED` mechanism ([§3.3a](#33a-rotation-and-grain-the-oriented-column)).
-- **Any other inner** (the free strategy, or the test-only `NaiveStrategy`) →
-  `_fallback`: a plain two-phase pack (prototype set, then bulk) with no joint
-  fill. `knapsack_front` is guillotine-only, so **free + prototype currently
-  uses this looser two-phase path** (see [§6](#6-known-limitations)).
+- **Guillotine inner without mixed-grain stock** (`PackSolverStrategy`) →
+  `_knapsack_solve`: solve the prototype set alone to learn how many front
+  sheets `N` it needs, then
+  `knapsack_front` co-packs the prototype set with bulk onto those `N` sheets
+  using PackingSolver's `knapsack` objective. Each prototype's profit exceeds
+  the combined area-profit of all bulk parts, preserving priority
+  without relying solely on an unnecessarily large fixed profit. The search also
+  samples the previous higher profit scale when distinct, because its different
+  layout can yield a better whole-job result. A failed fill trial is logged and
+  skipped; if no valid fill remains, the prototype-only front is used. Leftover
+  bulk then bin-packs onto reduced
+  inventory. Per material, filled and prototype-only candidates are compared by
+  unplaced parts, the selected material objective, and sheet count. This bounded
+  comparison is not a global optimum. With repeatable settings enabled, material
+  ties are broken by consumed area, then inferred settings and cuts including
+  already-selected materials. With a single stock type, an area lower bound
+  skips overflow solves that cannot improve a complete candidate, retaining
+  equal-sheet alternatives when their estimated effort could differ.
+  `knapsack_front` honours grain lock via the same per-item `ORIENTED`
+  mechanism ([§3.3a](#33a-rotation-and-grain-the-oriented-column)).
+- **Any other inner** (the free strategy, or the test-only `NaiveStrategy`) or
+  any mixed-grain material group → `_fallback`: a plain two-phase pack
+  (prototype set, then bulk) with no joint fill. `knapsack_front` is
+  guillotine-only, so **free + prototype currently uses this looser two-phase
+  path** (see [§6](#6-known-limitations)).
 
 `--no-prototype-fill` (`fill_gaps=False`) always uses `_fallback`, so the front
 sheets hold prototype parts only.

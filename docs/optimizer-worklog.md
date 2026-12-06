@@ -1264,3 +1264,183 @@ and saw passes**; the central challenge is generating useful alternatives.
   not verified physical scrap. The modified Python files passed Ruff lint and
   formatting, the solver passed Pyright, and whitespace checks passed.
   Benchmark input hashes remained unchanged.
+
+## P-30 — Expanded option audit and prototype correction
+
+- **Feedback and coverage:** Revisited all 18 benchmarks with 840 scenarios:
+  both cutting methods, both stage counts, all first-cut directions,
+  repeatable settings on/off, and both objectives for priced stock, plus
+  prototype, numeric-option, time-budget, shortage and assembly-exclusion
+  cases. Free cutting accepts but ignores the guillotine-specific controls.
+  Numeric values are representative and include boundaries, not every possible
+  value. The original matrix passed, including 28 expected rejections:
+  26 unpriced cost requests and two trims that made parts too large to fit.
+- **Independent audit:** Checked 812 captured solutions, including 7,485
+  sheets and 83,957 placed parts, for input hashes, instance accounting,
+  inventory, trim, bounds, clearance, material and grain. The matrix separately
+  checked guillotine stage support. Eighteen cases logged warnings, chiefly
+  automatic free-cut retries; one invalid consolidation candidate was rejected
+  and its valid incoming layout retained.
+- **Additional feedback:** A mixed-size priced-stock variant exposed a
+  prototype-fill error not covered by the original grid. With only prototype
+  parts, filling chose a large sheet costing 50 instead of two small sheets
+  costing 20. With bulk parts, filling cost 70 instead of the available
+  prototype-only plan's 40. An excessively large fixed prototype profit also
+  prevented an obvious bulk fill in a case where filling would cost 30 instead
+  of 50.
+- **Tried:** Size prototype profit just above the combined bulk area-profit,
+  retaining priority while making bulk improvements meaningful to the solver.
+  Skip unnecessary filling when a material has no bulk. For each material
+  with multiple stock types, compare filled and unfilled candidates by
+  placement, the selected material objective and sheet count; when minimizing
+  sheets, prefer using available offcuts to consuming full sheets. The
+  comparison is bounded, not a proof of global optimality.
+- **Focused results:** The three examples now cost 20, 40 and 30 respectively;
+  the last uses a single filled sheet. Focused cases also cover independent
+  choices across two materials and available-offcut preference. The 44 relevant
+  prototype, solver and shortage tests passed; the changed modules passed
+  Pyright and Ruff. Final affected-option reruns and independent approvals
+  follow below.
+- **Practical trade-off:** In the grain-locked positive-spacing baseline,
+  consolidation reduced inferred dimensions from 14 to 12 with 65 inferred
+  cuts unchanged, but increased raw inferred leftovers from 10 to 12; the
+  largest inferred rectangle and substantial area were unchanged. These
+  figures are geometry-based proxies, not verified workshop operations.
+
+## P-31 — Compare whole prototype plans
+
+- **Feedback:** Comparing the affected final cases against P-30 exposed a
+  regression in the kitchen's zero-trim variant: the initial correction used
+  17 sheets where the previous solver used 16. Five alternating runs of each
+  version reproduced 17 and 16 sheets respectively. A locally denser
+  prototype front does not necessarily leave the best arrangement for the
+  remaining job.
+- **Tried:** Compare the balanced-profit fill, the previous high-profit fill
+  and the prototype-only plan per material, ranking the complete front plus
+  overflow by unplaced parts and the selected material objective. Both profit
+  scales remain high enough to prioritize every prototype part. For a single
+  stock type, a conservative area lower bound skips an overflow solve only when
+  it cannot improve an already complete material plan.
+- **Results:** Five fresh runs of the zero-trim kitchen variant returned 16
+  sheets; a deterministic competing-layout test verifies the whole-plan
+  selection without assuming every time-limited solve is repeatable. The
+  mixed-stock examples remain at 20, 40 and 30, and the beneficial fill still
+  uses one sheet. This is a bounded comparison, not a global-optimum guarantee.
+- **Runtime trade-off:** A kitchen vertical cost settings comparison took
+  18.7 s with the initial P-30 correction, 52.6 s when all candidate overflows
+  were solved, and 36.1 s after area-bound pruning. These are individual
+  wall-clock samples, not a benchmark guarantee; the stronger comparison still
+  adds latency. The final option rerun and independent reviews follow below.
+
+## P-32 — Preserve effort tie-breaks
+
+- **Feedback:** Among 137 affected P-30 cases, two repeat-setting kitchen
+  variants used the same material but returned more inferred settings and cuts.
+  Individual anytime solves can vary, so this alone does not establish a
+  deterministic regression. The candidate comparison nevertheless ranked only
+  material use and could skip an equally material-efficient alternative with
+  less estimated work.
+- **Tried:** With repeatable settings enabled, compare tied material plans by
+  consumed area and then inferred job-wide settings and cuts, including
+  materials already selected. Retain equal-sheet candidates for this effort
+  comparison. Candidate front sheets are independently validated first; an
+  invalid candidate is logged and rejected. These are still bounded,
+  order-dependent comparisons, not a globally optimal cutting sequence.
+- **Results:** A deterministic equal-yield fixture now selects 2 settings and
+  3 cuts instead of 3 settings and 5 cuts when the preference is enabled;
+  without it, the original material-only tie remains. An invalid overlapping
+  front is rejected while a valid fallback is retained. The 148 focused
+  optimizer and geometry tests passed, as did the repository's 18-project
+  benchmark check.
+- **Repeatability caveat:** The subsequent full matrix returned 17 sheets for
+  the zero-trim kitchen variant, despite the five 16-sheet samples in P-31.
+  Five alternating old/new runs then returned 16 sheets in 4/5 and 3/5 runs,
+  respectively; both versions also returned 17. A further five pruned and five
+  unpruned new runs each returned 16 in 4/5 cases. The solver is time-limited,
+  so these small samples do not prove a stable improvement or guarantee 16.
+
+## P-33 — Final option verification
+
+- **Snapshot scope:** During review, the workspace's kitchen-v2 project changed
+  from the tested 102-part version to 170 parts. The user chose to review the
+  earlier snapshot. Its recorded input hash matches the project at `6c709e7`;
+  results below do not validate the current, expanded kitchen-v2 project.
+- **Coverage:** The final merged matrix covers 840 scenarios across all 18
+  benchmarks, including 28 expected input rejections. An independent audit
+  checked 812 solutions, 7,481 sheets and 83,957 parts without a geometry,
+  accounting, inventory or grain problem. Stage support was checked separately.
+  Sixteen cases emitted warnings: 15 automatic free-cut retries and one rejected
+  consolidation candidate whose valid input layout was retained.
+- **Additional checks:** Covered 90 free-cut numeric cases, 26 include-only
+  cases, 24 priced prototype cases, 83 settings/parameter cases and 45 option
+  boundaries. Audited 624 captured settings/parameter trial results. The fast
+  suite passed 450 tests, and the 18-project benchmark check passed. The full
+  numeric option space was not exhaustively enumerated.
+- **Outcome:** Among 137 affected old/new samples, guillotine material use
+  improved in six and was unchanged in 65. The large free-cut all-prototype
+  sample used 97 rather than 96 sheets in both fill modes; that code path was
+  unchanged and is time-limited. Among ten equal-material repeat-setting
+  guillotine samples, nine ranked better by settings first and cuts second,
+  and one was unchanged. In one of the nine, settings fell by four while cuts
+  rose by one. These are individual samples, not guarantees.
+- **Latency and visuals:** A final kitchen vertical/cost settings comparison
+  took 36.2 s, and the repeat-setting version took 54.9 s. Kitchen-v2's
+  all-prototype, filled repeat-setting comparison took 53.5 s. These are single
+  wall-clock samples and the comparison intentionally spends time on multiple
+  candidates. Generated full cutlists for all 18 benchmarks and five option
+  variants, plus paired visual samples. Effort and leftover measures remain
+  geometric proxies; physical cutting and global optimality were not verified.
+- **Output precision finding:** The existing millimetre formatter rounds CSV
+  coordinates and PDF kerf labels to whole millimetres. For example, the
+  kitchen-cabinets snapshot has a valid 2.2 mm in-memory gap but exports a
+  2 mm gap in its CSV and labels the kerf as 2 mm. The geometry audit above
+  does not establish that exported coordinates preserve fractional clearance.
+
+## P-34 — Review blockers and export correction
+
+- **Independent feedback:** All three reviewers blocked the selected snapshot
+  because fractional CSV coordinates and PDF kerf labels could be misleading.
+  The woodworking reviewer also requested that extra part spacing be shown.
+  The implementation reviewer found that a failed optional second prototype-fill
+  subprocess could abort an otherwise valid first candidate.
+- **Tried:** CSV now preserves fractional coordinates and dimensions in both
+  project units rather than using the whole-mm/three-decimal display formatter.
+  PDF and GUI cutting dimensions use a shared six-decimal display formatter;
+  PDF sheet footers also show extra part spacing. The existing general-purpose
+  whole-mm formatter remains unchanged. Expected backend failures in an
+  optional prototype-fill trial are logged and skipped, retaining valid
+  alternatives or the prototype-only fallback.
+- **Results:** Regenerated all 23 snapshot cutlists. The kitchen-cabinets CSV
+  now places the second 720 mm part at 722.2 mm, and the PDF labels the kerf
+  as 2.2 mm; the grain-locked spacing variant shows its extra 1 mm. Re-exported
+  all 812 captured solutions and checked 7,481 sheets, 83,957 parts and
+  914,731 part pairs, including 37 inch-unit cases: no coordinate, dimension
+  or clearance failures at 0.000001 mm tolerance. The smallest apparent
+  clearance margins were within floating-point noise. PDF display values are
+  rounded to six decimal places and are not exact machine coordinates.
+- **Verification:** First-trial, second-trial and dual-trial backend failures
+  retain validated alternatives and emit warnings in focused fault-injection
+  tests. Fractional metric and inch CSV, SVG, GUI and PDF-label tests pass. The
+  fast suite passed 457 tests; all three affected slow PDF tests passed. Ruff,
+  formatting, Pyright and whitespace checks passed. Independent re-review of
+  the regenerated exports and final implementation follows.
+
+## P-35 — Final independent re-review
+
+- **Optimization:** **Approved.** Rechecked all 23 regenerated CSVs and
+  reserialized the 812 captured solutions without clearance errors. Cost can
+  still favor more sheets; the grain-locked spacing example reduces inferred
+  settings while increasing raw leftover regions. Timed runs can vary.
+- **Woodworking:** **Approved.** Confirmed the 2.2 mm kerf and CSV gap, the
+  extra-spacing label, and the 23 regenerated CSVs. Across the 18 benchmark
+  projects, narrow parts still need support and identification, prototype-filled
+  sheets can mix prototype and bulk parts, and estimated remnants should be
+  measured before reuse. No physical cutting was performed.
+- **Implementation:** **Approved.** Reviewed the precision changes, the
+  logged trial-failure fallback and the GUI/SVG consistency update. Five
+  additional focused GUI tests passed.
+- **Scope and limits:** All three approvals apply to the selected 102-part
+  kitchen-v2 snapshot, not the concurrently modified 170-part project.
+  Numeric options were sampled rather than exhaustively enumerated; cutting
+  metrics are inferred, the solver is time-limited, and prototype fill still
+  uses the documented fallback for free cutting and mixed-grain groups.

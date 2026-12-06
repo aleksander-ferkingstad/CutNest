@@ -10,15 +10,19 @@ non-PackingSolver inner strategy always uses the plain two-phase pack.
 from __future__ import annotations
 
 import logging
+import subprocess
 from collections import Counter, defaultdict
 
 from cutnest.expand import PartInstance, Plan
-from cutnest.model import Options, Project
+from cutnest.model import Options, Project, Stock
 from cutnest.pack import packsolver
 from cutnest.pack.base import Sheet, Solution, Strategy
+from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
 from cutnest.pack.validate import validate_solution
 
 logger = logging.getLogger(__name__)
+
+_REFERENCE_PROTOTYPE_PROFIT = 10**12
 
 
 def with_all_prototypes(project: Project) -> Project:
@@ -79,6 +83,17 @@ def _reindex(sheets: list[Sheet]) -> list[Sheet]:
     return out
 
 
+def _area_lower_bound(instances: list[PartInstance], stock: Stock, trim: float) -> int:
+    """Bound overflow sheets using the solver's rounded integer dimensions."""
+    if not instances:
+        return 0
+    usable_l = packsolver._to_i_down(stock.length - 2 * trim)
+    usable_w = packsolver._to_i_down(stock.width - 2 * trim)
+    usable_area = usable_l * usable_w
+    area = sum(packsolver._to_i_up(i.length) * packsolver._to_i_up(i.width) for i in instances)
+    return (area + usable_area - 1) // usable_area
+
+
 class PrototypeFirstStrategy:
     """Pack a prototype copy onto dense front sheets, then the bulk after."""
 
@@ -123,9 +138,35 @@ class PrototypeFirstStrategy:
         time_limit = packsolver.resolve_time_limit(options)
         proto_ids = {id(i) for i in proto}
         front_sheets: list[Sheet] = []
+        overflow_sheets: list[Sheet] = []
         leftover_bulk: list[PartInstance] = []
         unplaced_proto: list[PartInstance] = []
+        unplaced_bulk: list[PartInstance] = []
         front_used: Counter = Counter()
+
+        def rank(
+            sheets: list[Sheet], unplaced: list[PartInstance]
+        ) -> tuple[int, float, int, float, int, int]:
+            if options.objective == "cost":
+                cost = Solution(self.name, tuple(sheets), ()).total_cost(plan.stocks)
+                if cost is None and sheets:
+                    raise ValueError("cost objective requires priced stock")
+                primary = cost if cost is not None else 0.0
+            else:
+                primary = float(sum(not plan.stocks[s.stock_id].is_offcut for s in sheets))
+            if options.prefer_fewer_cuts:
+                work = estimate_manual_cut_metrics(
+                    [*front_sheets, *overflow_sheets, *sheets], kerf=options.kerf
+                )
+                return (
+                    len(unplaced),
+                    primary,
+                    len(sheets),
+                    sum(sheet.total_area for sheet in sheets),
+                    work.job_settings,
+                    work.cuts,
+                )
+            return (len(unplaced), primary, len(sheets), 0.0, 0, 0)
 
         for material, insts in plan.by_material.items():
             proto_m = [i for i in insts if id(i) in proto_ids]
@@ -140,25 +181,83 @@ class PrototypeFirstStrategy:
                 _sub_plan(proto_m, plan.stocks, plan.stocks_by_material, plan.additional_stock_ids),
                 options,
             )
-            if proto_sol.unplaced or proto_sol.sheets_used > stock.quantity:
+            if not bulk_m or proto_sol.unplaced or proto_sol.sheets_used > stock.quantity:
                 fronts, lo_bulk = list(proto_sol.sheets), bulk_m
                 unplaced_proto.extend(proto_sol.unplaced)
             else:
-                fronts, lo_bulk, lo_proto = packsolver.knapsack_front(
-                    proto_m, bulk_m, stock, proto_sol.sheets_used, options, time_limit
+                fills: list[tuple[list[Sheet], list[PartInstance]]] = []
+                floors = (0,)
+                if packsolver._prototype_profit(bulk_m) < _REFERENCE_PROTOTYPE_PROFIT:
+                    floors += (_REFERENCE_PROTOTYPE_PROFIT,)
+                candidate_plan = _sub_plan(
+                    list(insts), plan.stocks, plan.stocks_by_material, plan.additional_stock_ids
                 )
-                if lo_proto or not fronts:
-                    # Joint pack fell short: keep the proto-only front, spill all bulk.
+                for floor in floors:
+                    try:
+                        candidate, remaining, lo_proto = packsolver.knapsack_front(
+                            proto_m,
+                            bulk_m,
+                            stock,
+                            proto_sol.sheets_used,
+                            options,
+                            time_limit,
+                            profit_floor=floor,
+                        )
+                    except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
+                        logger.warning(
+                            "prototype fill trial failed for %s (profit floor %d): %s",
+                            material,
+                            floor,
+                            e,
+                        )
+                        continue
+                    if lo_proto or not candidate or (candidate, remaining) in fills:
+                        continue
+                    candidate_solution = Solution(self.name, tuple(candidate), tuple(remaining))
+                    violations = validate_solution(candidate_solution, candidate_plan, options)
+                    if violations:
+                        logger.warning("prototype fill rejected: %s", violations[0])
+                        continue
+                    fills.append((candidate, remaining))
+                if not fills:
                     fronts, lo_bulk = list(proto_sol.sheets), bulk_m
+                else:
+                    candidates: list[tuple[list[Sheet], list[Sheet], list[PartInstance]]] = []
+                    for candidate_fronts, remaining in [*fills, (list(proto_sol.sheets), bulk_m)]:
+                        if len(stocks) == 1 and candidates:
+                            best = min(
+                                candidates,
+                                key=lambda choice: rank(choice[0] + choice[1], choice[2]),
+                            )
+                            minimum = len(candidate_fronts) + _area_lower_bound(
+                                remaining, stock, options.trim_edge
+                            )
+                            best_count = len(best[0]) + len(best[1])
+                            if not best[2] and (
+                                minimum > best_count
+                                or (minimum == best_count and not options.prefer_fewer_cuts)
+                            ):
+                                continue
+                        used = Counter(s.stock_id for s in candidate_fronts)
+                        overflow, unplaced = self._overflow(plan, remaining, used, options)
+                        candidates.append((candidate_fronts, overflow, unplaced))
+                    fronts, selected_overflow, selected_unplaced = min(
+                        candidates, key=lambda choice: rank(choice[0] + choice[1], choice[2])
+                    )
+                    overflow_sheets.extend(selected_overflow)
+                    unplaced_bulk.extend(selected_unplaced)
+                    lo_bulk = []
             front_sheets.extend(fronts)
             for s in fronts:
                 front_used[s.stock_id] += 1
             leftover_bulk.extend(lo_bulk)
 
         overflow, unplaced = self._overflow(plan, leftover_bulk, front_used, options)
-        sheets = _reindex(front_sheets + overflow)
+        overflow_sheets.extend(overflow)
+        unplaced_bulk.extend(unplaced)
+        sheets = _reindex(front_sheets + overflow_sheets)
         return Solution(
-            strategy=self.name, sheets=tuple(sheets), unplaced=tuple(unplaced_proto + unplaced)
+            strategy=self.name, sheets=tuple(sheets), unplaced=tuple(unplaced_proto + unplaced_bulk)
         )
 
     def _fallback(

@@ -57,8 +57,12 @@ def test_material_group_rejects_mismatched_thickness_or_purchase_choices(other, 
 
 
 @pytest.mark.parametrize("method", ["guillotine", "free"])
-@pytest.mark.parametrize("prototype", [False, True])
-def test_shortage_uses_available_inventory_before_buying(method, prototype):
+@pytest.mark.parametrize(
+    ("prototype", "prototype_fill"),
+    [(False, False), (True, False), (True, True)],
+    ids=["ordinary", "prototype-only", "prototype-filled"],
+)
+def test_shortage_uses_available_inventory_before_buying(method, prototype, prototype_fill):
     if not (available() if method == "guillotine" else available_free()):
         pytest.skip("PackingSolver binary unavailable")
     project = Project.model_validate(
@@ -110,7 +114,7 @@ def test_shortage_uses_available_inventory_before_buying(method, prototype):
         project,
         project.options,
         prototype_first=prototype,
-        prototype_fill=False,
+        prototype_fill=prototype_fill,
     )
     solution = strategy.solve(plan, project.options)
 
@@ -118,7 +122,7 @@ def test_shortage_uses_available_inventory_before_buying(method, prototype):
     assert solution.sheets_per_stock() == {"large": 1, "small": 2, "scrap": 1}
     assert solution.extra_stock == {"small": 1}
     assert not validate_solution(solution, plan, project.options)
-    if prototype:
+    if prototype and not prototype_fill:
         assert all(p.instance.assembly_index == 0 for p in solution.sheets[0].placements)
 
 

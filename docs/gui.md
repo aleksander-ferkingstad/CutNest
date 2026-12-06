@@ -84,7 +84,9 @@ cutnest-gui --online             # browser-based file handling for remote use
   Sizes follow the drawn orientation, including rotated parts, and include
   oversize and edge-banding allowances. Download a **Sheet SVG** to zoom
   without pixelation. Download the plan as **PDF**, the cut list as **CSV**, and
-  per-sheet **DXF** (zipped).
+  per-sheet **DXF** (zipped). CSV dimensions and coordinates retain fractional
+  values in the project's units. PDF and GUI cutting dimensions show up to six
+  decimal places; PDF sheets list the kerf and any extra part spacing.
 - **Find simplest settings** compares two/three main stages and the permitted
   first-cut directions, with eight samples each (at most 48 trials). It retains
   the selected material objective and never trades away material use. At

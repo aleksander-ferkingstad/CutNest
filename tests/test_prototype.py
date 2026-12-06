@@ -6,7 +6,9 @@ binary; the NaiveStrategy fallback path runs binary-free.
 
 from __future__ import annotations
 
+import subprocess
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,8 @@ from cutnest.expand import PartInstance, Plan, expand
 from cutnest.loader import load_project
 from cutnest.model import Grain, Options, Stock
 from cutnest.pack import packsolver
+from cutnest.pack.base import Placement, Sheet
+from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
 from cutnest.pack.packsolver import PackSolverStrategy
 from cutnest.pack.prototype import PrototypeFirstStrategy, with_all_prototypes
 from cutnest.pack.validate import validate_solution
@@ -29,14 +33,16 @@ needs_binary = pytest.mark.skipif(
 )
 
 
-def _inst(aid: str, idx: int, name: str, length: float, width: float) -> PartInstance:
+def _inst(
+    aid: str, idx: int, name: str, length: float, width: float, *, material: str = "m"
+) -> PartInstance:
     return PartInstance(
         assembly_id=aid,
         assembly_index=idx,
         target_index=0,
         part_id=None,
         part_name=name,
-        material="m",
+        material=material,
         length=length,
         width=width,
     )
@@ -84,6 +90,272 @@ def test_prototype_kitchen_is_feasible_dense_and_front_loaded() -> None:
     # Joint knapsack fill keeps the overhead small: at most one extra front
     # sheet per material (kitchen has 3 materials), vs the old +2 / -10pp.
     assert proto.sheets_used <= plain.sheets_used + 3
+
+
+@needs_binary
+def test_prototype_fill_compares_the_whole_material_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    stock = Stock(
+        id="sheet", material="m", length=100, width=100, thickness=18, quantity=3, grain="length"
+    )
+    proto, a, b, c = (
+        replace(_inst("box", index, name, length, width), grain="length")
+        for index, name, length, width in (
+            (0, "prototype", 60, 60),
+            (1, "a", 40, 100),
+            (1, "b", 60, 40),
+            (1, "c", 60, 70),
+        )
+    )
+    instances = (proto, a, b, c)
+    plan = Plan(instances, {stock.id: stock}, {"m": instances}, {"m": [stock]})
+
+    def candidate(_proto, _bulk, selected_stock, _n_bins, _options, _time_limit, *, profit_floor=0):
+        if profit_floor:
+            part, x, y, remaining = b, 0, 60, [a, c]
+        else:
+            part, x, y, remaining = a, 60, 0, [b, c]
+        sheet = Sheet(
+            selected_stock.id,
+            0,
+            100,
+            100,
+            (
+                Placement(proto, 0, 0, 60, 60, False),
+                Placement(part, x, y, part.length, part.width, False),
+            ),
+        )
+        return [sheet], remaining, []
+
+    monkeypatch.setattr(packsolver, "knapsack_front", candidate)
+    options = Options(cut_method="guillotine", objective="sheets")
+
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert solution.parts_placed == len(instances)
+    assert solution.sheets_used == 2
+    assert {placement.instance.part_name for placement in solution.sheets[0].placements} == {
+        "prototype",
+        "b",
+    }
+
+
+@needs_binary
+def test_prototype_priority_exceeds_total_bulk_profit() -> None:
+    stock = Stock(id="sheet", material="m", length=200_000, width=200_000, thickness=18, quantity=2)
+    instances = tuple(_inst("box", index, "panel", 100_000, 200_000) for index in (0, 1, 1))
+    plan = Plan(instances, {stock.id: stock}, {"m": instances}, {"m": [stock]})
+    options = Options(cut_method="guillotine", objective="sheets")
+
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert {p.instance.assembly_index for p in solution.sheets[0].placements} == {0, 1}
+    assert solution.sheets_used == 2
+
+
+@needs_binary
+@pytest.mark.parametrize("prefer_fewer_cuts", [False, True])
+def test_prototype_fill_breaks_equal_material_ties_on_work_when_requested(
+    monkeypatch: pytest.MonkeyPatch, prefer_fewer_cuts: bool
+) -> None:
+    stock = Stock(id="sheet", material="m", length=100, width=100, thickness=18, quantity=2)
+    proto, a, b = (
+        _inst("box", index, name, length, 20)
+        for index, name, length in ((0, "prototype", 20), (1, "a", 40), (1, "b", 40))
+    )
+    instances = (proto, a, b)
+    plan = Plan(instances, {stock.id: stock}, {"m": instances}, {"m": [stock]})
+
+    def candidate(_proto, _bulk, selected_stock, _n_bins, _options, _time_limit, *, profit_floor=0):
+        positions = ((0, 0), (20, 0), (60, 0)) if profit_floor else ((0, 0), (0, 20), (0, 40))
+        placements = tuple(
+            Placement(inst, x, y, inst.length, inst.width, False)
+            for inst, (x, y) in zip(instances, positions, strict=True)
+        )
+        return [Sheet(selected_stock.id, 0, 100, 100, placements)], [], []
+
+    monkeypatch.setattr(packsolver, "knapsack_front", candidate)
+    options = Options(prefer_fewer_cuts=prefer_fewer_cuts)
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert solution.sheets_used == 1
+    work = estimate_manual_cut_metrics(solution.sheets)
+    assert (work.job_settings, work.cuts) == ((2, 3) if prefer_fewer_cuts else (3, 5))
+
+
+@needs_binary
+def test_invalid_prototype_fill_is_rejected(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    stock = Stock(id="sheet", material="m", length=100, width=100, thickness=18, quantity=2)
+    proto, bulk = (_inst("box", index, "panel", 40, 40) for index in (0, 1))
+    instances = (proto, bulk)
+    plan = Plan(instances, {stock.id: stock}, {"m": instances}, {"m": [stock]})
+
+    def candidate(_proto, _bulk, selected_stock, _n_bins, _options, _time_limit, *, profit_floor=0):
+        placements = tuple(Placement(inst, 0, 0, 40, 40, False) for inst in instances)
+        return [Sheet(selected_stock.id, 0, 100, 100, placements)], [], []
+
+    monkeypatch.setattr(packsolver, "knapsack_front", candidate)
+    options = Options(prefer_fewer_cuts=True)
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert solution.parts_placed == len(instances)
+    assert "prototype fill rejected" in caplog.text
+
+
+@needs_binary
+@pytest.mark.parametrize("failed_floors", [{0}, {10**12}, {0, 10**12}])
+def test_failed_prototype_fill_trial_keeps_valid_alternatives(
+    monkeypatch: pytest.MonkeyPatch, caplog, failed_floors: set[int]
+) -> None:
+    stock = Stock(id="sheet", material="m", length=100, width=100, thickness=18, quantity=2)
+    proto, bulk = (_inst("box", index, "panel", 40, 40) for index in (0, 1))
+    instances = (proto, bulk)
+    plan = Plan(instances, {stock.id: stock}, {"m": instances}, {"m": [stock]})
+
+    def candidate(_proto, _bulk, selected_stock, _n_bins, _options, _time_limit, *, profit_floor=0):
+        if profit_floor in failed_floors:
+            raise subprocess.CalledProcessError(1, ["packingsolver"])
+        placements = (
+            Placement(proto, 0, 0, 40, 40, False),
+            Placement(bulk, 40, 0, 40, 40, False),
+        )
+        return [Sheet(selected_stock.id, 0, 100, 100, placements)], [], []
+
+    monkeypatch.setattr(packsolver, "knapsack_front", candidate)
+    options = Options()
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert solution.parts_placed == len(instances)
+    assert solution.sheets_used == (2 if len(failed_floors) == 2 else 1)
+    assert caplog.text.count("prototype fill trial failed") == len(failed_floors)
+
+
+@needs_binary
+@pytest.mark.parametrize(
+    ("copies", "small_quantity", "large_width", "large_cost", "expected_cost"),
+    [
+        (1, 2, 100, 50, 20),
+        (2, 4, 100, 50, 40),
+        (2, 2, 200, 30, 30),
+    ],
+    ids=["prototype-only", "cheaper-small-stock", "beneficial-fill"],
+)
+def test_prototype_fill_respects_mixed_stock_cost(
+    copies: int, small_quantity: int, large_width: int, large_cost: int, expected_cost: int
+) -> None:
+    small = Stock(
+        id="small",
+        material="m",
+        length=100,
+        width=100,
+        thickness=18,
+        quantity=small_quantity,
+        cost=10,
+    )
+    large = Stock(
+        id="large",
+        material="m",
+        length=400,
+        width=large_width,
+        thickness=18,
+        quantity=2,
+        cost=large_cost,
+    )
+    instances = tuple(
+        _inst("box", index, "panel", 100, 100) for index in range(copies) for _ in range(2)
+    )
+    stocks = {small.id: small, large.id: large}
+    plan = Plan(instances, stocks, {"m": instances}, {"m": [small, large]})
+    options = Options(cut_method="guillotine", objective="cost")
+
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert solution.parts_placed == len(instances)
+    assert _proto_on_front(solution, lambda inst: inst.assembly_index == 0)
+    assert solution.total_cost(stocks) == expected_cost
+    if expected_cost == 30:
+        assert solution.sheets_used == 1
+        assert {
+            placement.instance.assembly_index for placement in solution.sheets[0].placements
+        } == {
+            0,
+            1,
+        }
+
+
+@needs_binary
+def test_prototype_fill_selects_each_material_independently() -> None:
+    stocks = {
+        "a-small": Stock(
+            id="a-small", material="a", length=100, width=100, thickness=18, quantity=4, cost=10
+        ),
+        "a-large": Stock(
+            id="a-large", material="a", length=400, width=100, thickness=18, quantity=2, cost=50
+        ),
+        "b-small": Stock(
+            id="b-small", material="b", length=100, width=100, thickness=18, quantity=2, cost=10
+        ),
+        "b-large": Stock(
+            id="b-large", material="b", length=400, width=200, thickness=18, quantity=2, cost=30
+        ),
+    }
+    by_material = {
+        material: tuple(
+            _inst(material, index, "panel", 100, 100, material=material)
+            for index in range(2)
+            for _ in range(2)
+        )
+        for material in ("a", "b")
+    }
+    instances = tuple(part for parts in by_material.values() for part in parts)
+    plan = Plan(
+        instances,
+        stocks,
+        by_material,
+        {"a": [stocks["a-small"], stocks["a-large"]], "b": [stocks["b-small"], stocks["b-large"]]},
+    )
+    options = Options(cut_method="guillotine", objective="cost")
+
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"a", "b"})).solve(
+        plan, options
+    )
+
+    assert not validate_solution(solution, plan, options)
+    assert solution.parts_placed == len(instances)
+    assert _proto_on_front(solution, lambda inst: inst.assembly_index == 0)
+    assert solution.total_cost(stocks) == 70
+    assert solution.sheets_per_stock() == {"a-small": 4, "b-large": 1}
+
+
+@needs_binary
+def test_prototype_fill_prefers_available_offcuts() -> None:
+    offcut = Stock(
+        id="scrap",
+        material="m",
+        length=100,
+        width=100,
+        thickness=18,
+        quantity=4,
+        is_offcut=True,
+    )
+    full = Stock(id="full", material="m", length=400, width=100, thickness=18, quantity=2)
+    instances = tuple(
+        _inst("box", index, "panel", 100, 100) for index in range(2) for _ in range(2)
+    )
+    stocks = {offcut.id: offcut, full.id: full}
+    plan = Plan(instances, stocks, {"m": instances}, {"m": [offcut, full]})
+    options = Options(cut_method="guillotine", objective="sheets")
+
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert solution.parts_placed == len(instances)
+    assert solution.sheets_per_stock() == {"scrap": 4}
 
 
 @needs_binary

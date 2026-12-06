@@ -4,7 +4,7 @@ CutNest computes entirely in mm. A project may declare ``units = "inch"`` in
 ``[project]`` and give dimensions as plain numbers or fractional strings
 ("23", "23.5", "23 1/2", "23-1/2", "1/2"); :func:`to_mm` rewrites the raw TOML
 dict to mm before validation, so the model and solver never see inches. Output
-is currently always mm (inch-formatted output is a follow-up).
+is displayed in the project's chosen units.
 """
 
 from __future__ import annotations
@@ -108,6 +108,12 @@ def length_suffix(units: str) -> str:
 def fmt_length(mm: float, units: str) -> str:
     """Format a length value (no unit suffix): integer mm, or 3-dp inches."""
     return f"{mm / MM_PER_INCH:.3f}" if units == "inch" else f"{mm:.0f}"
+
+
+def fmt_precise_length(mm: float, units: str) -> str:
+    """Format a cutting dimension with up to six decimal places."""
+    text = f"{from_mm(mm, units):.6f}".rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
 
 
 def fmt_dims(length_mm: float, width_mm: float, units: str) -> str:
