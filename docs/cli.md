@@ -15,13 +15,16 @@ Options:
   -p, --project FILE      Project file to solve.  [required]
   -o, --output FILE       Write the cutting plan PDF to PATH
                           (default: <project>.pdf next to the project).
-  --test-fit              Lay out exactly one of each assembly (prototype run).
   --csv FILE              Also write a per-part CSV cut list.
   --dxf PATH              Also write one DXF per sheet (file or dir).
   --time-budget SECONDS   Solver time budget for PackingSolver (anytime;
                           it reaches its best in well under a second on
                           most jobs). (--deep-budget is a deprecated alias.)
   --prototype             Pack one copy of each prototype assembly first.
+  --prototype-all         Prototype every assembly (implies --prototype).
+  --prototype-fill / --no-prototype-fill
+                          Fill gaps on the prototype sheets with other parts,
+                          or keep them to prototype parts only (default: fill).
   --optimize-params       Grid-search [param.*] dimensions for the selected objective.
   --param-trials INTEGER  Max param combinations to evaluate (default 2000).
   -v, --verbose           Show solver warnings and per-sheet statistics.
@@ -35,18 +38,21 @@ Options:
 
 ```sh
 cutnest -p demo.toml                 # solve, write demo.pdf next to it
-cutnest -p demo.toml --test-fit      # lay out one of each assembly only
+cutnest -p demo.toml --prototype-all --no-prototype-fill
+                                     # one of each assembly on its own first sheets
 cutnest -p demo.toml --csv cuts.csv  # also dump a per-part CSV cut list
 cutnest -p demo.toml --dxf dxf/      # also dump one DXF per sheet for CAM/CNC
 cutnest --help                       # full CLI surface
 ```
 
-`--test-fit` and `--prototype` are assembly-aware workflows — see
+`--prototype` and its options are assembly-aware workflows — see
 [Assemblies](assemblies.md).
 
 Parameter sweeps rank fewer unplaced parts first, then the selected `objective`
 (`sheets` or `cost`), then sheet count and waste as tie-breakers. The search
 reports the trial result and solves again at the selected dimensions.
+When combined with `--prototype`, the trials use the same prototype-first
+behavior as the final solve.
 
 ## Per-part CSV
 

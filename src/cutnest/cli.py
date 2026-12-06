@@ -15,14 +15,11 @@ from cutnest.export.csv import write_csv
 from cutnest.export.dxf import write_dxf
 from cutnest.loader import ProjectError, load_project, load_raw
 from cutnest.model import Options, Project
-from cutnest.pack.cut_tree import (
-    count_cuts_per_sheet,
-    largest_offcut_per_sheet,
-    recoverable_offcuts_per_sheet,
-)
+from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
+from cutnest.pack.cut_tree import largest_offcut_per_sheet, recoverable_offcuts_per_sheet
 from cutnest.pack.metrics import banding_bom, part_fit_count, reusable_cost_savings
-from cutnest.pack.prototype import PrototypeFirstStrategy
-from cutnest.pack.registry import pool_for
+from cutnest.pack.prototype import with_all_prototypes
+from cutnest.pack.registry import pool_for, prepare_strategy
 from cutnest.params import OptimizeResult, ParamError, optimize_params
 from cutnest.render.pdf import render_pdf
 from cutnest.units import FEET_PER_METER, fmt_area, fmt_dims, fmt_length, length_suffix
@@ -97,7 +94,14 @@ def _report_param_result(project: Project, result: OptimizeResult) -> None:
 
 
 def _optimize_project_params(
-    project_file: Path, project: Project, options: Options, *, max_trials: int
+    project_file: Path,
+    project: Project,
+    options: Options,
+    *,
+    max_trials: int,
+    prototype_first: bool,
+    prototype_all: bool,
+    prototype_fill: bool,
 ) -> Project:
     """Grid-search the project's [param.*] dimensions and return the project
     resolved at the winning values. Exits(2) on a user-facing error."""
@@ -111,7 +115,14 @@ def _optimize_project_params(
 
         try:
             result = optimize_params(
-                raw, project.param, options, max_trials=max_trials, on_trial=_on_trial
+                raw,
+                project.param,
+                options,
+                max_trials=max_trials,
+                on_trial=_on_trial,
+                prototype_first=prototype_first,
+                prototype_all=prototype_all,
+                prototype_fill=prototype_fill,
             )
         except ParamError as e:
             bar.close()
@@ -137,12 +148,6 @@ def _optimize_project_params(
     type=click.Path(dir_okay=False, path_type=Path),
     default=None,
     help="Path to write the cutting plan PDF (default: <project>.pdf next to PROJECT_FILE).",
-)
-@click.option(
-    "--test-fit",
-    is_flag=True,
-    default=False,
-    help="Lay out exactly one of each target assembly (prototype run).",
 )
 @click.option(
     "--csv",
@@ -192,6 +197,23 @@ def _optimize_project_params(
     ),
 )
 @click.option(
+    "--prototype-all",
+    is_flag=True,
+    default=False,
+    help="Prototype every assembly, ignoring 'prototype' in the TOML. Implies --prototype.",
+)
+@click.option(
+    "--prototype-fill/--no-prototype-fill",
+    "prototype_fill",
+    default=True,
+    show_default=True,
+    help=(
+        "Fill gaps on the prototype sheets with other parts (densest), or keep "
+        "them to prototype parts only so cutting just those sheets gives one "
+        "test build."
+    ),
+)
+@click.option(
     "--optimize-params",
     "optimize_params_flag",
     is_flag=True,
@@ -225,11 +247,12 @@ def _optimize_project_params(
 def main(
     project_file_opt: Path,
     output: Path | None,
-    test_fit: bool,
     csv_path: Path | None,
     dxf_path: Path | None,
     time_budget_cli: float | None,
     prototype_first: bool,
+    prototype_all: bool,
+    prototype_fill: bool,
     optimize_params_flag: bool,
     param_trials: int,
     verbose: bool,
@@ -251,6 +274,9 @@ def main(
     # Solver time budget: CLI flag wins over [options].deep_budget.
     budget = time_budget_cli if time_budget_cli is not None else project.options.deep_budget
     options = project.options.model_copy(update={"deep_budget": budget})
+    if prototype_all:
+        prototype_first = True
+        project = with_all_prototypes(project)
 
     if optimize_params_flag:
         if not project.param:
@@ -260,10 +286,16 @@ def main(
             )
             sys.exit(2)
         project = _optimize_project_params(
-            resolved_project_file, project, options, max_trials=param_trials
+            resolved_project_file,
+            project,
+            options,
+            max_trials=param_trials,
+            prototype_first=prototype_first,
+            prototype_all=prototype_all,
+            prototype_fill=prototype_fill,
         )
 
-    plan = expand(project, test_fit=test_fit)
+    plan = expand(project)
 
     pool = pool_for(options.cut_method)
     if not pool:
@@ -293,8 +325,13 @@ def main(
                 "warning: --prototype has no effect: no assemblies have 'prototype = true'",
                 err=True,
             )
-        else:
-            strategy = PrototypeFirstStrategy(strategy, proto_ids)
+    strategy = prepare_strategy(
+        strategy,
+        project,
+        options,
+        prototype_first=prototype_first,
+        prototype_fill=prototype_fill,
+    )
 
     solution = strategy.solve(plan, options)
 
@@ -344,10 +381,10 @@ def main(
 
     # Cut-tree metrics: only for guillotine layouts.
     if is_guillotine:
-        cuts_total = sum(
-            c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf)
-        )
-        _stat("total cuts:", str(cuts_total))
+        cut_metrics = estimate_manual_cut_metrics(solution.sheets, kerf=project.options.kerf)
+        _stat("job settings:", f"{cut_metrics.job_settings} unique")
+        _stat("sheet settings:", str(cut_metrics.settings_per_sheet))
+        _stat("total cuts:", str(cut_metrics.cuts))
 
         min_side = project.options.min_reusable_side
         max_side = project.options.max_reusable_side

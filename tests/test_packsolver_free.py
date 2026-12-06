@@ -65,7 +65,7 @@ def test_free_respects_grain_lock() -> None:
     # (which now checks grain) agrees.
     project = load_project(PROJECTS / "grain-locked.toml")
     plan = expand(project)
-    opts = project.options.model_copy(update={"cut_method": "free", "respect_grain": True})
+    opts = project.options.model_copy(update={"cut_method": "free"})
 
     sol = PackSolverFreeStrategy().solve(plan, opts)
 
@@ -124,9 +124,10 @@ def _spacing_project(part_spacing: float) -> Project:
             },
             "assembly": {
                 "a": {
-                    "stock": "m",
                     "quantity": 1,
-                    "parts": [{"name": "p", "length": 480, "width": 480, "quantity": 4}],
+                    "parts": [
+                        {"stock": "m", "name": "p", "length": 480, "width": 480, "quantity": 4}
+                    ],
                 }
             },
             "options": {"cut_method": "free", "kerf": 0.0, "part_spacing": part_spacing},

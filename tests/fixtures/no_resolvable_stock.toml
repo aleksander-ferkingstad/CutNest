@@ -9,7 +9,7 @@ width = 1200
 thickness = 18
 quantity = 5
 
-# Assembly has no `stock` and the part doesn't override either.
+# The part has no `stock`.
 [assembly.cab]
 quantity = 1
 parts = [

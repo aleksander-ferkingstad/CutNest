@@ -63,14 +63,17 @@ def test_cli_reports_packsolver_strategy(tmp_path: Path) -> None:
 
 
 @needs_binary
-def test_cli_test_fit_flag(tmp_path: Path) -> None:
+def test_cli_prototype_all_without_fill(tmp_path: Path) -> None:
     out = tmp_path / "proto.pdf"
     runner = CliRunner()
-    result = runner.invoke(main, ["-p", str(FULL_SAMPLE), "-o", str(out), "--test-fit"])
+    result = runner.invoke(
+        main,
+        ["-p", str(FULL_SAMPLE), "-o", str(out), "--prototype-all", "--no-prototype-fill"],
+    )
 
     assert result.exit_code == 0, result.output
-    # 60cm = 8 parts, 80cm = 9 parts -> 17 total in test-fit mode.
-    assert "parts placed:   17" in result.output
+    assert "no assemblies have 'prototype = true'" not in result.output
+    assert "parts placed:   67" in result.output
 
 
 @needs_binary

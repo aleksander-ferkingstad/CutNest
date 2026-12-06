@@ -35,12 +35,27 @@ cutnest-gui path/to/project.toml # opens that file and auto-saves edits back to 
 - Edit stock, reclaimed offcuts, assemblies & parts, edge-banding, and
   `[param.*]` rows in spreadsheet-style grids — add a row at the bottom, tick
   the 🗑 column to delete one. Set the solver options (cut method, stages, first
-  cut, kerf, part spacing, objective, trims, reusable-offcut bounds) with plain
-  widgets.
+  cut, kerf, part spacing, objective, fewer-cuts preference, trims,
+  reusable-offcut bounds) with plain widgets.
+- Each part picks its material from a dropdown of the stock materials (a new row
+  copies the previous row's material) and sets its own grain and banding. Under
+  the parts grid, *Set material for all parts* changes a whole assembly at once,
+  and **⧉ Duplicate** copies the selected assembly.
+- *Prototype first* packs one copy of each prototype assembly on the front
+  sheets. *Prototype all assemblies* ignores the per-assembly flag, and *First
+  sheets* chooses whether those sheets are topped up with other parts or hold
+  prototype parts only.
 - The **Optimize** button runs the same pack pipeline as the CLI. The **Results**
   tab shows the headline stats (sheets, yield, cost, cuts, reusable scrap),
+  including a card for sheets used by each stock and thickness, with sheet
+  dimensions and reclaimed offcuts labelled,
   a per-stock breakdown and edge-banding BOM, then the cutting plan as a grid of
-  per-sheet drawings. Download the plan as **PDF**, the cut list as **CSV**, and
+  per-sheet vector drawings. Each sheet has a **Part dimensions** table keyed
+  to the drawing labels, with assembly/copy, quantity, and readable horizontal
+  (top edge) and vertical (left edge) cut sizes in the project's units.
+  Sizes follow the drawn orientation, including rotated parts, and include
+  oversize and edge-banding allowances. Download a **Sheet SVG** to zoom
+  without pixelation. Download the plan as **PDF**, the cut list as **CSV**, and
   per-sheet **DXF** (zipped).
 
 The GUI needs the same PackingSolver binary the CLI uses — see [Install](install.md).

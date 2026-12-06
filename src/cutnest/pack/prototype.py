@@ -1,18 +1,36 @@
 """Prototype-first packing.
 
-Packs one copy of each prototype assembly onto the front sheets (densely, via a
-knapsack co-pack with bulk), then packs the remaining bulk on fresh sheets.
-A non-PackingSolver inner strategy falls back to a plain two-phase pack.
+Packs one copy of each prototype assembly onto the front sheets, then packs
+the remaining bulk on fresh sheets. By default the front sheets are filled
+densely with bulk parts (a knapsack co-pack); with ``fill_gaps=False`` they hold
+prototype parts only, so cutting just those sheets yields one test build. A
+non-PackingSolver inner strategy always uses the plain two-phase pack.
 """
 
 from __future__ import annotations
 
+import logging
 from collections import Counter, defaultdict
 
 from cutnest.expand import PartInstance, Plan
-from cutnest.model import Options
+from cutnest.model import Options, Project
 from cutnest.pack import packsolver
 from cutnest.pack.base import Sheet, Solution, Strategy
+from cutnest.pack.validate import validate_solution
+
+logger = logging.getLogger(__name__)
+
+
+def with_all_prototypes(project: Project) -> Project:
+    """A copy of ``project`` with every assembly marked ``prototype``."""
+    return project.model_copy(
+        update={
+            "assembly": {
+                aid: asm.model_copy(update={"prototype": True})
+                for aid, asm in project.assembly.items()
+            }
+        }
+    )
 
 
 def _sub_plan(instances: list[PartInstance], stocks: dict, stocks_by_material: dict) -> Plan:
@@ -58,10 +76,16 @@ def _reindex(sheets: list[Sheet]) -> list[Sheet]:
 class PrototypeFirstStrategy:
     """Pack a prototype copy onto dense front sheets, then the bulk after."""
 
-    def __init__(self, inner: Strategy, prototype_ids: frozenset[str]) -> None:
+    def __init__(
+        self, inner: Strategy, prototype_ids: frozenset[str], *, fill_gaps: bool = True
+    ) -> None:
         self._inner = inner
         self._prototype_ids = prototype_ids
+        self._fill_gaps = fill_gaps
         self.name = inner.name
+
+    def available(self) -> bool:
+        return self._inner.available()
 
     def _is_proto(self, inst: PartInstance) -> bool:
         return inst.assembly_id in self._prototype_ids and inst.assembly_index == 0
@@ -75,15 +99,26 @@ class PrototypeFirstStrategy:
             packsolver._mixed_grain(plan.stocks_by_material[material], list(instances), options)
             for material, instances in plan.by_material.items()
         )
-        if isinstance(self._inner, packsolver.PackSolverStrategy) and not mixed_grain:
-            return self._knapsack_solve(plan, proto, options)
-        return self._fallback(plan, proto, bulk, options)
+        if (
+            self._fill_gaps
+            and isinstance(self._inner, packsolver.PackSolverStrategy)
+            and not mixed_grain
+        ):
+            solution = self._knapsack_solve(plan, proto, options)
+        else:
+            solution = self._fallback(plan, proto, bulk, options)
+        violations = validate_solution(solution, plan, options)
+        if violations:
+            logger.warning("prototype layout rejected: %s", violations[0])
+            return Solution(strategy=self.name, sheets=(), unplaced=plan.instances)
+        return solution
 
     def _knapsack_solve(self, plan: Plan, proto: list[PartInstance], options: Options) -> Solution:
         time_limit = packsolver.resolve_time_limit(options)
         proto_ids = {id(i) for i in proto}
         front_sheets: list[Sheet] = []
         leftover_bulk: list[PartInstance] = []
+        unplaced_proto: list[PartInstance] = []
         front_used: Counter = Counter()
 
         for material, insts in plan.by_material.items():
@@ -98,12 +133,16 @@ class PrototypeFirstStrategy:
             proto_sol = self._inner.solve(
                 _sub_plan(proto_m, plan.stocks, plan.stocks_by_material), options
             )
-            fronts, lo_bulk, lo_proto = packsolver.knapsack_front(
-                proto_m, bulk_m, stock, proto_sol.sheets_used, options, time_limit
-            )
-            if lo_proto or not fronts:
-                # Joint pack fell short: keep the proto-only front, spill all bulk.
+            if proto_sol.unplaced or proto_sol.sheets_used > stock.quantity:
                 fronts, lo_bulk = list(proto_sol.sheets), bulk_m
+                unplaced_proto.extend(proto_sol.unplaced)
+            else:
+                fronts, lo_bulk, lo_proto = packsolver.knapsack_front(
+                    proto_m, bulk_m, stock, proto_sol.sheets_used, options, time_limit
+                )
+                if lo_proto or not fronts:
+                    # Joint pack fell short: keep the proto-only front, spill all bulk.
+                    fronts, lo_bulk = list(proto_sol.sheets), bulk_m
             front_sheets.extend(fronts)
             for s in fronts:
                 front_used[s.stock_id] += 1
@@ -111,12 +150,14 @@ class PrototypeFirstStrategy:
 
         overflow, unplaced = self._overflow(plan, leftover_bulk, front_used, options)
         sheets = _reindex(front_sheets + overflow)
-        return Solution(strategy=self.name, sheets=tuple(sheets), unplaced=tuple(unplaced))
+        return Solution(
+            strategy=self.name, sheets=tuple(sheets), unplaced=tuple(unplaced_proto + unplaced)
+        )
 
     def _fallback(
         self, plan: Plan, proto: list[PartInstance], bulk: list[PartInstance], options: Options
     ) -> Solution:
-        """Plain two-phase pack for a non-PackingSolver inner (no joint fill)."""
+        """Plain two-phase pack: prototype-only front sheets, then the bulk."""
         proto_sol = self._inner.solve(
             _sub_plan(proto, plan.stocks, plan.stocks_by_material), options
         )

@@ -35,6 +35,7 @@ from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
 from cutnest.pack.prototype import PrototypeFirstStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.pack.validate import assert_valid_solution, validate_solution
+from cutnest.pack.workshop import WorkshopStrategy
 from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -61,11 +62,7 @@ def test_naive_solutions_are_feasible(project_file: Path) -> None:
     without depending on the external solver."""
     project = load_project(project_file)
     plan = expand(project)
-    # NaiveStrategy is a binary-free shelf packer that doesn't honour grain, so
-    # drop the grain constraint here; this sweep exercises the geometry /
-    # overlap / accounting / inventory invariants over real projects. Grain
-    # enforcement is covered by the PackingSolver and unit grain tests.
-    options = project.options.model_copy(update={"respect_grain": False})
+    options = project.options
     sol = NaiveStrategy().solve(plan, options)
     assert_valid_solution(sol, plan, options)
 
@@ -105,7 +102,7 @@ def _grain_plan_and_sheet(rotated: bool) -> tuple[Plan, Solution, Options]:
     sheet = Sheet("s", 0, 2000.0, 1000.0, (placement,), 0.0)
     sol = Solution(strategy="t", sheets=(sheet,), unplaced=())
     # free so the kerf/guillotine checks stay out of the way; isolate grain.
-    return plan, sol, Options(cut_method="free", respect_grain=True)
+    return plan, sol, Options(cut_method="free")
 
 
 def test_grain_check_flags_misoriented_part() -> None:
@@ -117,11 +114,6 @@ def test_grain_check_flags_misoriented_part() -> None:
 def test_grain_check_passes_correctly_oriented_part() -> None:
     plan, sol, options = _grain_plan_and_sheet(rotated=True)
     assert not validate_solution(sol, plan, options)
-
-
-def test_grain_check_off_when_not_respecting_grain() -> None:
-    plan, sol, _ = _grain_plan_and_sheet(rotated=False)
-    assert not validate_solution(sol, plan, Options(cut_method="free", respect_grain=False))
 
 
 def _mixed_grain_project(method: str, quantity: int = 2) -> Project:
@@ -150,9 +142,9 @@ def _mixed_grain_project(method: str, quantity: int = 2) -> Project:
             },
             "assembly": {
                 "a": {
-                    "stock": "m",
                     "parts": [
                         {
+                            "stock": "m",
                             "name": "panel",
                             "length": 200,
                             "width": 100,
@@ -164,7 +156,6 @@ def _mixed_grain_project(method: str, quantity: int = 2) -> Project:
             },
             "options": {
                 "cut_method": method,
-                "respect_grain": True,
                 "allow_rotation": False,
                 "objective": "cost",
             },
@@ -176,7 +167,6 @@ def test_grain_required_rotation_is_valid_even_when_rotation_disabled() -> None:
     data = _mixed_grain_project("free", 1).model_dump()
     del data["stock"]["length"]
     project = Project.model_validate(data)
-    assert project.options.respect_grain
     assert not project.options.allow_rotation
 
 
@@ -209,6 +199,47 @@ def test_mixed_grain_groups_preserve_orientation_and_objective(
     assert not validate_solution(solution, plan, project.options)
     assert solution.parts_placed == quantity
     assert {sheet.stock_id for sheet in solution.sheets} == expected_ids
+
+
+def test_mixed_grain_prioritizes_parts_with_only_one_compatible_group() -> None:
+    stocks = [
+        Stock(
+            id="length",
+            material="m",
+            length=200,
+            width=100,
+            thickness=18,
+            quantity=1,
+            grain="length",
+        ),
+        Stock(
+            id="width", material="m", length=100, width=200, thickness=18, quantity=1, grain="width"
+        ),
+    ]
+    common = [PartInstance("a", i, 0, None, "common", "m", 200, 50, "length") for i in range(2)]
+    only_length = PartInstance("a", 0, 0, None, "length only", "m", 180, 50)
+    only_width = PartInstance("a", 0, 0, None, "width only", "m", 50, 180)
+    instances = [*common, only_length, only_width]
+    options = Options(allow_rotation=False)
+
+    def fake_solve(binary, parts, group, options, time_limit, *, partial=False, profits=None):
+        stock = group[0]
+        chosen = sorted(parts, key=lambda p: -(profits[id(p)] if profits else 1))[:2]
+        placements = []
+        cursor = 0.0
+        for inst in chosen:
+            rotated = inst.grain is not None and inst.grain != stock.grain
+            length, width = (inst.width, inst.length) if rotated else (inst.length, inst.width)
+            x, y = (0, cursor) if stock.grain == "length" else (cursor, 0)
+            placements.append(Placement(inst, x, y, length, width, rotated))
+            cursor += width if stock.grain == "length" else length
+        return [Sheet(stock.id, 0, stock.length, stock.width, tuple(placements))]
+
+    sheets = packsolver._solve_mixed_grain(fake_solve, "binary", instances, stocks, options, 1)
+    plan = Plan(tuple(instances), {s.id: s for s in stocks}, {"m": tuple(instances)}, {"m": stocks})
+    solution = Solution("test", tuple(sheets), ())
+    assert solution.parts_placed == 4
+    assert not validate_solution(solution, plan, options)
 
 
 @pytest.mark.parametrize(
@@ -245,9 +276,8 @@ def test_mixed_grain_real_solver(
     assert {sheet.stock_id for sheet in solution.sheets} == expected_stocks
 
 
-def test_kerf_check_tolerates_grid_quantization_but_flags_flush() -> None:
-    # Two parts on one sheet. A gap a hair under the exact kerf (packer grid
-    # quantization) must pass; a flush (zero-gap) placement must still fail.
+@pytest.mark.parametrize("method", ["guillotine", "free"])
+def test_clearance_check_rejects_short_gaps(method: str) -> None:
     from cutnest.pack.validate import _check_sheets
 
     def _p(idx: int, name: str, y: float) -> Placement:
@@ -258,9 +288,138 @@ def test_kerf_check_tolerates_grid_quantization_but_flags_flush() -> None:
         parts = (_p(0, "a", 0.0), _p(1, "b", 100.0 + gap))
         return Solution("t", (Sheet("s", 0, 1000.0, 1000.0, parts, 0.0),), ())
 
-    opts = Options(cut_method="guillotine", kerf=3.175)
-    assert not [v for v in _check_sheets(_sheet(3.15), opts) if v.kind == "kerf"]  # ~grid short: ok
-    assert [v for v in _check_sheets(_sheet(0.0), opts) if v.kind == "kerf"]  # flush: violation
+    opts = Options.model_validate({"cut_method": method, "kerf": 3.175, "part_spacing": 0.1})
+    assert not [v for v in _check_sheets(_sheet(3.275), opts) if v.kind == "kerf"]
+    assert [v for v in _check_sheets(_sheet(3.25), opts) if v.kind == "kerf"]
+    assert [v for v in _check_sheets(_sheet(0.0), opts) if v.kind == "kerf"]
+
+
+@pytest.mark.parametrize("method", ["guillotine", "free"])
+def test_clearance_check_rejects_diagonal_near_miss(method: str) -> None:
+    from cutnest.pack.validate import _check_sheets
+
+    a = PartInstance("a", 0, 0, None, "a", "m", 100, 100)
+    b = PartInstance("a", 0, 0, None, "b", "m", 100, 100)
+    placements = (
+        Placement(a, 0, 0, 100, 100, False),
+        Placement(b, 101, 101, 100, 100, False),
+    )
+    sol = Solution("t", (Sheet("s", 0, 1000, 1000, placements),), ())
+    opts = Options.model_validate({"cut_method": method, "kerf": 2})
+    assert [v for v in _check_sheets(sol, opts) if v.kind == "kerf"]
+
+
+@pytest.mark.parametrize(
+    ("method", "available"),
+    [("guillotine", packsolver.available()), ("free", packsolver.available_free())],
+)
+def test_fractional_clearance_real_solver(method: str, available: bool) -> None:
+    if not available:
+        pytest.skip("PackingSolver binary not available")
+    project = Project.model_validate(
+        {
+            "project": {"name": "fractional clearance"},
+            "stock": {
+                "s": {
+                    "material": "m",
+                    "length": 203.4,
+                    "width": 80.1,
+                    "thickness": 18,
+                    "quantity": 1,
+                }
+            },
+            "assembly": {
+                "a": {
+                    "parts": [
+                        {"stock": "m", "name": "p", "length": 100.01, "width": 80.02, "quantity": 2}
+                    ],
+                }
+            },
+            "options": {
+                "cut_method": method,
+                "kerf": 3.14,
+                "part_spacing": 0.03,
+                "allow_rotation": False,
+            },
+        }
+    )
+    plan = expand(project)
+    strategy = PackSolverStrategy() if method == "guillotine" else PackSolverFreeStrategy()
+    solution = strategy.solve(plan, project.options)
+    assert solution.parts_placed == 2
+    assert not validate_solution(solution, plan, project.options)
+    a, b = sorted(solution.sheets[0].placements, key=lambda p: p.x)
+    assert b.x - (a.x + a.length) >= 3.17
+
+
+def test_workshop_prefers_fewer_cuts_without_using_more_sheets() -> None:
+    stock = Stock(id="s", material="m", length=500, width=500, thickness=18, quantity=2)
+    a = PartInstance("a", 0, 0, None, "a", "m", 200, 200)
+    b = PartInstance("a", 0, 0, None, "b", "m", 200, 200)
+    plan = Plan((a, b), {"s": stock}, {"m": (a, b)}, {"m": [stock]})
+
+    class Solver:
+        name = "test"
+
+        def available(self):
+            return True
+
+        def solve(self, plan, options):
+            pa = Placement(a, 0, 0, 200, 200, False)
+            if options.first_cut == "horizontal":
+                pb = Placement(b, 200, 0, 200, 200, False)
+                return Solution(self.name, (Sheet("s", 0, 500, 500, (pa, pb)),), ())
+            if options.first_cut == "vertical":
+                pb = Placement(b, 0, 0, 200, 200, False)
+                return Solution(
+                    self.name,
+                    (Sheet("s", 0, 500, 500, (pa,)), Sheet("s", 1, 500, 500, (pb,))),
+                    (),
+                )
+            pb = Placement(b, 250, 250, 200, 200, False)
+            return Solution(self.name, (Sheet("s", 0, 500, 500, (pa, pb)),), ())
+
+    options = Options(prefer_fewer_cuts=True)
+    solution = WorkshopStrategy(Solver()).solve(plan, options)
+    assert not validate_solution(solution, plan, options)
+    assert solution.sheets_used == 1
+    assert solution.sheets[0].placements[1].x == 200
+    assert solution.sheets[0].placements[1].y == 0
+
+
+def test_workshop_considers_two_stage_with_fixed_first_cut() -> None:
+    stock = Stock(id="s", material="m", length=500, width=500, thickness=18, quantity=1)
+    a = PartInstance("a", 0, 0, None, "a", "m", 200, 200)
+    b = PartInstance("a", 0, 0, None, "b", "m", 200, 200)
+    plan = Plan((a, b), {"s": stock}, {"m": (a, b)}, {"m": [stock]})
+    tried = set()
+
+    class Solver:
+        name = "test"
+
+        def available(self):
+            return True
+
+        def solve(self, plan, options):
+            tried.add((options.cut_stages, options.first_cut))
+            pa = Placement(a, 0, 0, 200, 200, False)
+            if (options.cut_stages, options.first_cut) == (2, "horizontal"):
+                pb = Placement(b, 200, 0, 200, 200, False)
+            else:
+                pb = Placement(b, 250, 250, 200, 200, False)
+            return Solution(self.name, (Sheet("s", 0, 500, 500, (pa, pb)),), ())
+
+    options = Options(prefer_fewer_cuts=True)
+    solution = WorkshopStrategy(Solver()).solve(plan, options)
+    assert not validate_solution(solution, plan, options)
+    assert {(2, "horizontal"), (2, "vertical")} <= tried
+    assert solution.sheets[0].placements[1].x == 200
+    assert solution.sheets[0].placements[1].y == 0
+
+    tried.clear()
+    fixed_options = options.model_copy(update={"first_cut": "horizontal"})
+    WorkshopStrategy(Solver()).solve(plan, fixed_options)
+    assert tried == {(3, "horizontal"), (2, "horizontal")}
 
 
 def test_part_spacing_accepts_nonnegative() -> None:
@@ -301,9 +460,10 @@ def test_cost_objective_requires_priced_stock() -> None:
         },
         "assembly": {
             "a": {
-                "stock": "ply",
                 "quantity": 1,
-                "parts": [{"name": "p", "length": 400, "width": 400, "quantity": 1}],
+                "parts": [
+                    {"stock": "ply", "name": "p", "length": 400, "width": 400, "quantity": 1}
+                ],
             }
         },
         "options": {"objective": "cost"},

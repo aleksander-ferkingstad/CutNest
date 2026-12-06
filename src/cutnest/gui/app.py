@@ -21,11 +21,15 @@ import io
 import sys
 import tempfile
 import tomllib
+import warnings
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
+from matplotlib import rc_context
+from matplotlib.figure import Figure
 
 from cutnest.export.csv import write_csv
 from cutnest.export.dxf import write_dxf
@@ -38,7 +42,8 @@ from cutnest.gui.core import (
     solve,
 )
 from cutnest.loader import ProjectError
-from cutnest.model import Options
+from cutnest.model import Options, Project, migrate_assembly_stock
+from cutnest.pack.base import Sheet, Solution
 from cutnest.pack.cut_tree import (
     NonGuillotinableError,
     recoverable_offcuts_per_sheet,
@@ -49,10 +54,22 @@ from cutnest.pack.metrics import (
     total_cuts_count,
     total_reusable_offcut_area,
 )
-from cutnest.render.pdf import render_figures, render_pdf
-from cutnest.units import MM_PER_INCH, fmt_area, fmt_dims, fmt_run_meters, length_suffix
+from cutnest.pack.prototype import with_all_prototypes
+from cutnest.render.pdf import _assembly_letter_map, part_label, render_figures, render_pdf
+from cutnest.units import (
+    MM_PER_INCH,
+    fmt_area,
+    fmt_dims,
+    fmt_run_meters,
+    from_mm,
+    length_suffix,
+)
 
 GRAIN_CHOICES = ["", "length", "width"]
+PROTOTYPE_FILL_LABELS = {
+    True: "Fill gaps with other parts",
+    False: "Prototype parts only",
+}
 EDGE_OPTIONS = ["top", "bottom", "left", "right"]
 UNIT_LABELS = {"mm": "Millimetres (mm)", "inch": "Inches (in)"}
 SETUP_VIEW = "📐 Setup"
@@ -65,6 +82,18 @@ _GRID_NUM_DIMS = {
     "g_param": ("value", "min", "max", "step"),
 }
 _PART_DIMS = ("length", "width")  # text columns: may also hold "param.<id>"
+_WORK_LENGTH_KEYS = frozenset(
+    {
+        "rail_length",
+        "rail_overhang",
+        "awkward_short_side",
+        "awkward_long_side",
+        "mitre_capacity",
+        "max_cut_span",
+        "max_piece_long_side",
+        "max_piece_short_side",
+    }
+)
 _OPT_DIM_KEYS = (
     "opt_kerf",
     "opt_part_spacing",
@@ -135,7 +164,7 @@ def _blank_parts() -> list[dict]:
             "length": "600",
             "width": "300",
             "quantity": 2,
-            "stock": "",
+            "stock": "plywood",
             "grain": "",
             "banding": [],
         }
@@ -143,7 +172,7 @@ def _blank_parts() -> list[dict]:
 
 
 def _default_options() -> dict[str, Any]:
-    o = Options().model_dump()
+    o = Options().model_dump(exclude={"work"})
     o["max_reusable_side"] = 0.0  # GUI sentinel: 0 = no cap (-> None)
     return o
 
@@ -170,17 +199,26 @@ def _init_state() -> None:
     ss.setdefault("g_offcut", [])
     ss.setdefault("g_param", [])
     if "g_asm" not in ss:
-        ss["g_asm"] = _with_uids(
-            [{"id": "cabinet", "stock": "plywood", "quantity": 1, "prototype": False}]
-        )
+        ss["g_asm"] = _with_uids([{"id": "cabinet", "quantity": 1, "prototype": False}])
     if "g_parts__cabinet" not in ss:
         ss["g_parts__cabinet"] = _with_uids(_blank_parts())
     for field, val in _default_options().items():
         ss.setdefault(f"opt_{field}", val)
-    ss.setdefault("run_test_fit", False)
     ss.setdefault("run_prototype", False)
+    ss.setdefault("run_prototype_all", False)
+    ss.setdefault("run_prototype_fill", True)
     ss.setdefault("view", SETUP_VIEW)
     ss.setdefault("pending_solve", False)
+
+
+def _persist_settings() -> None:
+    """Keep solver/run settings when the Setup view isn't rendered: Streamlit
+    drops a widget's state after a run that doesn't draw it (e.g. on Results),
+    which would silently reset them before the solve. Re-assigning detaches the
+    values from widget cleanup."""
+    ss = st.session_state
+    for key in [k for k in ss if isinstance(k, str) and k.startswith(("opt_", "run_"))]:
+        ss[key] = ss[key]
 
 
 # --- load a TOML project into state -----------------------------------------
@@ -253,11 +291,23 @@ def _load_options_into_state(raw: dict[str, Any]) -> None:
         opts["max_reusable_side"] = 0.0
     for field, val in opts.items():
         ss[f"opt_{field}"] = val
+    # Calibration has no GUI controls; keep a loaded table in its source units.
+    ss["opt_work"] = raw.get("options", {}).get("work")
 
 
 def _load_raw_into_state(raw: dict[str, Any]) -> None:
     """Populate editable state from a parsed TOML dict (in its own units)."""
     ss = st.session_state
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        migrate_assembly_stock(raw)
+    notices = [str(w.message) for w in caught]
+    if "respect_grain" in raw.get("options", {}):
+        notices.append(
+            "[options].respect_grain is obsolete and ignored: each part's Grain setting "
+            "now decides whether it may rotate."
+        )
+    ss.load_notices = notices
     ss.pname = raw.get("project", {}).get("name", "Imported project")
     ss.units = raw.get("project", {}).get("units", "mm")
     bands = raw.get("banding", {})
@@ -274,7 +324,6 @@ def _load_raw_into_state(raw: dict[str, Any]) -> None:
         [
             {
                 "id": aid,
-                "stock": asm.get("stock") or "",
                 "quantity": asm.get("quantity", 1),
                 "prototype": asm.get("prototype", False),
             }
@@ -305,6 +354,28 @@ def _switch_units(old: str, new: str) -> None:
     for ok in _OPT_DIM_KEYS:
         if isinstance(ss.get(ok), (int, float)):
             ss[ok] = _conv_num(ss[ok], old, new)
+    work = ss.get("opt_work")
+    if isinstance(work, dict):
+        converted = {}
+        for key, value in work.items():
+            if key == "tools" and isinstance(value, dict):
+                converted[key] = {
+                    name: {
+                        profile_key: _conv_num(profile_value, old, new)
+                        if profile_key in _WORK_LENGTH_KEYS
+                        and isinstance(profile_value, (int, float))
+                        else profile_value
+                        for profile_key, profile_value in profile.items()
+                    }
+                    for name, profile in value.items()
+                }
+            else:
+                converted[key] = (
+                    _conv_num(value, old, new)
+                    if key in _WORK_LENGTH_KEYS and isinstance(value, (int, float))
+                    else value
+                )
+        ss["opt_work"] = converted
     if isinstance(ss.get("band_thickness"), (int, float)) and ss["band_thickness"]:
         ss["band_thickness"] = _conv_num(ss["band_thickness"], old, new)
     ss.units = new
@@ -344,6 +415,8 @@ def _options_from_state() -> dict[str, Any]:
     out = {f: ss.get(f"opt_{f}") for f in _default_options() if f != "max_reusable_side"}
     cap = ss.get("opt_max_reusable") or 0.0
     out["max_reusable_side"] = cap if cap > 0 else None
+    if ss.get("opt_work"):
+        out["work"] = ss["opt_work"]
     return out
 
 
@@ -369,7 +442,6 @@ def _assemble_raw() -> dict[str, Any]:
         ),
         "assembly": {
             aid: {
-                "stock": _opt(meta.get("stock")),
                 "quantity": meta.get("quantity", 1),
                 "prototype": meta.get("prototype", False),
                 "parts": _parts_from_rows(ss.get(f"g_parts__{aid}", []), band_id),
@@ -422,6 +494,10 @@ def _init_cell(col: dict, row: dict) -> Any:
         return list(v) if isinstance(v, list) else []
     if kind == "select":
         return v if v in col["options"] else col["options"][0]
+    if kind == "material":
+        # A missing key (new row) takes the default; a blank stays blank so the
+        # cell shows as unset instead of silently picking a material.
+        return col.get("default", "") if v is None else str(v)
     return "" if v is None else str(v)
 
 
@@ -443,7 +519,19 @@ def _cell_widget(col: dict, wk: str) -> None:
     elif kind == "check":
         st.checkbox(label, key=wk, label_visibility="collapsed")
     elif kind == "select":
-        st.selectbox(label, col["options"], key=wk, label_visibility="collapsed")
+        st.selectbox(
+            label,
+            col["options"],
+            format_func=col.get("fmt", str),
+            key=wk,
+            label_visibility="collapsed",
+        )
+    elif kind == "material":
+        options = list(col["options"])
+        current = st.session_state.get(wk, "")
+        if current not in options:
+            options.append(current)  # keep blank/unknown values visible, never swap them
+        st.selectbox(label, options, format_func=col["fmt"], key=wk, label_visibility="collapsed")
     elif kind == "multiselect":
         st.multiselect(
             label, col["options"], placeholder="none", key=wk, label_visibility="collapsed"
@@ -480,7 +568,13 @@ def custom_grid(state_key: str, columns: list[dict], *, add_label: str) -> list[
                 ss[state_key] = [r for r in rows if r["_uid"] != uid]
                 st.rerun()
         if st.button(add_label, key=f"{state_key}~add"):
-            rows.append({"_uid": _next_uid(), **{c["key"]: _init_cell(c, {}) for c in columns}})
+            last = rows[-1] if rows else {}
+            rows.append(
+                {
+                    "_uid": _next_uid(),
+                    **{c["key"]: _init_cell(c, last if c.get("inherit") else {}) for c in columns},
+                }
+            )
             st.rerun()
     return rows
 
@@ -493,11 +587,54 @@ def _numc(key: str, label: str, w: float = 1.0, **kw: Any) -> dict:
     return {"key": key, "label": label, "kind": "num", "w": w, **kw}
 
 
+def _stock_materials() -> dict[str, str]:
+    """Stock materials in grid order, mapped to a dropdown label with thickness."""
+    ss = st.session_state
+    suf = length_suffix(ss.units)
+    thicknesses: dict[str, list[str]] = {}
+    for row in ss.get("g_stock", []):
+        mat = (row.get("material") or "").strip()
+        if not mat:
+            continue
+        found = thicknesses.setdefault(mat, [])
+        t = row.get("thickness")
+        if isinstance(t, (int, float)) and (text := _fmt_num(t)) not in found:
+            found.append(text)
+    return {
+        mat: f"{mat} — {' / '.join(ts)} {suf}" if ts else mat for mat, ts in thicknesses.items()
+    }
+
+
+def _material_col(key: str, label: str, w: float, materials: dict[str, str], **kw: Any) -> dict:
+    def fmt(value: str) -> str:
+        if not value:
+            return "⚠ choose material"
+        if value in materials:
+            return materials[value]
+        if all(m.strip() in materials for m in value.split("|") if m.strip()):
+            return value
+        return f"⚠ {value} (not in stock)"
+
+    return {
+        "key": key,
+        "label": label,
+        "kind": "material",
+        "options": list(materials),
+        "default": next(iter(materials), ""),
+        "fmt": fmt,
+        "w": w,
+        **kw,
+    }
+
+
 # --- setup tab --------------------------------------------------------------
 def _render_setup() -> None:
     ss = st.session_state
     suf = length_suffix(ss.units)
+    for notice in ss.get("load_notices", []):
+        st.info(notice)
     ss.pname = st.text_input("Project name", value=ss.pname)
+    materials = _stock_materials()
 
     st.subheader("Stock")
     st.caption("Sheet material the saw draws from. `material` groups the sheets a part may use.")
@@ -527,7 +664,7 @@ def _render_setup() -> None:
             "g_offcut",
             [
                 _txt("id", "ID", 1.1),
-                _txt("material", "Material", 1.3),
+                _material_col("material", "Material", 1.3, materials),
                 _numc("length", f"Length ({suf})"),
                 _numc("width", f"Width ({suf})"),
                 _numc("thickness", f"Thick ({suf})"),
@@ -537,7 +674,7 @@ def _render_setup() -> None:
             add_label="+ Add offcut",
         )
 
-    _render_assemblies(suf)
+    _render_assemblies(suf, materials)
     _render_banding(suf)
 
     with st.expander("Tunable dimensions / params (optional)"):
@@ -560,7 +697,34 @@ def _render_setup() -> None:
     _render_options(suf)
 
 
-def _render_assemblies(suf: str) -> None:
+def _duplicate_assembly(aid: str) -> None:
+    """Copy assembly ``aid`` (settings and parts) under a fresh ``<aid>-copy`` id."""
+    ss = st.session_state
+    taken = {(m.get("id") or "").strip() for m in ss.g_asm}
+    new_id, n = f"{aid}-copy", 2
+    while new_id in taken:
+        new_id, n = f"{aid}-copy-{n}", n + 1
+    meta = next(m for m in ss.g_asm if (m.get("id") or "").strip() == aid)
+    ss.g_asm.append({**meta, "id": new_id, "_uid": _next_uid()})
+    ss[f"g_parts__{new_id}"] = [
+        {**row, "banding": list(row.get("banding") or []), "_uid": _next_uid()}
+        for row in ss.get(f"g_parts__{aid}", [])
+    ]
+    ss.asm_pick = new_id
+
+
+def _set_all_part_materials(aid: str) -> None:
+    ss = st.session_state
+    material = ss.get(f"set_material__{aid}")
+    if not material:
+        return
+    state_key = f"g_parts__{aid}"
+    for row in ss.get(state_key, []):
+        row["stock"] = material
+        ss[f"{state_key}~{row['_uid']}~stock"] = material
+
+
+def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
     ss = st.session_state
     st.subheader("Assemblies & parts")
     st.caption("An assembly is a group of parts (e.g. one cabinet). Pick one to edit its parts.")
@@ -570,12 +734,36 @@ def _render_assemblies(suf: str) -> None:
         return
     if ss.get("asm_pick") not in asm_ids:
         ss.asm_pick = asm_ids[0]
-    chosen = st.selectbox("Edit parts for assembly", asm_ids, key="asm_pick")
+    pick_col, dup_col = st.columns([4, 1], vertical_alignment="bottom")
+    chosen = pick_col.selectbox("Edit parts for assembly", asm_ids, key="asm_pick")
+    dup_col.button(
+        "⧉ Duplicate",
+        key="asm_duplicate",
+        on_click=_duplicate_assembly,
+        args=(chosen,),
+        help="Copy this assembly and its parts under a new id.",
+        width="stretch",
+    )
     st.caption(
         f"Parts in **{chosen}**. Length/width accept a number, a fraction "
         f"(e.g. `23 1/2` in inch mode) or a `param.<id>` reference. "
+        f"Grain locks a part to the sheet grain; leave it at 'any' to let it rotate. "
         f"'Banded edges' glue edge-banding on the chosen sides (set the thickness below)."
     )
+    if materials:
+        mat_col, apply_col, _ = st.columns([2, 1, 2], vertical_alignment="bottom")
+        mat_col.selectbox(
+            "Set material for all parts in this assembly",
+            list(materials),
+            format_func=materials.get,
+            key=f"set_material__{chosen}",
+        )
+        apply_col.button(
+            "Apply to all parts",
+            key=f"set_material_apply__{chosen}",
+            on_click=_set_all_part_materials,
+            args=(chosen,),
+        )
     custom_grid(
         f"g_parts__{chosen}",
         [
@@ -583,12 +771,13 @@ def _render_assemblies(suf: str) -> None:
             _txt("length", f"Length ({suf})", 1.0),
             _txt("width", f"Width ({suf})", 1.0),
             {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7},
-            _txt("stock", "Material override", 1.2),
+            _material_col("stock", "Material", 1.6, materials, inherit=True),
             {
                 "key": "grain",
                 "label": "Grain",
                 "kind": "select",
                 "options": GRAIN_CHOICES,
+                "fmt": lambda g: g or "any",
                 "w": 0.9,
             },
             {
@@ -608,7 +797,6 @@ def _assembly_grid() -> list[dict]:
         "g_asm",
         [
             _txt("id", "ID", 1.3),
-            _txt("stock", "Default material", 1.4),
             {"key": "quantity", "label": "Qty to build", "kind": "int", "w": 1.0},
             {"key": "prototype", "label": "Prototype?", "kind": "check", "w": 0.9},
         ],
@@ -649,6 +837,14 @@ def _render_options(suf: str) -> None:
                 key="opt_first_cut",
                 help="Force the first guillotine cut's orientation (rip vs crosscut first).",
             )
+            st.checkbox(
+                "Prefer repeatable settings",
+                key="opt_prefer_fewer_cuts",
+                help="Compare guillotine layouts with the same objective and sheet count and "
+                "keep the one with fewer distinct repeat-stop settings, then fewer saw passes. "
+                "This runs extra solver searches.",
+                disabled=st.session_state.opt_cut_method != "guillotine",
+            )
             st.selectbox(
                 "Minimize",
                 ["sheets", "cost"],
@@ -663,8 +859,12 @@ def _render_options(suf: str) -> None:
                 help="Extra clearance between parts on top of the kerf (CNC tabs / tool radius).",
             )
         with c2:
-            st.checkbox("Allow rotation", key="opt_allow_rotation")
-            st.checkbox("Respect grain", key="opt_respect_grain")
+            st.checkbox(
+                "Allow rotation",
+                key="opt_allow_rotation",
+                help="Lets parts without a grain rotate 90°. Grained parts always follow "
+                "the sheet grain.",
+            )
             st.number_input(f"Edge trim ({suf})", min_value=0.0, key="opt_trim_edge")
             st.number_input(
                 f"Min reusable offcut side ({suf})", min_value=0.0, key="opt_min_reusable"
@@ -683,22 +883,57 @@ def _render_options(suf: str) -> None:
             )
         st.divider()
         st.checkbox(
-            "Test fit (one of each)",
-            key="run_test_fit",
-            help="Lay out a single copy of each assembly.",
-        )
-        st.checkbox(
             "Prototype-first",
             key="run_prototype",
-            help="Pack assemblies marked 'prototype' onto the first sheets.",
+            help="Pack one copy of each prototype assembly onto the first sheets, "
+            "so you can build and check it before cutting the rest.",
+        )
+        prototype_off = not st.session_state.run_prototype
+        st.checkbox(
+            "Prototype all assemblies",
+            key="run_prototype_all",
+            help="Prototype every assembly, not just those marked 'Prototype?'.",
+            disabled=prototype_off,
+        )
+        st.radio(
+            "First sheets",
+            list(PROTOTYPE_FILL_LABELS),
+            format_func=PROTOTYPE_FILL_LABELS.get,
+            key="run_prototype_fill",
+            horizontal=True,
+            help="Filling gaps uses the fewest sheets. 'Prototype parts only' keeps the "
+            "first sheets to one build, so you can cut just those as a test.",
+            disabled=prototype_off,
         )
 
 
 # --- results tab ------------------------------------------------------------
-def _fig_png(fig, dpi: int = 150) -> bytes:
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+def _fig_svg(fig: Figure) -> str:
+    buf = io.StringIO()
+    with rc_context({"svg.fonttype": "none"}):
+        fig.savefig(buf, format="svg", bbox_inches="tight")
     return buf.getvalue()
+
+
+def _sheet_dimension_rows(sheet: Sheet, project: Project) -> list[dict[str, str | int]]:
+    units = project.project.units
+    suffix = length_suffix(units)
+    letters = _assembly_letter_map(project)
+    prototypes = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
+    counts = Counter((p.instance, p.length, p.width, p.rotated) for p in sheet.placements)
+    return [
+        {
+            "Label": part_label(inst, letters, prototypes),
+            f"Horizontal ({suffix})": _fmt_num(from_mm(length, units)),
+            f"Vertical ({suffix})": _fmt_num(from_mm(width, units)),
+            "Qty": count,
+            "Part": inst.part_name,
+            "Copy": f"{inst.assembly_index + 1}/{project.assembly[inst.assembly_id].quantity}",
+            "Rotated": "R" if rotated else "",
+            "Assembly": inst.assembly_id,
+        }
+        for (inst, length, width, rotated), count in counts.items()
+    ]
 
 
 def _pdf_bytes(solution, project) -> bytes:
@@ -739,6 +974,24 @@ def _exports(solution, project) -> None:
         )
 
 
+def _sheet_breakdown(solution: Solution, project: Project) -> list[tuple[str, str, str]]:
+    units = project.project.units
+    counts = solution.sheets_per_stock()
+    entries = []
+    for stock_id in sorted(counts, key=lambda sid: (-project.stock[sid].thickness, sid)):
+        stock = project.stock[stock_id]
+        thickness = _fmt_num(from_mm(stock.thickness, units))
+        label = stock.material
+        if stock.is_offcut:
+            label += " · reclaimed offcut"
+        value = f"{counts[stock_id]} x {thickness} {length_suffix(units)}"
+        detail = f"Sheet size: {fmt_dims(stock.length, stock.width, units)}"
+        if stock_id != stock.material:
+            detail += f" · stock {stock_id}"
+        entries.append((label, value, detail))
+    return entries
+
+
 def _stats_panel(solution, project) -> None:
     u = project.project.units
     stats = solution.stats(stocks=project.stock)
@@ -748,6 +1001,17 @@ def _stats_panel(solution, project) -> None:
     cols[1].metric("Parts placed", stats["parts_placed"])
     cols[2].metric("Parts unplaced", stats["parts_unplaced"])
     cols[3].metric("Overall yield", f"{stats['total_yield'] * 100:.1f}%")
+
+    breakdown = _sheet_breakdown(solution, project)
+    if breakdown:
+        st.markdown("#### Sheets by stock")
+        for start in range(0, len(breakdown), 3):
+            entries = breakdown[start : start + 3]
+            cols = st.columns(len(entries))
+            for col, (label, value, detail) in zip(cols, entries, strict=True):
+                with col.container(border=True):
+                    st.metric(label, value)
+                    st.caption(detail)
 
     extra = st.columns(4)
     if stats.get("total_cost") is not None:
@@ -837,6 +1101,10 @@ def _plan_grid(solution, project) -> None:
     figs = render_figures(solution, project, for_screen=True, include_summary=False)
     n = len(figs)
     st.write("### Cutting plan")
+    st.caption(
+        "Part dimensions lists readable cut sizes matched to the drawing labels. "
+        "Download a sheet as SVG to zoom without losing sharpness."
+    )
     ncols = 2
     for start in range(0, n, ncols):
         cols = st.columns(ncols, gap="medium", vertical_alignment="top")
@@ -846,11 +1114,29 @@ def _plan_grid(solution, project) -> None:
                 break
             sheet = solution.sheets[i]
             with col:
-                st.image(_fig_png(figs[i]), width="stretch")
+                svg = _fig_svg(figs[i])
+                st.image(svg, width="stretch")
                 st.caption(
                     f"Sheet {i + 1}/{n} · {sheet.stock_id} · "
                     f"{fmt_dims(sheet.nominal_length, sheet.nominal_width, u)} · "
                     f"{len(sheet.placements)} parts · {sheet.yield_fraction * 100:.0f}% yield"
+                )
+                with st.expander("Part dimensions", expanded=True):
+                    st.caption(
+                        "Horizontal = top edge; vertical = left edge, as drawn. "
+                        "Cut sizes include oversize and edge-banding allowances."
+                    )
+                    st.dataframe(
+                        _sheet_dimension_rows(sheet, project),
+                        hide_index=True,
+                        width="stretch",
+                    )
+                st.download_button(
+                    "⬇ Sheet SVG",
+                    svg,
+                    file_name=f"cutting-plan-sheet-{i + 1}.svg",
+                    mime="image/svg+xml",
+                    key=f"sheet_svg_{i}",
                 )
 
 
@@ -980,8 +1266,13 @@ def _run_solve() -> None:
     ss = st.session_state
     try:
         project = project_from_raw(_assemble_raw())
+        if ss.run_prototype and ss.run_prototype_all:
+            project = with_all_prototypes(project)
         solution = solve(
-            project, project.options, test_fit=ss.run_test_fit, prototype_first=ss.run_prototype
+            project,
+            project.options,
+            prototype_first=ss.run_prototype,
+            prototype_fill=ss.run_prototype_fill,
         )
     except (ProjectError, EngineUnavailable) as e:
         ss.result, ss.result_error = None, str(e)
@@ -1034,6 +1325,7 @@ def main() -> None:
         unsafe_allow_html=True,
     )
     _init_state()
+    _persist_settings()
     _open_path_once()
     ss = st.session_state
 

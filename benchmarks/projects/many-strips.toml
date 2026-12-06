@@ -14,10 +14,9 @@ quantity  = 10
 
 
 [assembly.strips]
-stock = "plywood"
 quantity = 1
 parts = [
-    { name = "strip", length = 600, width = 50, quantity = 200 },
+    { name = "strip", length = 600, width = 50, quantity = 200, stock = "plywood" },
 ]
 
 
@@ -25,4 +24,3 @@ parts = [
 kerf           = 3.0
 cut_method     = "guillotine"
 allow_rotation = true
-respect_grain  = false

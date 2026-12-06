@@ -11,30 +11,36 @@ CutNest groups parts into **assemblies** (e.g. one cabinet carcass). You then
 declare how many of each assembly you want to build. This unlocks a few less
 common workflows aimed at prototyping and incremental builds.
 
-## `--test-fit`
-
-A CLI flag, not an optimizer. Lays out exactly *one* of each target assembly so
-you can cut and assemble a single prototype to validate the design before
-committing the full run. Pairs with any optimizer.
-
-> Example: you're planning 8 kitchen cabinets but want to build one first and
-> make sure the design is good before cutting the rest.
-
 ## `--prototype`
 
 Packs one full copy of each `prototype = true` assembly onto the front sheets, so
 the shop can cut and assemble a single unit before committing the full run, then
-densely fills the rest of the sheets after it. Mark an assembly as a prototype in
-the project file:
+packs the rest of the job after it. Mark an assembly as a prototype in the
+project file:
 
 ```toml
 [assembly.60cm-cabinet]
-stock     = "plywood"
 quantity  = 8
 prototype = true        # one copy goes on the front sheets first
-parts = [ # ...
+parts = [
+    { name = "side panel", length = 720, width = 560, quantity = 2, stock = "plywood" },
+    # ...
 ]
 ```
+
+> Example: you're planning 8 kitchen cabinets but want to build one first and
+> make sure the design is good before cutting the rest.
+
+Two options shape the prototype run:
+
+- `--prototype-all` prototypes every assembly, ignoring the `prototype` flags.
+- By default the front sheets are topped up with other parts to save material.
+  `--no-prototype-fill` keeps them to prototype parts only, so cutting just those
+  sheets gives one test build of each prototype assembly and nothing else.
+
+`--prototype --prototype-all --no-prototype-fill` therefore lays out one of each
+assembly on its own sheets, followed by the rest of the job. The GUI has the same
+choices under **Solver options**.
 
 See [Project file](project-file.md) for the full schema and [CLI](cli.md) for the
 flags.

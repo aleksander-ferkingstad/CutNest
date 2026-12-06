@@ -16,7 +16,7 @@ from cutnest.loader import load_project
 from cutnest.model import Grain, Options, Stock
 from cutnest.pack import packsolver
 from cutnest.pack.packsolver import PackSolverStrategy
-from cutnest.pack.prototype import PrototypeFirstStrategy
+from cutnest.pack.prototype import PrototypeFirstStrategy, with_all_prototypes
 from cutnest.pack.validate import validate_solution
 from tests.conftest import NaiveStrategy
 
@@ -128,13 +128,33 @@ def test_prototype_knapsack_respects_grain() -> None:
         by_material={"m": instances},
         stocks_by_material={"m": [stock]},
     )
-    options = Options(cut_method="guillotine", respect_grain=True)
+    options = Options(cut_method="guillotine")
 
     sol = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
 
     assert not validate_solution(sol, plan, options)  # includes the grain check
     assert sol.parts_placed == len(instances)
     assert _proto_on_front(sol, lambda i: i.assembly_id == "box" and i.assembly_index == 0)
+
+
+@needs_binary
+def test_prototype_tracks_unplaced_parts_when_inventory_is_insufficient() -> None:
+    stock = Stock(id="s", material="m", length=600, width=600, thickness=18, quantity=1)
+    instances = (
+        _inst("box", 0, "panel", 580, 580),
+        _inst("box", 0, "panel", 580, 580),
+        _inst("box", 1, "panel", 580, 580),
+    )
+    plan = Plan(instances, {"s": stock}, {"m": instances}, {"m": [stock]})
+    options = Options(cut_method="guillotine")
+
+    sol = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(sol, plan, options)
+    assert sol.sheets_used == 1
+    assert sol.parts_placed == 1
+    assert len(sol.unplaced) == 2
+    assert any(part.assembly_index == 0 for part in sol.unplaced)
 
 
 # ---------------------------------------------------------------------------
@@ -183,3 +203,36 @@ def test_prototype_fallback_respects_inventory() -> None:
     assert not validate_solution(sol, plan, options)
     assert sol.sheets_used == 1
     assert len(sol.unplaced) == 1
+
+
+def test_prototype_without_fill_keeps_bulk_off_front_sheets() -> None:
+    # Two 400x400 parts per copy; one copy fits with room to spare on a
+    # 1000x1000 sheet, so the default gap fill would pull bulk parts forward.
+    stock = Stock(id="s", material="m", length=1000, width=1000, thickness=18, quantity=5)
+    proto = [_inst("a", 0, "p", 400, 400) for _ in range(2)]
+    bulk = [_inst("a", i, "p", 400, 400) for i in (1, 2) for _ in range(2)]
+    instances = tuple(proto + bulk)
+    plan = Plan(
+        instances=instances,
+        stocks={"s": stock},
+        by_material={"m": instances},
+        stocks_by_material={"m": [stock]},
+    )
+    options = Options(cut_method="guillotine")
+    inner = PackSolverStrategy() if packsolver.available() else NaiveStrategy()
+
+    sol = PrototypeFirstStrategy(inner, frozenset({"a"}), fill_gaps=False).solve(plan, options)
+
+    assert not validate_solution(sol, plan, options)
+    assert sol.parts_placed == len(plan)
+    front = sol.sheets[0]
+    assert {p.instance.assembly_index for p in front.placements} == {0}
+    assert {id(p.instance) for p in front.placements} == {id(i) for i in proto}
+
+
+def test_with_all_prototypes_marks_every_assembly() -> None:
+    project = load_project(KITCHEN)
+    marked = with_all_prototypes(project)
+
+    assert all(asm.prototype for asm in marked.assembly.values())
+    assert not all(asm.prototype for asm in project.assembly.values())

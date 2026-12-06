@@ -6,7 +6,7 @@ units = "mm"
 # its length axis (the long edge). Parts declare their own grain so the
 # packer must orient them to align with the sheet.
 #
-# Locked rotations stress the packers' respect_grain enforcement: the
+# Locked rotations stress the packers' grain enforcement: the
 # `cuts` packer collapses to a single per-part orientation; the `waste`
 # packer pre-rotates locked parts and disables global rectpack rotation.
 
@@ -19,23 +19,21 @@ quantity  = 6
 grain     = "length"
 
 [assembly.shelf-unit]
-stock = "oak-18mm"
 quantity = 3
 parts = [
     # grain="length" -> sits as-is (long edge along the sheet length).
-    { id = 1, name = "side",       length = 1800, width = 300, quantity = 2, grain = "length" },
-    { id = 2, name = "top",        length = 900,  width = 300, quantity = 1, grain = "length" },
-    { id = 3, name = "bottom",     length = 900,  width = 300, quantity = 1, grain = "length" },
+    { id = 1, name = "side",       length = 1800, width = 300, quantity = 2, grain = "length", stock = "oak-18mm" },
+    { id = 2, name = "top",        length = 900,  width = 300, quantity = 1, grain = "length", stock = "oak-18mm" },
+    { id = 3, name = "bottom",     length = 900,  width = 300, quantity = 1, grain = "length", stock = "oak-18mm" },
     # grain="width" -> must rotate (the part's width axis aligns with the
     # stock length). Shelves are wider than they are tall, but the visible
     # face grain has to run front-to-back, so the long axis ends up across
     # the sheet length.
-    { id = 4, name = "shelf",      length = 880,  width = 280, quantity = 4, grain = "width" },
-    { id = 5, name = "divider",    length = 280,  width = 600, quantity = 2, grain = "length" },
+    { id = 4, name = "shelf",      length = 880,  width = 280, quantity = 4, grain = "width", stock = "oak-18mm" },
+    { id = 5, name = "divider",    length = 280,  width = 600, quantity = 2, grain = "length", stock = "oak-18mm" },
 ]
 
 [options]
 kerf           = 3.0
 cut_method     = "guillotine"
 allow_rotation = true
-respect_grain  = true

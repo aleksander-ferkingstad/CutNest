@@ -24,23 +24,22 @@ quantity  = 4
 
 
 [assembly.cabinet-door]
-stock = "plywood-18mm"
 quantity = 8
 parts = [
     # 4 long banded edges, so a uniform 2 mm oversize on both axes
     # is the right call. Scalar form -> goes through the model
     # validator's number-to-Oversize branch.
-    { id = 1, name = "door panel",  length = 720, width = 396, quantity = 1, oversize = 2 },
+    { id = 1, name = "door panel",  length = 720, width = 396, quantity = 1, oversize = 2, stock = "plywood-18mm" },
 
     # The drawer-front under the door. Only the *front* (length) edge
     # is banded; the back tucks under the worktop. Dict form ->
     # exercises the per-axis Oversize branch and proves the packer
     # treats length and width oversize independently.
-    { id = 2, name = "drawer front", length = 720, width = 140, quantity = 1, oversize = { length = 2, width = 0 } },
+    { id = 2, name = "drawer front", length = 720, width = 140, quantity = 1, oversize = { length = 2, width = 0 }, stock = "plywood-18mm" },
 
     # Stiles flanking the door, banded all around -> uniform 3 mm
     # (slightly thicker iron-on banding profile).
-    { id = 3, name = "stile",        length = 720, width = 60,  quantity = 2, oversize = 3 },
+    { id = 3, name = "stile",        length = 720, width = 60,  quantity = 2, oversize = 3, stock = "plywood-18mm" },
 ]
 
 
@@ -48,11 +47,10 @@ parts = [
 # same stock so the packer has to nest oversized doors alongside
 # nominal-sized sides without confusing the dimensions.
 [assembly.cabinet-side]
-stock = "plywood-18mm"
 quantity = 4
 parts = [
-    { id = 1, name = "side panel", length = 720, width = 580, quantity = 2 },
-    { id = 2, name = "top brace",  length = 580, width = 100, quantity = 2 },
+    { id = 1, name = "side panel", length = 720, width = 580, quantity = 2, stock = "plywood-18mm" },
+    { id = 2, name = "top brace",  length = 580, width = 100, quantity = 2, stock = "plywood-18mm" },
 ]
 
 
@@ -60,5 +58,4 @@ parts = [
 kerf           = 2.2
 cut_method     = "guillotine"
 allow_rotation = true
-respect_grain  = false
 trim_edge      = 10

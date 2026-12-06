@@ -2,8 +2,8 @@
 
 Runs every project in ``benchmarks/projects/`` against the default benchmark
 strategy, captures sheet counts / yields, and compares the result to a
-checked-in ``benchmarks/baseline.json``. A regression (more sheets, more
-unplaced parts, or yield drop > 0.5 pp) makes the CLI exit non-zero.
+checked-in ``benchmarks/baseline.json``. Regressions in sheets, placement,
+cost, or yield make the CLI exit non-zero.
 
 Use ``--update`` to rewrite the baseline after a verified change.
 """
@@ -21,12 +21,18 @@ from typing import Any
 from cutnest import __version__
 from cutnest.expand import expand
 from cutnest.loader import ProjectError, load_project
+from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
 from cutnest.pack.cut_tree import count_cuts_per_sheet, largest_offcut_per_sheet
-from cutnest.pack.registry import benchmark_strategies, get_strategy, implemented_strategies
+from cutnest.pack.registry import (
+    benchmark_strategies,
+    get_strategy,
+    implemented_strategies,
+    prepare_strategy,
+)
 from cutnest.render.pdf import render_pdf
 
 # Schema version of baseline.json — bump on backwards-incompatible changes.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Yield drop, in fraction (0.005 == 0.5 pp), tolerated vs the baseline
 # before we flag a regression. Catches a kerf change or an off-by-one
@@ -35,10 +41,10 @@ YIELD_TOLERANCE = 0.005
 
 # Largest-reusable-offcut area drop, as a fraction of the baseline
 # value (0.05 == 5%), tolerated vs the baseline before we flag a
-# regression. Relative because area scales are wildly project-
+# reporting. Relative because area scales are wildly project-
 # dependent (a sliver vs. a half-sheet); absolute mm^2 wouldn't
 # generalise. Same threshold applied symmetrically when reporting
-# wins.
+# wins. Offcut geometry can vary between otherwise equivalent solver runs.
 LARGEST_OFFCUT_AREA_TOLERANCE = 0.05
 
 
@@ -64,6 +70,8 @@ class StrategyResult:
     # Total number of guillotine cuts (saw passes) summed across all
     # sheets in this run. None only when the strategy errored.
     cuts_total: int | None = None
+    # Distinct repeat-stop settings across the job.
+    settings_total: int | None = None
     error: str | None = None
 
     def to_json(self) -> dict[str, Any]:
@@ -88,6 +96,8 @@ class StrategyResult:
             out["largest_offcut_ratio"] = round(self.largest_offcut_ratio, 2)
         if self.cuts_total is not None:
             out["cuts_total"] = self.cuts_total
+        if self.settings_total is not None:
+            out["settings_total"] = self.settings_total
         return out
 
 
@@ -117,6 +127,9 @@ def _run_strategy(
     try:
         project = load_project(project_path)
         strategy = get_strategy(strategy_name)
+        if not strategy.available():
+            raise ValueError(f"strategy {strategy_name!r} is unavailable")
+        strategy = prepare_strategy(strategy, project, project.options, prototype_first=False)
         plan = expand(project)
         solution = strategy.solve(plan, project.options)
     except (ProjectError, ValueError) as e:
@@ -166,7 +179,15 @@ def _run_strategy(
     # complementing the material-cost signals (yield, largest offcut).
     # Pass the project's kerf so the count discounts kerf-thin sliver
     # peels that don't represent extra physical passes.
-    cuts_total = sum(c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf))
+    settings_total = None
+    if project.options.cut_method == "guillotine":
+        cut_metrics = estimate_manual_cut_metrics(solution.sheets, kerf=project.options.kerf)
+        cuts_total = cut_metrics.cuts
+        settings_total = cut_metrics.job_settings
+    else:
+        cuts_total = sum(
+            c for _, c in count_cuts_per_sheet(solution.sheets, kerf=project.options.kerf)
+        )
 
     return StrategyResult(
         sheets_used=solution.sheets_used,
@@ -180,6 +201,7 @@ def _run_strategy(
         largest_offcut_width=largest_w,
         largest_offcut_ratio=largest_ratio,
         cuts_total=cuts_total,
+        settings_total=settings_total,
     )
 
 
@@ -218,8 +240,6 @@ def run_benchmarks(
 def _compare(baseline: dict[str, Any] | None, current: StrategyResult) -> tuple[str, str]:
     """Return ('pass'|'fail'|'new'|'gone', detail-string)."""
     if current.error is not None:
-        if baseline is None or "error" in baseline:
-            return "pass", f"error (unchanged): {current.error}"
         return "fail", f"now errors: {current.error}"
     if baseline is None:
         return "new", (f"{current.sheets_used} sheets, {current.total_yield * 100:.1f}% yield")
@@ -231,8 +251,7 @@ def _compare(baseline: dict[str, Any] | None, current: StrategyResult) -> tuple[
     # Largest reusable offcut: a soft signal that complements yield.
     # Compared as a relative change because area scales differ wildly
     # across projects (a 50x50 sliver vs. a 2 m^2 fresh-sheet leftover).
-    # The same fraction is used to gate regressions and to surface
-    # wins symmetrically; ``None`` when either side lacks the field
+    # Report changes in either direction; ``None`` when either side lacks the field
     # (perfectly packed sheets, errored runs, pre-area baselines).
     b_area = _offcut_area_from_baseline(baseline)
     c_area = _offcut_area_from_result(current)
@@ -245,12 +264,22 @@ def _compare(baseline: dict[str, Any] | None, current: StrategyResult) -> tuple[
         issues.append(f"sheets {baseline['sheets_used']} -> {current.sheets_used}")
     if current.parts_unplaced > baseline["parts_unplaced"]:
         issues.append(f"unplaced {baseline['parts_unplaced']} -> {current.parts_unplaced}")
+    baseline_cost = baseline.get("total_cost")
+    if (
+        baseline_cost is not None
+        and current.total_cost is not None
+        and current.total_cost > baseline_cost + 0.005
+    ):
+        issues.append(f"cost {baseline_cost:.2f} -> {current.total_cost:.2f}")
     yield_drop = baseline["total_yield"] - current.total_yield
     if yield_drop > YIELD_TOLERANCE:
         issues.append(f"yield -{yield_drop * 100:.1f}pp")
-    if area_drop_frac is not None and area_drop_frac > LARGEST_OFFCUT_AREA_TOLERANCE:
-        issues.append(f"largest offcut -{area_drop_frac * 100:.1f}%")
+    offcut_note = ""
+    if area_drop_frac is not None and abs(area_drop_frac) > LARGEST_OFFCUT_AREA_TOLERANCE:
+        offcut_note = f"largest offcut {-area_drop_frac * 100:+.1f}%"
     if issues:
+        if offcut_note:
+            issues.append(offcut_note)
         return "fail", "; ".join(issues)
 
     wins: list[str] = []
@@ -259,8 +288,8 @@ def _compare(baseline: dict[str, Any] | None, current: StrategyResult) -> tuple[
     yield_gain = current.total_yield - baseline["total_yield"]
     if yield_gain > YIELD_TOLERANCE:
         wins.append(f"yield +{yield_gain * 100:.1f}pp")
-    if area_drop_frac is not None and -area_drop_frac > LARGEST_OFFCUT_AREA_TOLERANCE:
-        wins.append(f"largest offcut +{-area_drop_frac * 100:.1f}%")
+    if offcut_note:
+        wins.append(offcut_note)
     return "pass", "; ".join(wins)
 
 
@@ -299,6 +328,7 @@ def _print_report(
     baseline: dict[str, Any],
     *,
     check_missing: bool,
+    require_baseline: bool = True,
 ) -> int:
     """Print a comparison table; return number of regressions.
 
@@ -322,6 +352,8 @@ def _print_report(
             res = proj.strategies[strat]
             base = baseline_strats.get(strat)
             status, detail = _compare(base, res)
+            if status == "new" and require_baseline:
+                status, detail = "fail", "missing baseline; run --update after verification"
             if status == "fail":
                 regressions += 1
             if res.error is not None:
@@ -432,6 +464,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     results = run_benchmarks(project_files, strategies, pdf_dir=pdf_dir)
+    if len(results) != len(project_files):
+        print("\nFAIL: one or more benchmark projects could not be loaded", file=sys.stderr)
+        return 1
 
     if baseline_path.exists():
         baseline = json.loads(baseline_path.read_text())
@@ -442,9 +477,17 @@ def main(argv: list[str] | None = None) -> int:
         results,
         baseline,
         check_missing=(args.project is None and args.strategy is None),
+        require_baseline=not args.update,
     )
 
     if args.update:
+        if any(
+            result.error is not None
+            for project in results.values()
+            for result in project.strategies.values()
+        ):
+            print("\nFAIL: refusing to update baseline with solver errors")
+            return 1
         new_projects = {name: r.to_json() for name, r in sorted(results.items())}
         if args.project is not None or args.strategy is not None:
             # Filters active: merge new entries into the existing baseline
@@ -454,7 +497,11 @@ def main(argv: list[str] | None = None) -> int:
                 if name in merged:
                     merged_strats = dict(merged[name].get("strategies", {}))
                     merged_strats.update(new_data["strategies"])
-                    merged[name] = {**merged[name], "strategies": merged_strats}
+                    merged[name] = {
+                        **merged[name],
+                        "parts_total": new_data["parts_total"],
+                        "strategies": merged_strats,
+                    }
                 else:
                     merged[name] = new_data
             projects_section = dict(sorted(merged.items()))

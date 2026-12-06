@@ -9,6 +9,8 @@ GUI extra is not installed.
 from __future__ import annotations
 
 import tomllib
+from dataclasses import replace
+from xml.etree import ElementTree
 
 import pytest
 
@@ -17,9 +19,19 @@ pytest.importorskip("streamlit")
 
 from streamlit.testing.v1 import AppTest
 
+from cutnest.expand import expand
 from cutnest.gui import core
-from cutnest.gui.app import _conv_num, _conv_text_cell
+from cutnest.gui.app import (
+    _conv_num,
+    _conv_text_cell,
+    _fig_svg,
+    _sheet_breakdown,
+    _sheet_dimension_rows,
+)
 from cutnest.loader import ProjectError
+from cutnest.model import Project
+from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.render.pdf import render_figures
 
 from .conftest import REPO_ROOT, SAMPLE_CUTLIST
 
@@ -42,7 +54,7 @@ def test_inch_project_normalises_to_mm():
             "ply": {"material": "p", "length": 96, "width": 48, "thickness": 0.75, "quantity": 5}
         },
         "assembly": {
-            "a": {"stock": "p", "parts": [{"name": "x", "length": 24, "width": 12, "quantity": 2}]}
+            "a": {"parts": [{"stock": "p", "name": "x", "length": 24, "width": 12, "quantity": 2}]}
         },
     }
     p = core.project_from_raw(raw)
@@ -95,6 +107,85 @@ def test_conv_text_cell(value, old, new, expected):
     assert _conv_text_cell(value, old, new) == expected
 
 
+@pytest.mark.parametrize("units,horizontal,vertical", [("mm", "25.4", "203.2"), ("inch", "1", "8")])
+def test_sheet_dimensions_match_vector_labels_and_rotated_cut_sizes(units, horizontal, vertical):
+    project = Project.model_validate(
+        {
+            "project": {"name": "Small parts", "units": units},
+            "stock": {
+                "ply": {
+                    "material": "plywood",
+                    "length": 1000,
+                    "width": 500,
+                    "thickness": 18,
+                    "quantity": 1,
+                }
+            },
+            "assembly": {
+                "cabinet": {
+                    "quantity": 2,
+                    "prototype": True,
+                    "parts": [
+                        {
+                            "id": 7,
+                            "name": "strip <small>",
+                            "stock": "plywood",
+                            "length": 200,
+                            "width": 23.4,
+                            "quantity": 1,
+                            "oversize": {"length": 1.6, "width": 1},
+                        }
+                    ],
+                }
+            },
+            "options": {"cut_method": "free"},
+        }
+    )
+    inst = expand(project).instances[0]
+    rotated = Placement(inst, 0, 0, inst.width, inst.length, True)
+    upright = Placement(inst, 100, 0, inst.length, inst.width, False)
+    second_copy = replace(upright, instance=replace(inst, assembly_index=1), y=100)
+    sheet = Sheet(
+        "ply",
+        0,
+        1000,
+        500,
+        (rotated, replace(rotated, x=50), upright, second_copy),
+    )
+
+    rows = _sheet_dimension_rows(sheet, project)
+
+    suffix = "in" if units == "inch" else "mm"
+    assert rows[0] == {
+        "Label": "PA7",
+        "Part": "strip <small>",
+        "Assembly": "cabinet",
+        "Copy": "1/2",
+        f"Horizontal ({suffix})": horizontal,
+        f"Vertical ({suffix})": vertical,
+        "Rotated": "R",
+        "Qty": 2,
+    }
+    assert len(rows) == 3
+    assert rows[1][f"Horizontal ({suffix})"] == vertical
+    assert rows[1][f"Vertical ({suffix})"] == horizontal
+    assert rows[1]["Rotated"] == ""
+    assert rows[2]["Label"] == "A7"
+    assert rows[2]["Copy"] == "2/2"
+
+    fig = render_figures(
+        Solution("test", (sheet,), ()), project, for_screen=True, include_summary=False
+    )[0]
+    svg = ElementTree.fromstring(_fig_svg(fig))
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    texts = [node.text for node in svg.findall(".//svg:text", ns)]
+    assert "PA7" in texts
+    assert "A7" in texts
+    assert ("25" if units == "mm" else "1.000") in texts
+    assert ("203" if units == "mm" else "8.000") in texts
+    assert not svg.findall(".//svg:image", ns)
+
+
 # --- AppTest smoke ----------------------------------------------------------
 def _set_cell(at, state_key, row_index, col, value):
     """Edit a custom-grid cell via its per-cell widget key, then rerun."""
@@ -127,13 +218,111 @@ def test_optimize_navigates_to_results_and_solves():
     assert not at.session_state["pending_solve"]  # solve ran (flag cleared)
     assert "result" in at.session_state and at.session_state["result"]  # noqa: RUF019
     assert not at.exception
+    assert any("Horizontal (mm)" in table.value.columns for table in at.dataframe)
+
+
+def test_results_show_sheets_used_by_stock():
+    project_file = REPO_ROOT / "benchmarks" / "projects" / "kitchen-v2.toml"
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.file_uploader[0].upload(project_file.name, project_file.read_bytes(), "application/toml")
+    at.run()
+    for button in at.button:
+        if "Optimize" in button.label:
+            button.click()
+    at.run()
+    assert not at.exception
+    solution, _ = at.session_state["result"]
+    sheets_per_stock = solution.sheets_per_stock()
+    metrics = {m.label: m.value for m in at.metric}
+    for stock, thickness in {"plywood-18mm": 18, "plywood-15mm": 15, "plywood-12mm": 12}.items():
+        assert metrics[stock] == f"{sheets_per_stock[stock]} x {thickness} mm"
+
+
+@pytest.mark.parametrize(
+    "units,thickness,expected",
+    [("mm", 18.5, "18.5 mm"), ("inch", 0.75, "0.75 in")],
+)
+def test_sheet_breakdown_distinguishes_stocks_and_offcuts(units, thickness, expected):
+    raw = {
+        "project": {"name": "test", "units": units},
+        "stock": {
+            "ply": {
+                "material": "p",
+                "length": 96,
+                "width": 48,
+                "thickness": thickness,
+                "quantity": 3,
+            },
+            "unused": {
+                "material": "p",
+                "length": 96,
+                "width": 48,
+                "thickness": thickness,
+                "quantity": 1,
+            },
+        },
+        "offcut": {
+            "scrap": {
+                "material": "p",
+                "length": 48,
+                "width": 24,
+                "thickness": thickness,
+                "quantity": 1,
+            },
+        },
+        "assembly": {
+            "a": {
+                "parts": [
+                    {"stock": "p", "name": "panel", "length": 12, "width": 12, "quantity": 1}
+                ],
+            }
+        },
+    }
+    project = core.project_from_raw(raw)
+    sheets = tuple(
+        Sheet(stock_id=stock_id, index=index, length=100, width=100, placements=())
+        for stock_id, index in [("ply", 0), ("scrap", 0), ("ply", 1)]
+    )
+    solution = Solution(strategy="test", sheets=sheets, unplaced=())
+    assert _sheet_breakdown(solution, project) == [
+        (
+            "p",
+            f"2 x {expected}",
+            "Sheet size: 96.000 x 48.000 in · stock ply"
+            if units == "inch"
+            else "Sheet size: 96 x 48 mm · stock ply",
+        ),
+        (
+            "p · reclaimed offcut",
+            f"1 x {expected}",
+            "Sheet size: 48.000 x 24.000 in · stock scrap"
+            if units == "inch"
+            else "Sheet size: 48 x 24 mm · stock scrap",
+        ),
+    ]
+    assert _sheet_breakdown(Solution(strategy="test", sheets=(), unplaced=()), project) == []
 
 
 def test_units_toggle_converts_and_round_trips():
     at = AppTest.from_file(APP, default_timeout=90).run()
+    at.session_state["opt_work"] = {
+        "rail_length": 2800,
+        "tools": {
+            "table_saw": {
+                "max_cut_span": 800,
+                "max_piece_long_side": 1200,
+                "setup_s": 30,
+            }
+        },
+    }
     at.radio[0].set_value("inch").run()
     assert at.session_state["units"] == "inch"
     assert at.session_state["g_stock"][0]["length"] == pytest.approx(96.063)
+    work = at.session_state["opt_work"]
+    assert work["rail_length"] == pytest.approx(2800 / 25.4)
+    assert work["tools"]["table_saw"]["max_cut_span"] == pytest.approx(800 / 25.4, abs=1e-4)
+    assert work["tools"]["table_saw"]["max_piece_long_side"] == pytest.approx(1200 / 25.4, abs=1e-4)
+    assert work["tools"]["table_saw"]["setup_s"] == 30
     at.radio[0].set_value("mm").run()
     # round-trips cleanly back to the original (no drift)
     assert at.session_state["g_stock"][0]["length"] == pytest.approx(2440.0, abs=1e-6)
@@ -168,8 +357,7 @@ width = 1220
 thickness = 18
 quantity = 5
 [assembly.a]
-stock = "p"
-parts = [{ name = "s", length = 600, width = 300, quantity = 2 }]
+parts = [{ name = "s", length = 600, width = 300, quantity = 2, stock = "p" }]
 """
 
 
@@ -248,3 +436,106 @@ def test_gui_applies_edge_banding():
     banded = [p for a in project.assembly.values() for p in a.parts if p.banding]
     assert banded and set(banded[0].banding) == {"top", "left"}
     assert not at.exception
+
+
+# --- materials, assemblies, prototypes --------------------------------------
+_LEGACY_PROJECT = """
+[project]
+name = "legacy"
+[stock.ply]
+material = "plywood"
+length = 2440
+width = 1220
+thickness = 18
+quantity = 5
+[stock.hb]
+material = "hardboard"
+length = 2440
+width = 1220
+thickness = 6
+quantity = 2
+[assembly.cab]
+stock = "plywood"
+quantity = 2
+parts = [
+  { name = "side", length = 600, width = 300, quantity = 2 },
+  { name = "back", length = 600, width = 600, quantity = 1, stock = "hardboard" },
+  { name = "shelf", length = 560, width = 300, quantity = 1, stock = "oak" },
+]
+[options]
+respect_grain = true
+"""
+
+
+def _upload(at, text, name="p.toml"):
+    at.file_uploader[0].upload(name, text.encode(), "application/toml")
+    at.run()
+
+
+def test_legacy_assembly_material_moves_to_part_dropdowns(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    _upload(at, _LEGACY_PROJECT)
+    assert not at.exception
+    assert [r["stock"] for r in at.session_state["g_parts__cab"]] == [
+        "plywood",
+        "hardboard",
+        "oak",
+    ]
+    assert "stock" not in at.session_state["g_asm"][0]
+    notices = " ".join(info.value for info in at.info)
+    assert "[assembly.cab].stock is obsolete" in notices
+    assert "respect_grain is obsolete" in notices
+
+    uid = at.session_state["g_parts__cab"][0]["_uid"]
+    material = next(s for s in at.selectbox if s.key == f"g_parts__cab~{uid}~stock")
+    assert material.options == ["plywood — 18 mm", "hardboard — 6 mm"]
+    uid = at.session_state["g_parts__cab"][2]["_uid"]
+    missing = next(s for s in at.selectbox if s.key == f"g_parts__cab~{uid}~stock")
+    assert missing.options[-1] == "⚠ oak (not in stock)"
+
+
+def test_set_material_for_all_parts_and_duplicate_assembly(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    _upload(at, _LEGACY_PROJECT)
+    at.session_state["set_material__cab"] = "hardboard"
+    _click(at, "set_material_apply__cab")
+    assert {r["stock"] for r in at.session_state["g_parts__cab"]} == {"hardboard"}
+
+    _click(at, "asm_duplicate")
+    assert [m["id"] for m in at.session_state["g_asm"]] == ["cab", "cab-copy"]
+    assert at.session_state["g_asm"][1]["quantity"] == 2
+    assert at.session_state["asm_pick"] == "cab-copy"
+    original = at.session_state["g_parts__cab"]
+    copy = at.session_state["g_parts__cab-copy"]
+    assert [r["name"] for r in copy] == [r["name"] for r in original]
+    assert {r["_uid"] for r in copy}.isdisjoint(r["_uid"] for r in original)
+    assert not at.exception
+
+
+def test_prototype_all_without_fill_marks_every_assembly():
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.session_state["run_prototype"] = True
+    at.session_state["run_prototype_all"] = True
+    at.session_state["run_prototype_fill"] = False
+    at.run()
+    for b in at.button:
+        if "Optimize" in b.label:
+            b.click()
+    at.run()
+    assert not at.exception
+    solution, project = at.session_state["result"]
+    assert all(asm.prototype for asm in project.assembly.values())
+    assert solution.parts_placed == 2
+
+
+def test_solver_settings_survive_switch_to_results():
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.number_input(key="opt_kerf").set_value(5.0).run()
+    for b in at.button:
+        if "Optimize" in b.label:
+            b.click()
+    at.run()
+    _solution, project = at.session_state["result"]
+    assert project.options.kerf == 5.0

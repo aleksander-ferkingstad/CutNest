@@ -32,8 +32,7 @@ per-sheet DXF — for track saws, panel saws, and CNC routers alike.
 - **Offcut reuse** — tracks reusable scrap and feeds reclaimed offcuts back in as
   free input stock.
 - **Assemblies & prototyping** — group parts into assemblies (a cabinet, a
-  drawer) and lay out a single test-fit or prototype unit before committing the
-  full run.
+  drawer) and cut a prototype of each before committing the full run.
 - **Parametric dimensions** — give a dimension a tolerance and let CutNest tune
   it for better yield.
 - **mm or inch input** — including fractional inches like `23 1/2`.
@@ -80,8 +79,9 @@ See the **[project file format](docs/project-file.md)** for the TOML, and the
 | **[Project file](docs/project-file.md)** | The `cutlist.toml` format: stock, assemblies, options, grain, validation. |
 | **[CLI](docs/cli.md)** | Every flag, plus the CSV and DXF exports. |
 | **[GUI](docs/gui.md)** | The point-and-click Streamlit front end. |
-| **[Assemblies & prototypes](docs/assemblies.md)** | `--test-fit` and `--prototype` workflows. |
+| **[Assemblies & prototypes](docs/assemblies.md)** | The `--prototype` workflow. |
 | **[Optimizer architecture](docs/optimizer-architecture.md)** | How the pack pipeline works. |
+| **[Optimizer worklog](docs/optimizer-worklog.md)** | Experiments and decisions for manual-cutting ("less work") optimization. |
 | **[Parametric dimensions](docs/plan-parametric-dimensions.md)** | Tune soft dimensions for fewer sheets. |
 | **[Packaging / wheels](docs/packaging-wheels.md)** | How prebuilt wheels bundle the engine. |
 

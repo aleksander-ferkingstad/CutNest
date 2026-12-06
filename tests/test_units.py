@@ -47,7 +47,7 @@ def _inch_raw(parts: list) -> dict:
         "stock": {
             "ply": {"material": "ply", "length": 96, "width": 48, "thickness": "3/4", "quantity": 5}
         },
-        "assembly": {"a": {"stock": "ply", "quantity": 1, "parts": parts}},
+        "assembly": {"a": {"quantity": 1, "parts": [{"stock": "ply", **p} for p in parts]}},
         "options": {"kerf": "1/8"},
     }
 
@@ -62,6 +62,38 @@ def test_to_mm_converts_dimensions_not_counts() -> None:
     assert part["length"] == pytest.approx(23.5 * MM_PER_INCH)
     assert part["quantity"] == 4  # count untouched
     assert raw["options"]["kerf"] == pytest.approx(0.125 * MM_PER_INCH)
+
+
+def test_to_mm_leaves_obsolete_work_settings_untouched() -> None:
+    raw = _inch_raw([])
+    raw["options"]["work"] = {
+        "rail_length": 110,
+        "rail_overhang": 12,
+        "awkward_short_side": 16,
+        "awkward_long_side": 24,
+        "mitre_capacity": 12,
+        "rail_join_s": 60,
+        "tools": {
+            "table_saw": {
+                "max_cut_span": 48,
+                "max_piece_long_side": 96,
+                "max_piece_short_side": 24,
+                "setup_s": 30,
+            }
+        },
+    }
+    work = to_mm(raw)["options"]["work"]
+    assert work["rail_length"] == 110
+    assert work["rail_overhang"] == 12
+    assert work["awkward_short_side"] == 16
+    assert work["awkward_long_side"] == 24
+    assert work["mitre_capacity"] == 12
+    table_saw = work["tools"]["table_saw"]
+    assert table_saw["max_cut_span"] == 48
+    assert table_saw["max_piece_long_side"] == 96
+    assert table_saw["max_piece_short_side"] == 24
+    assert table_saw["setup_s"] == 30
+    assert work["rail_join_s"] == 60
 
 
 def test_mm_project_unchanged() -> None:

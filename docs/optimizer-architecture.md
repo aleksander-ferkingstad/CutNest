@@ -15,17 +15,20 @@ of the earlier multi-engine design — and why it was retired — is in
 
 ## 1. Product goal
 
-CutNest plans how to cut parts out of sheet stock for two machine classes:
+CutNest supports two cutting modes:
 
-- **track saw / table saw → `cut_method = "guillotine"`** — every cut is a full
-  edge-to-edge pass.
-- **CNC router / water jet / laser → `cut_method = "free"`** — parts may be
-  nested arbitrarily; no guillotine requirement.
+- **Manual power tools → `cut_method = "guillotine"`** — every cut is a full
+  edge-to-edge pass. The optional ease-of-cut ranking assumes repeat stops and
+  parallel guides; it does not model individual tools.
+- **CNC / laser → `cut_method = "free"`** — parts may be nested arbitrarily;
+  no guillotine requirement. This mode has a different optimization objective.
 
 The objective is to minimize **sheets used** or **stock cost**, selected by
 `[options].objective`. When stock is priced, the CLI also reports total and
-offcut-adjusted cost. Yield, reusable offcuts, and cut count are descriptive
-metrics, not secondary solver objectives.
+offcut-adjusted cost. Yield and reusable offcuts are descriptive metrics.
+The optional `prefer_fewer_cuts` setting uses job-wide repeat-stop setting
+counts, then saw-pass counts, as tie-breakers. See
+[manual cutting metrics](project-file.md#manual-cutting-metrics).
 
 ## 2. Pipeline
 
@@ -42,12 +45,12 @@ loader.load_project ─▶ expand.expand ─▶ pool_for(cut_method) ─▶ stra
 1. Load the project; resolve the time budget (`--time-budget` →
    `Options.deep_budget`).
 2. If `--optimize-params`, run the parametric grid search ([§5](#5-parametric-optimization)).
-3. `expand(project, test_fit)` → a [`Plan`](../src/cutnest/expand.py) of
-   `PartInstance`s grouped by material (`--test-fit` clamps each assembly to one
-   copy).
+3. `expand(project)` → a [`Plan`](../src/cutnest/expand.py) of
+   `PartInstance`s grouped by material (`--prototype-all` first marks every
+   assembly as a prototype).
 4. `pool_for(options.cut_method)` → the one strategy for that constraint; exit
    with a clear error if its binary is unavailable (`strategy.available()`).
-5. If `--prototype`, wrap the strategy in `PrototypeFirstStrategy` ([§4](#4-prototype-first-packing)).
+5. Apply the prototype-first and optional fewer-cuts wrappers.
 6. `strategy.solve(plan, options)` → a `Solution`.
 7. Render the PDF (+ CSV/DXF if requested) and print the report.
 
@@ -64,7 +67,9 @@ strategy:
 | `"free"` | `PackSolverFreeStrategy` (name `packsolver-free`) | `packingsolver_rectangle` | CNC / water jet / laser |
 
 `pool_for(cut_method)` returns a one-element tuple of a fresh strategy instance.
-There is no candidate pool and no ranking — a single engine solves each job.
+There is a single engine per cut method. The opt-in fewer-cuts wrapper compares
+multiple layouts from that engine and, for compatible manual jobs, layouts
+from an experimental repeat-first strip generator.
 
 Both strategies live in [`packsolver.py`](../src/cutnest/pack/packsolver.py).
 Each solves **per material**: it buckets instances by shape (`_bucket`, which
@@ -93,14 +98,17 @@ method, so it provides no lower bound), so it is always `None` today.
 
 ### 3.3 Kerf handling differs by binary
 
-- **Guillotine** passes kerf to the binary via `--cut-thickness`, in scaled
-  integer form (`_to_i`, `_SCALE = 10` → 0.1 mm resolution). The solver accounts
-  for the blade width between cuts.
-- **Free** has no cut-thickness option, so kerf is **reserved by inflation**:
-  every item and every bin is grown by `kerf` before solving, then
+- **Guillotine** passes `kerf + part_spacing` to the binary via
+  `--cut-thickness` in scaled integer form (`_SCALE = 10` → 0.1 mm resolution).
+- **Free** has no cut-thickness option, so the same clearance is **reserved by
+  inflation**: every item and every bin is grown by it before solving, then
   `_placement_free` un-inflates each placement back to the part's true extent.
-  Packed parts therefore keep a ≥ `kerf` gap. With `kerf = 0` (e.g. a laser),
+  Packed parts therefore keep the requested gap. With both values at zero,
   parts may abut.
+
+For both binaries, item dimensions and clearance round upward to the grid and
+usable stock dimensions round downward. This favors safe clearance over
+near-exact fractional-millimetre fits.
 
 PackingSolver runs with `_DEFAULT_STAGES = 3` guillotine stages and a per-call
 time limit from `resolve_time_limit(options)` (`deep_budget`, default 1.0 s,
@@ -115,7 +123,7 @@ mechanism covers three cases:
 - **Free rotation** (`allow_rotation = true`, no grain lock) → `ORIENTED = 0`.
 - **Global no-rotation** (`allow_rotation = false`) → `ORIENTED = 1` on every
   item, in its natural orientation.
-- **Grain lock** (`respect_grain = true`) → for each grained part,
+- **Grain lock** (always on for parts with `grain`) → for each grained part,
   `lock_rotation(inst, stock_grain)` decides the required orientation; the item
   is pre-rotated to it (`_oriented_dims`) and marked `ORIENTED = 1`. Ungrained
   parts stay rotatable. PackingSolver's x-axis is the stock-length axis, so a
@@ -127,7 +135,8 @@ mechanism covers three cases:
 
 When a material has stock with both grain directions, one item orientation
 cannot describe both kinds of bin. CutNest separates the stocks by grain,
-uses partial knapsack solves to allocate parts, and tries both group orders.
+uses partial knapsack solves to allocate parts, trying both group orders and
+variants prioritizing parts that fit only one grain group.
 It selects the candidate with fewest unplaced parts, then the selected
 objective. This is a heuristic, not a globally optimal allocation; it can
 require additional solver calls. Prototype-first uses its two-phase fallback
@@ -158,14 +167,13 @@ and logs a warning, rather than emit an infeasible plan. The oracle checks:
 
 - **bounds / geometry / overlap** — every part fits its sheet and no two parts
   overlap (always).
-- **kerf clearance** — adjacent parts keep a blade gap (gated on
-  `cut_method == "guillotine"`).
+- **clearance** — parts have at least `kerf + part_spacing` separation in
+  either cutting mode, including diagonally adjacent parts.
 - **accounting** — placements + unplaced reconcile with the plan by identity.
 - **inventory** — no stock is used beyond `quantity`.
 - **guillotine decomposability** — the layout is a valid guillotine cut tree
   (gated on `cut_method == "guillotine"`).
-- **grain** — every grained part sits in its required orientation (gated on
-  `respect_grain`).
+- **grain** — every grained part sits in its required orientation.
 - **lower bound** — placed-part area does not exceed available sheet area.
 
 ## 4. Prototype-first packing
@@ -189,6 +197,9 @@ wraps the inner strategy and splits instances into *prototype*
   fill. `knapsack_front` is guillotine-only, so **free + prototype currently
   uses this looser two-phase path** (see [§6](#6-known-limitations)).
 
+`--no-prototype-fill` (`fill_gaps=False`) always uses `_fallback`, so the front
+sheets hold prototype parts only.
+
 ## 5. Parametric optimization
 
 `--optimize-params` grid-searches soft `[param.*]` dimensions for the selected
@@ -200,14 +211,34 @@ sheet-count or cost objective, then solves once more at the winning values.
   silently truncated.
 - Each trial substitutes dimensions into the raw project and solves through the
   **same** `pool_for` engine, passing the full `options` (so a configured
-  `deep_budget` applies to trials too). There is no separate solver for trials
-  and no warm-up phase; the final solve at the winning dimensions runs the
-  normal pipeline.
+  `deep_budget` applies to trials too) and the same prototype-first,
+  and fewer-cuts settings as the final solve.
 - Surfaces a clear `ParamError` when no `[param.*]` block is defined, the
   cut method has no engine, or the engine's binary is missing.
 - Ranking: placement-first (drop nothing), then the selected objective, then
   sheet count and waste as tie-breakers.
   Deterministic; pure Python, no third-party dependency.
+
+For guillotine jobs, `prefer_fewer_cuts` compares the original layout with
+permitted first-cut directions and two-stage alternatives, including each
+permitted first-cut direction, when three stages are allowed. It ranks valid
+layouts by unplaced parts, primary objective, sheet count, job-wide repeat-stop
+settings, then saw-pass count (`cutnest.pack.cut_metrics`). A setting is the
+rounded slice width plus its cut direction; equal widths can share a repeat
+stop across sheets only in the same direction. The metric derives slice widths
+from reconstructed cut trees, so it is a heuristic, not strip identification
+or an executable cut sequence. The PDF includes an additional setting-batch
+index referencing the sheet diagrams.
+
+The wrapper also evaluates a bounded experimental strip generator. It groups
+parts by repeated widths, packs them into lengthwise strips, tries common
+strip-width choices and row orders, without filling strip ends. Each candidate
+has a two-stage cutting structure: rip the sheet into equal-width rows, then
+crosscut parts within each row. It is limited to three-stage jobs with one fresh
+stock size per material; candidates must pass geometry, inventory and grain
+checks. It is skipped for fixed first-cut directions and prototype-first runs.
+It is a heuristic and can increase solve time; benchmark results are recorded
+in the optimizer worklog.
 
 ## 6. Known limitations
 

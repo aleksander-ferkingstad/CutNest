@@ -21,10 +21,6 @@ from cutnest.pack.base import Placement, Solution, lock_rotation
 from cutnest.pack.cut_tree import NonGuillotinableError, build_cut_tree
 
 _EPS = 1e-6
-# The packer quantizes geometry to a ~0.1 mm grid, so a kerf gap can land up to
-# one grid step short of the exact kerf. Tolerate that (it's well below saw
-# precision); a real no-kerf bug leaves a gap near zero, far more than this.
-_KERF_SLACK = 0.1
 
 
 class InvalidSolutionError(AssertionError):
@@ -62,30 +58,19 @@ def _overlaps(a: Placement, b: Placement) -> bool:
     return not (a.y + a.width <= b.y + _EPS or b.y + b.width <= a.y + _EPS)
 
 
-def _kerf_gap_violation(a: Placement, b: Placement, kerf: float) -> bool:
-    """True iff two non-overlapping parts are separated by a guillotine cut but
-    sit closer than ``kerf`` apart -- i.e. the saw has no room for its pass.
-
-    They are cut apart when they overlap on one axis and are adjacent on the
-    other; that adjacent gap must be at least ``kerf``. A gap of exactly ``kerf``
-    (what every packer reserves) passes; a flush (0) or sub-kerf gap fails.
-    """
-    if kerf <= 0:
+def _kerf_gap_violation(a: Placement, b: Placement, clearance: float) -> bool:
+    """True when parts lack the requested axis-aligned clearance."""
+    if clearance <= 0:
         return False
     x_gap = max(b.x - (a.x + a.length), a.x - (b.x + b.length))
     y_gap = max(b.y - (a.y + a.width), a.y - (b.y + b.width))
-    x_overlap = x_gap < -_EPS
-    y_overlap = y_gap < -_EPS
-    threshold = kerf - _KERF_SLACK
-    if x_overlap and -_EPS <= y_gap < threshold:
-        return True
-    return bool(y_overlap and -_EPS <= x_gap < threshold)
+    return max(x_gap, y_gap) < clearance - _EPS
 
 
 def _check_sheets(solution: Solution, options: Options) -> list[Violation]:
     """Per-sheet geometry: bounds, recorded-footprint, overlap, kerf clearance."""
     out: list[Violation] = []
-    guillotine = options.cut_method == "guillotine"
+    clearance = options.kerf + options.part_spacing
     for sheet in solution.sheets:
         where = f"{sheet.stock_id}#{sheet.index}"
         for p in sheet.placements:
@@ -130,14 +115,14 @@ def _check_sheets(solution: Solution, options: Options) -> list[Violation]:
                             f"{b.instance.part_name!r} at ({b.x:.3f},{b.y:.3f})",
                         )
                     )
-                elif guillotine and _kerf_gap_violation(a, b, options.kerf):
+                elif _kerf_gap_violation(a, b, clearance):
                     out.append(
                         Violation(
                             "kerf",
                             where,
                             f"{a.instance.part_name!r} at ({a.x:.3f},{a.y:.3f}) and "
                             f"{b.instance.part_name!r} at ({b.x:.3f},{b.y:.3f}) are closer "
-                            f"than kerf {options.kerf:.3f} where a cut must pass",
+                            f"than required clearance {clearance:.3f}",
                         )
                     )
     return out
@@ -204,12 +189,10 @@ def _check_guillotine(solution: Solution, options: Options) -> list[Violation]:
 
 
 def _check_grain(solution: Solution, plan: Plan, options: Options) -> list[Violation]:
-    """For ``respect_grain``, every grained part must sit in its required
+    """Every grained part must sit in its required
     orientation: a part whose grain matches the stock grain stays unrotated, one
     whose grain runs the other way must be rotated 90°. Square parts are exempt
     (orientation is geometrically meaningless)."""
-    if not options.respect_grain:
-        return []
     out: list[Violation] = []
     for sheet in solution.sheets:
         stock = plan.stocks.get(sheet.stock_id)
@@ -260,14 +243,13 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
     * **geometry** -- the recorded footprint matches the part's true size for
       its rotation flag (re-derived from the instance);
     * **overlap** -- no two placements on a sheet overlap;
-    * **kerf** -- adjacent guillotine parts are at least ``kerf`` apart where a
-      cut must pass;
+    * **kerf** -- parts are separated by at least kerf plus part spacing;
     * **accounting** -- placed and unplaced instances partition the plan's
       instances exactly (none missing, duplicated, or invented), by identity;
     * **inventory** -- no stock is used more times than its ``quantity``;
     * **guillotine** -- for ``cut_method="guillotine"``, every sheet decomposes
       into a guillotine cut tree;
-    * **grain** -- for ``respect_grain``, every grained part sits in the
+    * **grain** -- every grained part sits in the
       orientation its grain requires relative to the stock grain;
     * **bound** -- a reported ``lower_bound`` is a non-negative integer not
       exceeding the achieved sheet count.

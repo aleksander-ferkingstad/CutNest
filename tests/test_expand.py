@@ -34,14 +34,6 @@ def test_split_by_stock_matches_overrides() -> None:
     assert sum(len(v) for v in plan.by_material.values()) == len(plan)
 
 
-def test_test_fit_clamps_to_one_per_target() -> None:
-    project = _project()
-    plan = expand(project, test_fit=True)
-
-    # One copy of each cabinet's parts: 8 + 9 = 17.
-    assert len(plan) == 8 + 9
-
-
 def test_oversize_is_applied_to_dimensions() -> None:
     project = _project()
     plan = expand(project)
@@ -52,14 +44,3 @@ def test_oversize_is_applied_to_dimensions() -> None:
     for d in doors:
         assert d.length == 724.0
         assert d.width == 400.0
-
-
-def test_test_fit_preserves_per_part_quantity() -> None:
-    """A part with quantity=2 still produces 2 instances, even in test_fit mode."""
-    project = _project()
-    plan = expand(project, test_fit=True)
-
-    side_panels_60 = [
-        i for i in plan.instances if i.assembly_id == "60cm-cabinet" and i.part_name == "side panel"
-    ]
-    assert len(side_panels_60) == 2

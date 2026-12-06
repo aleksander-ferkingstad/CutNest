@@ -25,14 +25,13 @@ quantity  = 150    # roomy headroom -- this project should place
 
 
 [assembly.base-cabinet]
-stock = "plywood-18mm"
 quantity = 150
 parts = [
-    { id = 1, name = "side panel",  length = 720, width = 580, quantity = 2 },
-    { id = 2, name = "top panel",   length = 600, width = 580, quantity = 1 },
-    { id = 3, name = "bottom panel", length = 600, width = 580, quantity = 1 },
-    { id = 4, name = "back brace",  length = 100, width = 564, quantity = 2 },
-    { id = 5, name = "top brace",   length = 100, width = 574, quantity = 2 },
+    { id = 1, name = "side panel",  length = 720, width = 580, quantity = 2, stock = "plywood-18mm" },
+    { id = 2, name = "top panel",   length = 600, width = 580, quantity = 1, stock = "plywood-18mm" },
+    { id = 3, name = "bottom panel", length = 600, width = 580, quantity = 1, stock = "plywood-18mm" },
+    { id = 4, name = "back brace",  length = 100, width = 564, quantity = 2, stock = "plywood-18mm" },
+    { id = 5, name = "top brace",   length = 100, width = 574, quantity = 2, stock = "plywood-18mm" },
 ]
 # 8 parts per assembly x 150 assemblies = 1200 parts -- meets the
 # >=1000 scaling target with margin to spare.
@@ -42,5 +41,4 @@ parts = [
 kerf           = 2.2
 cut_method     = "guillotine"
 allow_rotation = true
-respect_grain  = false
 trim_edge      = 10

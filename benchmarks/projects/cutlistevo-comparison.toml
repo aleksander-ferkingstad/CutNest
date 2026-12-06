@@ -15,15 +15,14 @@ quantity  = 5
 
 
 [assembly.batch]
-stock = "sheet"
 quantity = 1
 parts = [
-    { name = "p1", length = 650, width = 450, quantity = 18 },
-    { name = "p2", length = 732, width = 650, quantity = 12 },
-    { name = "p3", length = 500, width = 430, quantity = 12 },
-    { name = "p4", length = 422, width = 163, quantity = 18 },
-    { name = "p5", length = 444, width = 363, quantity = 18 },
-    { name = "p6", length = 362, width = 104, quantity = 18 },
+    { name = "p1", length = 650, width = 450, quantity = 18, stock = "sheet" },
+    { name = "p2", length = 732, width = 650, quantity = 12, stock = "sheet" },
+    { name = "p3", length = 500, width = 430, quantity = 12, stock = "sheet" },
+    { name = "p4", length = 422, width = 163, quantity = 18, stock = "sheet" },
+    { name = "p5", length = 444, width = 363, quantity = 18, stock = "sheet" },
+    { name = "p6", length = 362, width = 104, quantity = 18, stock = "sheet" },
 ]
 
 
@@ -31,4 +30,3 @@ parts = [
 kerf           = 3.0
 cut_method     = "guillotine"
 allow_rotation = true
-respect_grain  = false

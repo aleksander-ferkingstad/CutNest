@@ -6,7 +6,7 @@ from pathlib import Path
 
 from cutnest.expand import Plan
 from cutnest.model import Options
-from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.pack.base import Placement, Sheet, Solution, lock_rotation
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
@@ -21,9 +21,10 @@ class NaiveStrategy:
     packer exists so the front-end tests (export / render / cut-tree / prototype
     geometry) can produce a *valid* :class:`~cutnest.pack.base.Solution` without
     the binary present, deterministically and fast. It is intentionally simple:
-    decreasing-height-free first-fit shelves, no rotation; it honours kerf, trim,
-    and ``stock.quantity`` and is guillotine by construction, so its output
-    passes :func:`cutnest.pack.validate.validate_solution`. It is *not* a quality
+    decreasing-height-free first-fit shelves, rotating only grain-locked parts; it
+    honours kerf, trim, grain, and ``stock.quantity`` and is guillotine by
+    construction, so its output passes
+    :func:`cutnest.pack.validate.validate_solution`. It is *not* a quality
     packer and must never be used to assert sheet counts.
     """
 
@@ -46,7 +47,9 @@ class NaiveStrategy:
                 usable_w = stock.width - 2 * trim
                 used = 0
                 while remaining and used < stock.quantity:
-                    placements, leftover = self._pack_one_sheet(remaining, usable_l, usable_w, kerf)
+                    placements, leftover = self._pack_one_sheet(
+                        remaining, usable_l, usable_w, kerf, stock.grain
+                    )
                     if not placements:
                         break  # nothing else fits a fresh sheet
                     all_sheets.append(
@@ -62,24 +65,25 @@ class NaiveStrategy:
         return Solution(strategy=self.name, sheets=tuple(reindexed), unplaced=tuple(all_unplaced))
 
     @staticmethod
-    def _pack_one_sheet(insts, usable_l, usable_w, kerf):
+    def _pack_one_sheet(insts, usable_l, usable_w, kerf, stock_grain=None):
         placements: list[Placement] = []
         leftover = []
         shelf_y = shelf_h = cursor_x = 0.0
         opened = False
         for inst in insts:
-            pl, pw = inst.length, inst.width  # no rotation
+            rot = bool(lock_rotation(inst, stock_grain))
+            pl, pw = (inst.width, inst.length) if rot else (inst.length, inst.width)
             if pl > usable_l + _EPS or pw > usable_w + _EPS:
                 leftover.append(inst)
                 continue
             if opened and cursor_x + pl <= usable_l + _EPS and pw <= shelf_h + _EPS:
-                placements.append(Placement(inst, cursor_x, shelf_y, pl, pw, False))
+                placements.append(Placement(inst, cursor_x, shelf_y, pl, pw, rot))
                 cursor_x += pl + kerf
                 continue
             new_y = (shelf_y + shelf_h + kerf) if opened else 0.0
             if new_y + pw <= usable_w + _EPS:
                 shelf_y, shelf_h, cursor_x, opened = new_y, pw, 0.0, True
-                placements.append(Placement(inst, cursor_x, shelf_y, pl, pw, False))
+                placements.append(Placement(inst, cursor_x, shelf_y, pl, pw, rot))
                 cursor_x += pl + kerf
             else:
                 leftover.append(inst)

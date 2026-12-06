@@ -80,7 +80,7 @@ def _template_fits(
     """True iff ``tmpl`` fits in (offcut_length, offcut_width), honouring rotation and grain."""
     upright_ok = True
     rotated_ok = options.allow_rotation
-    if options.respect_grain and tmpl.grain is not None:
+    if tmpl.grain is not None:
         effective = stock_grain or "length"
         if tmpl.grain == effective:
             # Template's grain already runs along its own length, which

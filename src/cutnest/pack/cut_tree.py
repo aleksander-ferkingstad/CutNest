@@ -193,6 +193,16 @@ def recoverable_offcuts_per_sheet(
     ]
 
 
+def iter_saw_cuts(tree: CutNode, *, kerf: float = 0.0) -> Iterator[CutBranch]:
+    """Yield branches that are physical saw passes, matching :func:`count_cuts`."""
+    if not isinstance(tree, CutBranch):
+        return
+    if not (kerf > 0 and _is_kerf_sliver_peel(tree, kerf)):
+        yield tree
+    yield from iter_saw_cuts(tree.first, kerf=kerf)
+    yield from iter_saw_cuts(tree.second, kerf=kerf)
+
+
 def count_cuts(tree: CutNode, *, kerf: float = 0.0) -> int:
     """Count physical saw passes in ``tree``.
 

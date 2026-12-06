@@ -25,7 +25,7 @@ def _project(part: dict, banding: dict | None = None) -> Project:
                 }
             },
             "banding": banding or {},
-            "assembly": {"box": {"stock": "plywood", "quantity": 1, "parts": [part]}},
+            "assembly": {"box": {"quantity": 1, "parts": [{"stock": "plywood", **part}]}},
         }
     )
 

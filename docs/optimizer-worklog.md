@@ -1,0 +1,656 @@
+[← Back to README](../README.md)
+
+# Optimizer worklog — "less work" for manual cutting
+
+A fuzzy-front-end development log for the manual-cutting work.
+It is written in the style taught at NTNU / TrollLABS. We probe an unclear problem
+with cheap prototypes, test each one against reality, and write down what we
+learned. Each entry is a decision about the next step, not a finished spec. Each
+experiment ends in **persevere**, **pivot**, or **kill**.
+
+Entry format: *Question → Prototype → Test → Result → Insight → Decision*.
+Prototype IDs (`P-nn`) are permanent so later entries can refer back to them.
+
+## Problem framing (living)
+
+**Need:** a hobby or small-shop user cuts sheet goods by hand, mostly with a
+track saw and sometimes a mitre saw. They want a plan that wastes little
+material *and* is quick and easy to cut.
+
+**Granularity (decided in P-06):** two cutting modes only, *manual* (hand-held
+power tools) and *CNC/laser*. We do not model individual tools or time.
+For manual cutting, the cost that matters is **how often you re-measure and
+re-set the tool**. A new setup takes time and is also where most accuracy
+errors start. Repeating a cut at a setting that is already in place (parallel
+guides, a track square with a repeat stop) is nearly free. Saw travel time is
+negligible.
+
+**Workshop assumption (decided in P-07, refined in P-12):** the user has
+parallel guides and repeat stops, so the optimizer should favour repeated cuts
+over changed settings. A setting is a slice width in a particular cut
+direction; it counts once per job, not once per sheet.
+
+**What we don't know yet:**
+
+- ~~What counts as one setup?~~ *Initial answer in P-07, refined in P-12:*
+  each distinct slice width per cut direction, counted once per job (see the
+  slice rule in P-07).
+- How much material is a user willing to give up for less work? *(P-07: at
+  most one extra sheet for "maximum efficiency", since many users use the
+  scrap anyway. A slider only makes sense once layouts actually differ.)*
+- Can the optimizer produce layouts that differ meaningfully in work? *(P-07:
+  not at the best sheet count with today's solver. We need a generator that
+  aims for repeated settings.)*
+
+**Out of scope for now:** CNC and laser cutting. Those need a different
+objective (free placement, machine time) and get their own track later.
+
+## Hypotheses tracker
+
+| ID | Hypothesis | Status | Evidence |
+|---|---|---|---|
+| H1 | Fewer cuts means less manual work. | Partly true. Among current candidates it agrees with setup count, but it overstates repeated cuts (for example 203 cuts and only 5 distinct settings on `many-strips`). | P-03, P-05, P-06 |
+| H2 | A time-based work metric chooses better layouts than cut count does. | Killed. Too detailed, and its biggest "gain" (`many-strips`, −28%) came from travel and handling, which the user calls negligible. | P-05, P-06 |
+| H3 | Modelling more tools (such as a table saw) improves the result. | Killed. The granularity is manual versus CNC. | P-04, P-06 |
+| H4 | The solver already gives enough different layouts for the work metric to choose from. | False. At the best sheet count, ranking by settings instead of passes changes the pick on 1 of 17 benchmarks. The generator is the limit, not the ranking. | P-05, P-06, P-07 |
+| H8 | The number of distinct settings (re-measure and re-set) is the right unit of manual work. | User judgement; supported by workshop experience. Not yet measured. | P-06 |
+| H9 | With repeat stops and parallel guides, a setting re-used across sheets is nearly free, so job-wide distinct settings matter more than per-sheet setups. | Adopted as an assumption by the user (P-07). Not yet checked in the workshop. Settings are now direction-specific (P-12). | P-06, P-07, P-12 |
+| H10 | Splitting off a block of identical parts (for example 1203 = 2 × 600 + kerf) needs its own setting. | False with repeat stops. You cut 600, then 600 again. The old setup count overcounted these; the slice rule fixes it. | P-07 |
+| H5 | Giving up material (up to one extra sheet) gives a large drop in work. | Mixed. A naive repeat-first layout at +1 sheet roughly halves settings on `bookshelf-simple` (15→8) but is worse on `kitchen` (16→17). A smarter generator is needed. | P-07 |
+| H6 | Joining same-height parts into strips for the mitre saw saves much work on drawer-heavy jobs. | Not supported at the success bar: the best targeted drawer grouping reduced settings 9.7% but added two passes; broader grouping lost material. | P-11 |
+| H7 | Benchmark results are stable enough to trust differences of 1–2%. | False. Results differ between runs. | P-05 |
+| H12 | A person optimizing naively for fewest dimension changes (rip strips at repeated sizes, crosscut with a stop) gets a layout as good as ours. | Partly true. Same sheets and fewer settings on 4 of 14 projects, but 1–5 more sheets on real jobs (kitchen 16 → 17–21). | P-08 |
+
+## Log
+
+### 2026-11-28 — P-01 Review and correctness fixes
+
+- **Question:** Is the current optimizer correct before we tune it?
+- **Prototype:** We reviewed the code and fixed mixed-grain packing,
+  parameter-sweep objectives and outdated docs.
+- **Test:** New regression tests for the fixed cases in `tests/test_validate.py`
+  (mixed-grain packing) and `tests/test_params.py` (parameter-sweep objectives).
+- **Result:** Committed as `15acecf`.
+- **Insight:** We can only compare optimizer changes if correctness is
+  settled first.
+- **Decision:** Persevere and move on to optimization.
+
+### 2026-11-28 — P-02 Optimization pass 1 (material and correctness)
+
+- **Question:** How far is the kitchen job from the best possible sheet count?
+- **Prototype:** Conservative clearance rounding, independent clearance
+  validation, scarce-part-weighted mixed-grain candidates, prototype-first
+  inventory safety, stricter benchmark gate, and an opt-in workshop strategy
+  (`prefer_fewer_cuts`).
+- **Test:** Kitchen benchmark with the real PackingSolver.
+- **Result:** 16 sheets at 88.6% yield. The area-only lower bound is 15
+  sheets, which is an optimistic bound.
+- **Insight:** Material use is close to the limit. More effort on material has
+  small returns, while how hard the plan is to cut has not been explored.
+- **Decision:** Pivot the focus from material to ease of cutting.
+
+### 2026-11-29 — P-03 Fewer-cuts ranking (pass 2)
+
+- **Question:** Does choosing among solver variants by cut count give simpler
+  plans?
+- **Prototype:** The workshop strategy solves different first-cut directions and
+  2- or 3-stage variants, then chooses the valid layout with the fewest cuts at
+  equal sheets.
+- **Test:** Kitchen benchmark with the real PackingSolver, comparing the cut
+  count of the chosen layout with the previous pick.
+- **Result:** On the kitchen job, the best layout had 132 cuts instead of 140.
+- **Insight:** Cut count is easy to explain but crude. A long rip with
+  a rail join and a short repeated crosscut count the same.
+- **Decision:** Pivot to a metric that models manual work (P-04).
+
+### 2026-11-29 — P-04 Manual work estimator
+
+- **Question:** Can we estimate track-saw and mitre-saw work well enough to rank
+  layouts?
+- **Prototype:** `estimate_work` in `src/cutnest/pack/work.py`. It counts sheet
+  handling, setup versus repeated setup, saw travel per metre, rail joins and
+  extra time for small awkward pieces, and it can send short cuts to a mitre saw.
+  Later we added a cut-order-aware scheduler and generic tool profiles with
+  setup reuse across the job, such as a table saw.
+- **Test:** Unit tests, and a comparison on the kitchen layout.
+- **Result:** On the same layout, the built-in tools gave the same estimate as
+  the earlier formula: 266.7 min with a track saw and 247.1 min with a mitre saw
+  added. A table saw with example settings gave 236.9 min.
+- **Insight:** The scheduler made the estimate more correct but did not change
+  the numbers. The table-saw gain depends on made-up settings.
+- **Decision:** Keep the core estimator. The tool-profile layer is on hold
+  until it is calibrated (see P-05 and E1).
+
+### 2026-11-29 — P-05 Does the work score pick better layouts? (17 benchmarks)
+
+- **Question:** Does ranking by the work score choose different and better
+  layouts than the default or fewest-cuts choice?
+- **Prototype:** A script outside the repo that solves 6 workshop candidates per
+  benchmark. It ranks them by the default choice, fewest cuts, or work score
+  (track; track + mitre; track + mitre + example table saw), always after
+  unplaced parts and sheet count.
+- **Test:** All 17 guillotine benchmarks with the real PackingSolver, run twice.
+  The picks changed between runs for 3 benchmarks.
+- **Result:** Total estimated minutes across all benchmarks:
+
+  | Tools | Default | Fewest cuts | Work score |
+  |---|---|---|---|
+  | Track saw | 3572 | 3549 | 3474 (−2.7%) |
+  | Track + mitre | 3017 | 3004 | 2996 (−0.7%) |
+  | + table saw (example) | 2670 | 2653 | 2642 (−1.0%) |
+
+  Most of the gain came from `many-strips`, which dropped from 229 to 165 min
+  (−28%). Fewest cuts missed that layout. `cost-weighted` dropped 7% and
+  `edge-banding` 4%. The rest changed little or not at all.
+- **Insight:**
+  1. The work score uses the same formula to choose and to score, so these
+     results are circular. They show the selection works, not that real cutting
+     gets faster.
+  2. Choosing among 6 similar layouts limits the gain. How different the
+     candidates are matters more than how good the metric is.
+  3. The solver gives different results between runs, so differences of 1–2%
+     are noise.
+- **Decision:** Persevere with the core estimator and check it against the real
+  workshop. Look into simplifying the generic tool profiles. Next, focus on
+  making candidates more varied and on the material-versus-work trade-off.
+
+### 2026-11-29 — P-06 Pivot to setups (user feedback and setup-count prototype)
+
+- **Question:** Is a time model the right granularity for manual cutting, or is
+  a simpler count enough?
+- **Prototype:** (1) User review of P-04 and P-05 and the E1 time study.
+  (2) A script outside the repo that counts, for each candidate, the cuts,
+  the distinct settings per sheet (setups), and the distinct settings across the
+  job, rounded to 0.5 mm.
+- **Test:** The user's workshop judgement, and the same 17 benchmarks
+  and 6 candidates as P-05.
+- **Result:**
+  - **User:** E1 is too much work and time is too detailed. Tool choice is too
+    detailed as well; the useful split is manual versus CNC. What costs time and
+    accuracy is re-adjusting and measuring; cutting itself is negligible. Repeat
+    stops and parallel guides make repeated cuts cheap.
+  - **Prototype:** Ranking by fewest setups and by fewest cuts chose the
+    **same layout in every benchmark**. Together they total 1175 setups against
+    1195 for the default pick, and 218 job-wide settings against 230. The
+    spread among candidates is real (kitchen 74–84 setups, edge-banding 20–32),
+    but the current candidates do not separate cuts from setups.
+    `many-strips` shows why counts differ: 203 cuts, 12 setups and 5 distinct
+    settings.
+- **Insight:**
+  1. Setup count is simpler than time and closer to what the user feels. It
+     also explains accuracy, not only effort.
+  2. With today's candidates the metric does not change the pick; cut count
+     is already a good stand-in. Setups only pay off once we produce layouts
+     designed to repeat settings: grouping equal heights into strips (E5) and
+     more varied candidates (E3).
+  3. Whether settings carry over between sheets depends on the cut order the
+     plan tells the user to follow. That is a plan-presentation question (E6),
+     not a packing question.
+- **User addition:** Let the user choose maximum efficiency, balanced or
+  maximum utilization, or a sliding factor (folded into E4).
+- **Decision:** Pivot. Replace the time estimator with a setup-count metric
+  (manual mode) and drop the tool profiles (E7 decided). Drop the E1 time
+  study. Prioritise E5 and E6.
+
+### 2026-11-29 — P-07 Is the ranking or the solution space the limit?
+
+- **Question:** The user suspected that optimizing sheets first leaves too few
+  layouts to choose from. Is that true? And how should settings be counted when
+  repeat stops are assumed?
+- **User decisions:** A slider only makes sense if moving it changes the
+  layout. "Maximum efficiency" may use **one extra sheet**. Assume parallel
+  guides and repeat stops, so repeated cuts are favoured over changed settings.
+- **Prototypes** (throwaway scripts outside the repo):
+  1. **Slice rule for settings.** A run of parallel cuts in a region is cut
+     slice by slice off one edge. Each distinct slice width is one setting,
+     counted once per job. The last slice falls off without a setting when
+     there is no waste. Kerf slivers are ignored.
+  2. **Naive repeat-first shelf packer.** Each part gets the strip height
+     that most parts share (grain respected). Strips are filled first-fit
+     along the sheet, then stacked first-fit onto sheets. The result is built
+     as a real `Solution`, so it goes through the same validator and metric
+     as the solver.
+- **Test:** 17 benchmarks with the real PackingSolver. All shelf layouts were
+  valid. Multi-stock and offcut projects were skipped for the shelf packer.
+- **Result:** Job-wide settings (slice rule). *Floor* is the number of distinct
+  part dimensions; no layout can need fewer settings.
+
+  | Project | Floor | Solver: sheets, settings (range over candidates) | Shelf: sheets, settings |
+  |---|---|---|---|
+  | bookshelf-simple | 5 | 3, 15 | 4 (+1), 8 |
+  | edge-banding | 6 | 4, 10–21 | 5 (+1), 9 |
+  | cutlistevo-comparison | 11 | 4, 31–33 | 5 (+1), 27 |
+  | kitchen-cabinets | 8 | 6, 22–33 | 8 (+2), 18 |
+  | kitchen | 5 | 16, 16–19 | 17 (+1), 17 |
+  | multi-stock | 4 | 6, 9 | 6 (+0), 6 |
+  | with-oversize | 8 | 3, 15–22 | 4 (+1), 15 |
+  | workshop | 3 | 2, 6–7 | 2 (+0), 6 |
+  | huge-job | 6 | 95, 18 | 102 (+7), 14 |
+
+  At the best sheet count, ranking by fewest settings picks the same layout
+  as ranking by fewest passes on 16 of 17 benchmarks. The exception is
+  `kitchen-cabinets`: 22 → 20 settings for 2 more passes.
+- **Insight:**
+  1. **The user was right: the solution space is the limit.** Better ranking
+     cannot help when nearly all candidates at the best sheet count are
+     equally hard to cut.
+  2. **The P-06 setup count overcounted.** It counted cuts that split off a
+     block of identical parts, for example 1203 = 2 × 600 + kerf, or 2406 on
+     the kitchen job. With a repeat stop, those are repeated 600 cuts. The
+     slice rule removes them.
+  3. **There is room in principle.** Even the solver's best kitchen layout
+     needs 16 settings for 5 distinct part dimensions. The extra settings come
+     from composite stage cuts, for example a 2089 mm region that holds a
+     sub-layout.
+  4. **A naive repeat-first layout is not good enough.** At +1 sheet it helps
+     on projects with a few shared dimensions (bookshelf 15→8,
+     kitchen-cabinets 22→18 but at +2 sheets). It is worse on the kitchen job
+     (17 settings on 17 sheets versus 16 on 16).
+- **Decision:** Persevere, but on the **generator**, not the ranking or
+  the slider. The next prototype joins identical parts into strips *before*
+  PackingSolver sees them (E5), so the solver keeps its yield while the layout
+  is forced to repeat settings. The slider (E4) waits until a generator
+  produces layouts that actually differ.
+
+### 2026-11-29 — P-08 How does a naive "fewest changes" person compare?
+
+- **Question (user):** Most people cut naively and aim for the fewest changes
+  in dimension, that is, for repeats. How does that compare with our
+  optimizer?
+- **Prototype:** A "human" strip packer (throwaway script). Rip full-length
+  strips at a shared dimension, crosscut parts with a repeat stop, stack
+  strips onto sheets first-fit. It tries 12 variants: strips along either
+  sheet axis; strip height chosen as the most repeated, the narrowest or the
+  widest side; and with or without filling the strip end with smaller parts
+  (3-stage only). Two picks: the variant with the **fewest settings** (the
+  pure naive person) and the one with the **fewest sheets** (a careful person).
+- **Test:** The 14 guillotine benchmarks with one sheet size per material
+  (`multi-stock` qualifies: two materials, one size each). Skipped:
+  `cost-objective`, `mixed-grain` and `offcut-reuse` (several sizes or
+  offcuts). Real PackingSolver, same validator and slice-rule metric for
+  both. Invalid variants were discarded.
+- **Result:** Sheets / yield / job-wide settings / cuts.
+
+  | Project | Floor | Solver | Human, fewest sheets | Human, fewest settings |
+  |---|---|---|---|---|
+  | kitchen | 5 | 16 / 89% / 16 / 132 | 17 / 83% / 17 / 135 | 21 / 67% / 11 / 135 |
+  | kitchen-cabinets | 8 | 6 / 74% / 20 / 73 | 7 / 64% / 15 / 71 | 9 / 50% / 14 / 67 |
+  | cutlistevo-comparison | 11 | 4 / 94% / 29 / 121 | 5 / 75% / 24 / 110 | same |
+  | bookshelf-simple | 5 | 3 / 87% / 15 / 36 | 4 / 65% / 8 / 32 | same |
+  | with-oversize | 8 | 3 / 88% / 15 / 56 | 4 / 66% / 14 / 54 | same |
+  | edge-banding | 6 | 4 / 80% / 10 / 34 | 4 / 80% / 13 / 35 | 6 / 54% / 6 / 34 |
+  | grain-locked | 6 | 4 / 74% / 12 / 39 | 4 / 74% / 13 / 40 | 5 / 59% / 12 / 38 |
+  | huge-job | 6 | 95 / 96% / 18 / 1532 | 97 / 94% / 15 / 1399 | 150 / 61% / 11 / 1378 |
+  | **imperial** | 4 | 3 / 84% / 8 / 31 | **3 / 84% / 7 / 23** | same |
+  | **multi-stock** | 4 | 6 / 70% / 9 / 36 | **6 / 70% / 6 / 36** | 7 / 60% / 4 / 37 |
+  | **workshop** | 3 | 2 / 39% / 6 / 19 | **2 / 39% / 3 / 18** | same |
+  | **many-strips** | 2 | 3 / 67% / 4 / 203 | **3 / 67% / 3 / 203** | same |
+  | cost-weighted | 3 | 3 / 65% / 7 / 63 | 3 / 65% / 8 / 65 | same |
+  | tight-kerf-fit | 1 | 1 / 99% / 1 / 3 | same | same |
+
+- **Insight:**
+  1. **On real jobs our optimizer clearly wins on material.** The naive person
+     needs 1 extra sheet on the kitchen at best, and 5 extra if they only
+     chase repeats. On kitchen-cabinets it is 1–3 extra.
+  2. **On small or uniform jobs the naive person ties on sheets and wins on
+     settings** (bold rows: 4 of 14). There our solver adds settings that buy
+     nothing. That is a cheap, real improvement we are missing today.
+  3. **The "+1 sheet" choice is real on some jobs:** bookshelf 15 → 8,
+     kitchen-cabinets 20 → 15, cutlistevo 29 → 24 settings. But not on the
+     kitchen, where the extra sheet buys nothing (16 → 17).
+  4. Pure repeat-chasing costs a lot of material (kitchen 89% → 67%). It is
+     a poor default but a useful "easiest" end point.
+- **Decision:** Persevere. Add the human strip packer as an **extra candidate
+  generator** next to PackingSolver in the workshop strategy, and rank all
+  candidates by (unplaced, sheets, settings, cuts). That gives the bold-row
+  gains for free and also supplies the "+1 sheet" candidates that E4 needs.
+  Use the human baseline as a standing benchmark: our plan should never be
+  worse than it on both sheets and settings.
+
+### 2026-11-29 — P-09 Replace time estimates with repeat-stop counts
+
+- **Question:** Can we remove the detailed tool/time model and report a manual
+  work metric that matches the user's repeat-stop assumption?
+- **Prototype:** Replaced the time scheduler and generic tool profiles with a
+  slice-based distinct-setting count and saw-pass count. Parallel cuts are
+  counted as slices; equal slice widths share a setting job-wide, rounded to
+  0.5 mm. Only an end slice can fall away without a setting. The workshop
+  strategy now ranks by unplaced parts, primary objective, sheets, job-wide
+  settings, then cuts. The CLI and PDF report job-wide and per-sheet settings
+  plus cuts.
+- **Compatibility:** Existing `[options.work]` blocks are accepted but ignored
+  with a visible warning, so old project files still load.
+- **Test:** Full pytest run: 408 passed and one unrelated NiceGUI async test
+  failed once; rerunning that test alone passed. The focused metric, units,
+  renderer, benchmark, GUI and validation tests passed with the real solver.
+- **Result:** Five repeats of all 17 benchmark projects had no change in sheets
+  or yield. Saw-pass counts varied in 2 projects (`kitchen-cabinets` 71–73;
+  `with-oversize` 61–63). Job-wide settings varied in 1 project
+  (`with-oversize` 22–24). All 17 runs solved successfully.
+- **Insight:** The big material result is stable, but saw-pass and setting
+  counts can move with solver choices. Treat small count differences
+  cautiously. These repeats test solver variation, not whether the metric
+  predicts real workshop effort. The implemented end-slice rule is stricter
+  than the early throwaway metric, so the exploratory counts in P-07 and P-08
+  are not directly comparable; for example, the current kitchen baseline is
+  18 settings and 140 passes, not the earlier prototype's 16 and 132.
+- **Decision:** Persevere with this simpler manual metric. E0 is complete; E8
+  is implemented. Next, add the proven human strip packer as another candidate
+  generator, then measure whether it reliably reduces settings at equal or
+  one-extra sheet count. Defer three presets or a slider until such candidates
+  produce a meaningful trade-off.
+
+- **Verification:** Final full test suite: 412 passed. The first run had one
+  intermittent NiceGUI async failure; its isolated rerun and the full rerun
+  both passed.
+
+### 2026-11-29 — P-10 Compare repeat-first strip candidates
+
+- **Question:** Can a simple human-style strip generator find easier layouts
+  without replacing the material optimizer?
+- **Prototype:** Added an opt-in candidate generator to `WorkshopStrategy`.
+  It groups same-width pieces into lengthwise strips, tries frequent/narrow/
+  wide target widths and row orders. PackingSolver remains the primary
+  generator. The prototype only runs on three-stage jobs with one fresh stock
+  size per material.
+- **Safety:** Tail-filling smaller parts was removed: it adds nested cuts and
+  complicates the stage guarantee. The remaining layouts consist only of
+  equal-width rows; cut the sheet into rows first, then crosscut within each
+  row, so every candidate has a two-stage cut sequence. This structural check
+  replaces the recovered-cut-tree depth proxy, which can report extra stages
+  for a placement that has a simpler valid cut order. Geometry, inventory,
+  grain and guillotine validity are still checked by the existing validator.
+- **Test:** Compared against the best of the solver's normal first-cut and
+  stage variants on 14 compatible benchmarks. Cost-objective, mixed-grain and
+  offcut-reuse projects were out of scope. Candidates were measured as sheets /
+  yield / job-wide settings / saw passes. Also compared the best complete strip
+  candidate at the same sheet count and within one extra sheet.
+- **Result:**
+
+  | Project | Solver baseline | Strip, same sheets | Strip, up to +1 sheet |
+  |---|---|---|---|
+  | kitchen | 16 / 89% / 15 / 132 | — | 17 / 83% / 16 / 133 |
+  | multi-stock | 6 / 70% / 9 / 36 | **6 / 70% / 5 / 36** | 7 / 60% / 4 / 37 |
+  | workshop | 2 / 39% / 6 / 19 | **2 / 39% / 3 / 18** | same |
+  | imperial | 3 / 84% / 8 / 31 | — | 4 / 63% / 6 / 18 |
+
+- **Insight:** The generator wins at the same sheet count on two small,
+  compatible benchmarks: `multi-stock` saves four settings and `workshop`
+  saves three settings and one pass. The kitchen, our main target, now has a
+  valid two-stage candidate at +1 sheet, but it is worse on both settings and
+  passes (16 / 133 versus 15 / 132) while dropping yield from 89% to 83%.
+  Allowing an extra sheet therefore does not help the kitchen in this
+  prototype. Some other +1-sheet candidates reduce settings, but the yield
+  loss is substantial and gains are not consistent across projects.
+- **Decision:** Keep the generator inside the existing opt-in mode, but do not
+  add a slider or presets. The prototype shows limited useful alternatives,
+  not a kitchen improvement. Continue E3 with the pre-joined-strip experiment
+  that uses PackingSolver to place the grouped strips; stop if that still
+  cannot reduce kitchen settings without unacceptable sheet/yield loss.
+
+### 2026-11-29 — P-11 Pre-joined drawer-strip experiment
+
+- **Question:** Can joining repeated drawer parts before PackingSolver cuts
+  setup settings without reducing sheet utilization?
+- **Prototype:** The drawer assemblies in `kitchen.toml` are commented out, so
+  they were activated in memory for this experiment only; the project file was
+  not changed. The resulting 312-part, three-material plan was packed normally,
+  then with equal-size parts combined into virtual strips of 2–5 pieces.
+  Virtual placements were expanded back into the original parts with kerf gaps
+  and checked by the normal validator. Oversized groups that could not fit any
+  stock orientation were left unjoined.
+- **Test:** Compared with the current `prefer_fewer_cuts` baseline, using the
+  same sheet/yield/settings/pass metrics. Tested all repeated groups together,
+  then the two largest drawer groups individually. The best targeted grouping
+  (48 plywood-15mm 200 × 500 drawer sides, joined in threes) was paired against
+  the baseline in three runs.
+- **Result:** Median baseline was 31 sheets / 87% yield / 31 settings / 359
+  passes. The targeted group-of-three result was 31 / 87% / 28 / 361 in all
+  three runs: 9.7% fewer settings, but two more passes. Baseline settings
+  varied 31–33 across those runs; the joined result stayed at 28.
+
+  Joining all eligible size groups was worse: groups of two used 32 sheets /
+  84% yield / 32 settings; groups of three used 36 sheets / 75% yield / 26
+  settings; groups of four used 31 sheets / 87% yield / 32 settings. Grouping
+  only the 200 × 600 drawer fronts/backs did not improve settings at any tested
+  size. The group-of-three all-parts result reduced settings by more than 15%,
+  but needed five extra sheets and was therefore outside the agreed trade-off.
+- **Insight:** Pre-joining can change the layout and gives a small repeat-setting
+  gain for one drawer group, but the result is below the 15% success bar at
+  equal or +1 sheet and adds saw passes. Broad grouping trades too much
+  material for fewer settings.
+- **Decision:** Do not add a pre-joined-strip generator to the product. E5 did
+  not clear its success bar. Stop adding layout-search complexity for now and
+  prioritize presenting repeated settings clearly in the cut plan (E6).
+
+### 2026-11-29 — P-12 Repeat-stop batch index prototype
+
+- **Question:** Can a sheet-by-sheet plan also show which repeat-stop
+  dimensions recur across sheets, without making the cut plan hard to follow?
+- **Prototype:** Added a printable reference page after the PDF summary. It
+  groups inferred dimensions by cut direction and lists the sheet diagrams
+  where each occurs. The page explicitly says it is an index, not a cut
+  sequence; the sheet drawings remain the source for locating parts.
+- **Metric correction:** The batch index distinguishes length-axis and
+  width-axis settings. The manual metric now does too, because the same
+  numeric dimension in perpendicular directions is not necessarily the same
+  guide/stop setup. This changes setting counts from P-01 through P-11; those
+  historical comparisons used the former direction-agnostic metric and need
+  to be recomputed before using their setting-count differences as evidence.
+- **Result:** Code and rendering tests cover grouping, direction labels and
+  sheet references. No workshop trial has been done, so whether this is easy
+  to follow or reduces re-measuring remains unknown.
+- **Next:** Print the new page with a real multi-sheet job and check whether
+  the sheet references are enough to track parts. If not, add part labels or
+  cut-order guidance only after identifying the specific confusion.
+
+### 2026-11-29 — P-13 Recompare original and current with direction-aware settings
+
+- **Question:** Do the prior original-vs-current results still hold when a
+  setting includes both its dimension and cut direction?
+- **Test:** Extracted original commit `eb1f4b3`, used its 14 benchmark inputs
+  and the same PackingSolver binary for both versions, and ran three
+  independent solves per project. The original used its direct solver; current
+  used `prefer_fewer_cuts = true`. Reconstructed cut trees and applied the
+  current direction-aware metric to both layouts. Every run placed all parts.
+- **Result:** Median sheets / yield / direction-specific settings / saw passes:
+
+  | Project | Original | Current opt-in |
+  |---|---|---|
+  | bookshelf-simple | 4 / 65.4% / 15 / 57 | 3 / 87.2% / 18 / 60 |
+  | cost-weighted | 3 / 64.7% / 10 / 123 | 3 / 64.7% / 10 / 123 |
+  | cutlistevo-comparison | 4 / 94.1% / 47 / 210 | 4 / 94.1% / 47 / 219 |
+  | edge-banding | 4 / 80.3% / 14 / 58 | 4 / 80.3% / 14 / 58 |
+  | grain-locked | 4 / 74.1% / 17 / 67 | 4 / 74.1% / 14 / 65 |
+  | huge-job | 96 / 94.6% / 39 / 2656 | 95 / 95.6% / 24 / 2637 |
+  | imperial | 3 / 84.0% / 11 / 31 | 3 / 84.0% / 11 / 31 |
+  | kitchen | 16 / 88.6% / 23 / 238 | 16 / 88.6% / 18 / 231 |
+  | kitchen-cabinets | 6 / 74.3% / 30 / 121 | 6 / 74.3% / 28 / 122 |
+  | many-strips | 3 / 67.2% / 4 / 400 | 3 / 67.2% / 4 / 400 |
+  | multi-stock | 6 / 69.9% / 13 / 62 | 6 / 69.9% / 5 / 60 |
+  | offcut-reuse | 4 / 61.1% / 2 / 12 | 4 / 61.1% / 2 / 12 |
+  | tight-kerf-fit | 1 / 99.2% / 2 / 6 | 1 / 99.2% / 2 / 6 |
+  | with-oversize | 3 / 88.4% / 29 / 107 | 3 / 88.4% / 24 / 109 |
+
+  On `kitchen`, the direction-aware setting count fell 23 → 18 (21.7%) at
+  the same 16 sheets and 88.6% yield; passes fell 238 → 231. The old
+  direction-agnostic comparison was 18 → 15, so its counts should not be
+  mixed with these. On `kitchen-cabinets`, the median was 30 → 28 (6.7%);
+  original runs varied 30–34 while the opt-in result was 28 in all three.
+
+  Across all 14 projects, median sheets were unchanged in 12 and lower in 2;
+  none used more sheets. Among the 12 with equal median sheet counts, settings
+  were lower in 5, unchanged in 7, and higher in none. The median setting
+  change in that equal-sheet group was zero.
+- **Caveat:** These are solver/layout comparisons, not evidence that the metric
+  predicts workshop effort. The cut-pass algorithm also differs from some
+  earlier worklog experiments, so compare values only within this table.
+- **Decision:** The kitchen result clears the 15% computational target, but
+  gains are not universal and the overall same-sheet median is unchanged.
+  Do not add more optimizer complexity yet; validate the PDF and setting
+  metric in an actual workshop job first.
+
+### 2026-11-29 — P-14 Compact part references in the setting index
+
+- **Question:** Can the setting index help identify matching cabinet parts
+  without making the printed plan unwieldy?
+- **Prototype:** Replaced repeated part names in each setting row with the
+  drawing's compact part label and cabinet-copy number. Added one part-key page
+  before the batch pages so users can decode labels before reading the index.
+- **Test:** Rendered the `kitchen-v2` benchmark plan and checked the PDF page
+  count, placement totals, and renderer regression tests.
+- **Result:** The plan is 14 pages (9 sheet diagrams, 1 summary, 1 part key,
+  then 3 batch-index pages), down from 20 pages with full names repeated in the
+  batch rows. All 117 parts were placed at 80.7% yield. The generated plan run
+  reported 54 settings and 146 passes; across four solves the counts ranged from
+  46–56 settings and 142–146 passes, with sheet count and yield unchanged.
+- **Insight:** Compact references make the index shorter while preserving
+  part names in a separate key and cabinet-copy identifiers in the rows. The
+  variation in settings and pass counts reinforces that individual solver
+  runs vary; it is not evidence of an optimizer improvement. Workshop usability
+  is still untested.
+- **Decision:** Keep the compact index, and test it during real cutting before
+  adding cut-order or additional guidance.
+
+## Proposed experiments (backlog)
+
+They are ordered from cheapest and most informative first. Each states the
+question, the smallest prototype that answers it, and the result that
+would kill it. Manual effort is represented by **job-wide repeat-stop settings
+and saw passes**; the central challenge is generating useful alternatives.
+
+### E0 — Noise floor — complete in P-09
+
+- **Result:** Five repeats across 17 projects found stable sheets and yield;
+  saw-pass counts varied in 2 projects and job-wide settings in 1. See P-09.
+- **Next:** Re-run this check when candidate generation changes.
+
+### E1 — Setup tally during real cutting (no extra effort, physical) — replaces the time study
+
+- **Status:** The original stopwatch time study was **dropped in P-06** as too
+  much work and too detailed.
+- **Question:** Does the setup count match how often you actually re-measure?
+- **Prototype:** On the next real cutting session, make a tally mark on the
+  printed plan each time you re-measure or move a guide. No timing.
+- **Success:** The tally is close to the predicted setup count (per sheet or
+  job-wide, which also answers H9).
+
+### E2 — Paper ranking test (1 h, human)
+
+- **Question:** Does the metric's ranking match an experienced person's sense
+  of what is "easier to cut"?
+- **Prototype:** Print 4–6 layouts of the same job, all with the same sheet
+  count. The user ranks them blind, and we compare that with the metric
+  ranking.
+- **Success:** Mostly the same order, especially for the easiest and hardest.
+  Disagreements show which factor is missing.
+- **Note:** This is cheap. Show setup and cut counts only after the user has
+  ranked the layouts.
+
+### E3 — Setup-aware candidate generators (1–2 days, computational)
+
+- **Status after P-11:** The repeat-first generator found same-sheet wins on
+  `multi-stock` and `workshop`, but not `kitchen`. Pre-joined drawer strips
+  produced a 9.7% median setting reduction on one part group, with two extra
+  passes, below the 15% success bar. Do not pursue further layout generators
+  unless a new hypothesis has stronger evidence.
+- **Candidates, cheapest first:**
+  1. **Identical sheets:** prefer layouts where several sheets share one
+     pattern, so every setting repeats across sheets.
+  2. **Smarter shelf:** try several strip-height assignments. Only add
+     tail-filling if its extra cut stage can be guaranteed and the benchmark
+     shows a worthwhile material/work trade-off.
+- **Success:** At least 15% fewer job-wide settings on `kitchen` or
+  `kitchen-cabinets` at the best sheet count or one more sheet.
+- **Kill:** If no generator beats the solver by more than the E0 noise
+  floor and reaches the 15% success bar, stop working on layouts and present
+  the plan better instead (E6).
+
+### E4 — Material versus work options (2–3 days, after E3)
+
+- **Question:** How much less work do we get by giving up some yield within the
+  same sheet count, or by adding one sheet? (Tests H5.)
+- **Prototype:** Find the trade-off curve from the E3 candidates and show three
+  choices: least material, balanced, and easiest to cut. Each shows sheets,
+  yield and setups.
+- **Success:** The easiest choice has at least 15% fewer setups at the same
+  sheet count on a real job, and the user would actually choose it.
+- **User requirement (P-06):** The user chooses between *maximum efficiency*
+  (fewest setups), *balanced* and *maximum utilization*, or sets a sliding
+  factor between the two ends.
+- **Proposed design:** One slider with three named stops; the presets are just
+  slider positions. The slider sets a **material tolerance** rather than an
+  abstract weight. Among layouts within that tolerance of the best yield,
+  choose the one with the fewest setups, then the fewest cuts. A tolerance is
+  easier to explain ("up to 3% more waste for fewer setups") than a weighted
+  sum of setups and area, and it can be checked on the printed plan.
+  - *Maximum utilization:* tolerance 0. Current behaviour.
+  - *Balanced:* a small tolerance (for example 2–3% yield), same sheet count.
+  - *Maximum efficiency:* fewest settings, allowing **at most one extra
+    sheet** (decided in P-07).
+- **Prototype:** A clickable mock-up in the Streamlit GUI first. Show the
+  options side by side with sheets, yield, settings and cuts, using
+  pre-computed E3 candidates, before building any search.
+- **Caveat (confirmed in P-07):** The slider is only useful if moving it
+  changes the layout. Start with three fixed choices; add a slider only if
+  E3 produces a real range of layouts between them.
+
+### E5 — Pre-joined strips (1–2 days, kitchen with drawers) — tested in P-11
+
+- **Question:** If identical parts are joined into strips *before* packing,
+  does PackingSolver keep its yield while settings drop? (Tests H6 and is the
+  first E3 generator.)
+- **Result:** Tested in memory on a 312-part kitchen plan with drawers enabled;
+  no project file was changed. Best targeted grouping (48 200 × 500 plywood
+  sides, three per strip) kept 31 sheets and 87% yield, reducing median
+  settings 31 → 28 (9.7%) while passes increased 359 → 361. Joining all
+  repeated groups either added sheets or failed to improve settings. See P-11.
+- **Success:** At the same sheet count or one more, clearly fewer job-wide
+  settings than the solver alone, at least 15% fewer on the kitchen benchmark.
+- **Decision:** Kill as a product generator; the measured reduction did not
+  clear the agreed bar.
+
+### E6 — Cut plan usability in the workshop (½ day, physical)
+
+- **Status after P-12:** An additive PDF reference index is implemented. It
+  groups inferred settings by cut direction and sheet reference; usability
+  remains untested in the workshop.
+- **Question:** Would a clearer plan save more re-measuring than a better
+  layout? For example: cut settings grouped across sheets ("set guide to
+  560 mm, rip sheets 1, 3 and 4"), a numbered cut order, and "set stop to X,
+  cut N".
+- **Prototype:** Mark up the PDF by hand with setup groups across sheets, use
+  it in the workshop, and compare with the current PDF.
+- **Success:** Fewer measuring mistakes and less re-measuring are noticeable.
+  If the gain is large, it may matter more than E3 and E4. It also tests H9.
+
+### E7 — Decide on tool profiles — decided in P-06
+
+- **Decision:** Remove the generic tool profiles (table saw) and the time
+  model. Keep two modes: manual (counting setups and cuts) and CNC (its own
+  objective, later).
+
+### E8 — Replace the time estimate with setup counts (½ day, code)
+
+- **Status:** Initial metric complete in P-09; direction-specific setting
+  counts added in P-12. Historical benchmark comparisons have not yet been
+  recomputed with the refined metric.
+- **Question:** Can the time estimate be replaced by setup counts everywhere
+  without losing anything the user cares about?
+- **Prototype:** Count job-wide settings by cut direction with the slice rule
+  from P-07 (rounded to 0.5 mm) from the cut tree. Rank workshop candidates by
+  (unplaced, sheets, settings, passes). Show "N settings, M cuts" in the CLI
+  and PDF instead of minutes. Remove `CuttingToolModel`, the scheduler and the
+  timing settings, while keeping old project files loadable.
+- **Success:** Less code, the same or better picks on the benchmarks, and
+  numbers the user can check by hand on the printed plan.
+
+## Suggested sequence
+
+1. Keep the bounded human strip packer opt-in for its small same-sheet wins;
+   do not add more layout generators until a stronger hypothesis appears.
+2. E6 (settings grouped across sheets on the printed plan), which the
+   repeat-stop assumption needs anyway.
+3. E2 and E1 alongside the next real cutting session.
+4. E4 as three fixed choices once a generator gives layouts that actually
+   differ. Add a slider only if there is a real range between them.

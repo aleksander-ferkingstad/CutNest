@@ -21,6 +21,7 @@ from cutnest.params import (
     resolve_project,
     substitute_params,
 )
+from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
@@ -121,8 +122,8 @@ def test_load_project_unknown_ref_is_project_error(tmp_path: Path) -> None:
     bad.write_text(
         '[project]\nname="x"\n'
         "[stock.ply]\nmaterial='ply'\nlength=1200\nwidth=600\nthickness=18\nquantity=2\n"
-        '[assembly.a]\nstock="ply"\n'
-        'parts=[{name="p", length="param.nope", width=100, quantity=1}]\n'
+        "[assembly.a]\n"
+        'parts=[{name="p", length="param.nope", width=100, quantity=1, stock="ply"}]\n'
     )
     with pytest.raises(ProjectError, match="unknown param reference"):
         load_project(bad)
@@ -225,8 +226,9 @@ def test_sweep_ranks_selected_objective(
         },
         "assembly": {
             "a": {
-                "stock": "m",
-                "parts": [{"name": "p", "length": "param.size", "width": 100, "quantity": 2}],
+                "parts": [
+                    {"stock": "m", "name": "p", "length": "param.size", "width": 100, "quantity": 2}
+                ],
             }
         },
         "options": {"objective": objective},
@@ -286,8 +288,9 @@ def test_cost_sweep_prefers_cheaper_stock_over_fewer_sheets() -> None:
         },
         "assembly": {
             "a": {
-                "stock": "m",
-                "parts": [{"name": "p", "length": "param.size", "width": 100, "quantity": 2}],
+                "parts": [
+                    {"stock": "m", "name": "p", "length": "param.size", "width": 100, "quantity": 2}
+                ],
             }
         },
         "options": {"objective": "cost", "allow_rotation": False},
@@ -299,6 +302,64 @@ def test_cost_sweep_prefers_cheaper_stock_over_fewer_sheets() -> None:
     assert result.best.sheets == 2
     assert result.nominal.solution.total_cost(result.nominal.project.stock) == 50
     assert result.nominal.sheets == 1
+
+
+@requires_binary
+def test_sweep_prototype_all_marks_every_assembly() -> None:
+    raw = {
+        "project": {"name": "prototype all"},
+        "param": {"size": {"value": 600, "min": 500, "max": 600, "step": 100}},
+        "stock": {
+            "s": {"material": "m", "length": 1000, "width": 1000, "thickness": 18, "quantity": 2}
+        },
+        "assembly": {
+            "a": {
+                "quantity": 2,
+                "parts": [
+                    {
+                        "name": "p",
+                        "length": "param.size",
+                        "width": 1000,
+                        "quantity": 1,
+                        "stock": "m",
+                    }
+                ],
+            }
+        },
+        "options": {"allow_rotation": False},
+    }
+    project = Project.model_validate(substitute_params(raw))
+    result = optimize_params(
+        raw,
+        project.param,
+        project.options,
+        max_trials=2,
+        prototype_first=True,
+        prototype_all=True,
+        prototype_fill=False,
+    )
+    assert result.best.project.assembly["a"].prototype
+    assert result.best.solution.parts_placed == 2
+
+
+def test_sweep_uses_prototype_first_strategy(monkeypatch) -> None:
+    raw = load_raw(PARAM_SAMPLE)
+    raw["assembly"]["panel"]["quantity"] = 3
+    raw["assembly"]["panel"]["prototype"] = True
+    raw["assembly"]["panel"]["parts"][0]["quantity"] = 1
+    project = Project.model_validate(substitute_params(raw))
+    seen: list[set[int]] = []
+
+    class Solver(NaiveStrategy):
+        def solve(self, plan, options):
+            seen.append({inst.assembly_index for inst in plan.instances})
+            return super().solve(plan, options)
+
+    monkeypatch.setattr("cutnest.params.pool_for", lambda method: (Solver(),))
+    optimize_params(raw, project.param, project.options, max_trials=10, prototype_first=True)
+    assert {0} in seen
+    assert {1, 2} in seen
+    assert {0, 1, 2} not in seen
 
 
 @requires_binary

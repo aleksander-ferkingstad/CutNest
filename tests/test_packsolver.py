@@ -47,13 +47,12 @@ def test_packsolver_is_feasible_and_places_everything(stem: str) -> None:
 
 
 def test_packsolver_respects_grain_lock() -> None:
-    # grain-locked.toml is guillotine + respect_grain=true. Every grained part
+    # grain-locked.toml is guillotine with grained parts. Every grained part
     # must sit in the orientation its grain requires relative to the stock grain
     # (via PackingSolver's per-item ORIENTED column), and nothing may drop.
     project = load_project(PROJECTS / "grain-locked.toml")
     plan = expand(project)
     options = project.options
-    assert options.respect_grain
 
     sol = PackSolverStrategy().solve(plan, options)
 
@@ -108,9 +107,10 @@ def _priced_project(cost_a: float, cost_b: float) -> Project:
             },
             "assembly": {
                 "x": {
-                    "stock": "ply",
                     "quantity": 1,
-                    "parts": [{"name": "p", "length": 1000, "width": 1000, "quantity": 4}],
+                    "parts": [
+                        {"stock": "ply", "name": "p", "length": 1000, "width": 1000, "quantity": 4}
+                    ],
                 }
             },
             "options": {"objective": "cost", "allow_rotation": False},

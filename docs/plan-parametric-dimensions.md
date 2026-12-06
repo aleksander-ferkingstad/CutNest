@@ -21,11 +21,10 @@ max    = 620   # upper bound (inclusive)
 step   = 5     # search step (default 5)
 
 [assembly.cabinet]
-stock = "plywood-18mm"
 quantity = 5
 parts = [
-    { name = "side panel", length = 720, width = "param.depth", quantity = 2 },
-    { name = "shelf",      length = 564, width = "param.depth", quantity = 4 },
+    { name = "side panel", length = 720, width = "param.depth", quantity = 2, stock = "plywood-18mm" },
+    { name = "shelf",      length = 564, width = "param.depth", quantity = 4, stock = "plywood-18mm" },
 ]
 ```
 

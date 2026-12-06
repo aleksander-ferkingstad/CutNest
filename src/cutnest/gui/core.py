@@ -16,8 +16,7 @@ from cutnest.expand import expand
 from cutnest.loader import ProjectError, _format_validation_error
 from cutnest.model import Options, Project
 from cutnest.pack.base import Solution
-from cutnest.pack.prototype import PrototypeFirstStrategy
-from cutnest.pack.registry import pool_for
+from cutnest.pack.registry import pool_for, prepare_strategy
 from cutnest.params import ParamError, substitute_params
 from cutnest.units import to_mm
 
@@ -98,12 +97,12 @@ def solve(
     project: Project,
     options: Options,
     *,
-    test_fit: bool = False,
     prototype_first: bool = False,
+    prototype_fill: bool = True,
 ) -> Solution:
     """Run the full pack pipeline (expand -> strategy.solve) and return the
     solution. Raises `EngineUnavailable` if the engine binary is missing."""
-    plan = expand(project, test_fit=test_fit)
+    plan = expand(project)
     pool = pool_for(options.cut_method)
     if not pool:
         raise EngineUnavailable(f"no packing engine for cut_method {options.cut_method!r}")
@@ -114,8 +113,11 @@ def solve(
             "`cutnest-install-packsolver`, or point $CUTNEST_PACKINGSOLVER_BIN "
             "at an existing PackingSolver binary directory."
         )
-    if prototype_first:
-        proto_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
-        if proto_ids:
-            strategy = PrototypeFirstStrategy(strategy, proto_ids)
+    strategy = prepare_strategy(
+        strategy,
+        project,
+        options,
+        prototype_first=prototype_first,
+        prototype_fill=prototype_fill,
+    )
     return strategy.solve(plan, options)

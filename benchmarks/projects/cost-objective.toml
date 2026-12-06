@@ -1,0 +1,26 @@
+[project]
+name = "cost-objective"
+units = "mm"
+
+[stock.small]
+material = "plywood"
+length = 100
+width = 100
+thickness = 18
+quantity = 2
+cost = 10
+
+[stock.large]
+material = "plywood"
+length = 400
+width = 100
+thickness = 18
+quantity = 1
+cost = 50
+
+[assembly.parts]
+parts = [{ name = "panel", length = 100, width = 100, quantity = 2, stock = "plywood" }]
+
+[options]
+cut_method = "guillotine"
+objective = "cost"

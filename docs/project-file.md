@@ -18,11 +18,10 @@ thickness = 18
 quantity  = 10
 
 [assembly.60cm-cabinet]
-stock    = "plywood"   # default material for its parts
 quantity = 5           # how many of this cabinet to build
 parts = [
-    { name = "side panel",   length = 720, width = 600, quantity = 2 },
-    { name = "bottom panel", length = 600, width = 574, quantity = 1 },
+    { name = "side panel",   length = 720, width = 600, quantity = 2, stock = "plywood", grain = "length" },
+    { name = "bottom panel", length = 600, width = 574, quantity = 1, stock = "plywood" },
     # ...
 ]
 
@@ -40,11 +39,44 @@ See [`cutlist.toml`](../cutlist.toml) for a full annotated example.
 | ------------------ | -------------------------------------------------------------------- |
 | `[project]`        | Project name and units (`"mm"` or `"inch"`). |
 | `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
-| `[assembly.<id>]`  | A named group of parts that belong together, plus `quantity` (how many of this assembly to build) and optional `prototype = true` (see [Assemblies](assemblies.md)). `stock` names the default *material* for its parts; individual parts may override it (e.g. a 6 mm hardboard back on an 18 mm plywood carcass). Each part has `name`, `length`, `width`, `quantity` (per assembly), and optional `id`, `grain`, `stock`, and `oversize`. |
-| `[options]`        | Solver settings: `kerf`, `part_spacing`, `cut_method` (`"guillotine"` or `"free"`), `objective` (`"sheets"` or `"cost"`), `allow_rotation`, `respect_grain`, and optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. Cost optimization requires prices for every stock. |
+| `[assembly.<id>]`  | A named group of parts that belong together, plus `quantity` (how many of this assembly to build) and optional `prototype = true` (see [Assemblies](assemblies.md)). Each part has `name`, `length`, `width`, `quantity` (per assembly), `stock` (the *material* it is cut from, e.g. a 6 mm hardboard back on an 18 mm plywood carcass), and optional `id`, `grain`, `banding`, and `oversize`. |
+| `[options]`        | Solver settings: `kerf`, `part_spacing`, `cut_method` (`"guillotine"` or `"free"`), `objective` (`"sheets"` or `"cost"`), `allow_rotation`, `prefer_fewer_cuts`, optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. Cost optimization requires prices for every stock. |
 
 You can also declare `[param.*]` blocks to let the solver tune soft dimensions —
 see [Parametric dimensions](plan-parametric-dimensions.md).
+
+`kerf + part_spacing` is the minimum separation between parts in either cutting
+mode. Solver dimensions use a 0.1 mm grid: parts and clearance are rounded up
+and usable stock down. This conservative rounding can make a near-exact fit
+unavailable, but avoids plans with insufficient clearance.
+
+Set `prefer_fewer_cuts = true` to compare several guillotine layouts and prefer
+the one with the fewest distinct repeat-stop settings, then the fewest saw
+passes, after the placement, objective and sheet-count criteria. It is off by
+default and has no effect in free-cut mode. For compatible jobs with an
+unrestricted first-cut direction, it also compares experimental repeat-first
+strip layouts. Those are limited to three-stage guillotine jobs with one fresh
+stock size per material. Each strip candidate has a two-stage structure: cut
+the sheet into equal-width rows, then crosscut parts within each row. Tail
+filling is not used. This does not create an executable cut sequence.
+
+## Manual cutting metrics
+
+For guillotine layouts, the CLI and PDF report saw passes and manual settings.
+Settings use a repeat-stop assumption: parallel cuts in a region are cut as
+slices from one edge; identical slice widths in the same cut direction share a
+setting across sheets.
+When all slices contain parts, either end can be the final slice that falls
+away without a cut. Dimensions are rounded to 0.5 mm for comparison. This is a
+layout-comparison metric, not a verified cut sequence or safety plan.
+The PDF also includes a reference index grouping settings by cut direction and
+the sheet diagrams where they occur.
+
+Existing project files may still contain `[options.work]` or
+`[options].respect_grain`. Both are ignored with a warning; remove them when
+convenient. An older assembly-level `stock` default is copied to each of that
+assembly's parts that lack their own `stock`, also with a warning. The GUI saves
+the converted form.
 
 ## A note on `length`, `width`, and `grain`
 
@@ -52,14 +84,15 @@ see [Parametric dimensions](plan-parametric-dimensions.md).
 `length` to be the longer side. By convention `length` is the long edge of a
 sheet or part, but the solver does not enforce it.
 
-This convention only matters when `respect_grain = true`. With grain off (the
-default) the two dimensions are interchangeable and the packer rotates parts
-freely for the best yield.
+Grain is set per part. A part without `grain` may be rotated freely (when
+`allow_rotation = true`) for the best yield, so its two dimensions are
+interchangeable.
 
-When grain is on, `grain = "length"` / `"width"` names the axis the grain runs
-along — for both stock and parts. A stock with no declared grain defaults to
-grain along its `length` axis. A part is rotated 90° only when its grain axis
-differs from the stock's. So if you mis-author dimensions (e.g. put the long edge
+A part with `grain = "length"` / `"width"` is locked to the sheet grain. The
+value names the axis the grain runs along — for both stock and parts. A stock
+with no declared grain defaults to grain along its `length` axis. A grained part
+is rotated 90° exactly when its grain axis differs from the stock's, even if
+`allow_rotation = false`. So if you mis-author dimensions (e.g. put the long edge
 in `width`), the grain ends up running along the wrong physical edge — the model
 trusts you to keep `length` = long edge.
 
@@ -68,10 +101,8 @@ trusts you to keep `length` = long edge.
 The project file is validated before the solver runs. A project is rejected if
 any of the following hold:
 
-- An `[assembly.<id>]` (or any of its parts) references a material that no
-  `[stock.<id>]` block provides.
-- An `[assembly.<id>]` block has no top-level `stock` *and* at least one of its
-  parts omits `stock` (no default + no override = ambiguous).
+- A part has no `stock`, or names a material that no `[stock.<id>]` block
+  provides.
 - A part's `length` or `width` exceeds the usable area of its chosen stock (after
   `kerf` and `trim_edge` are accounted for) and either `allow_rotation = false`
   or both axes still don't fit.
@@ -81,8 +112,7 @@ any of the following hold:
 
 When a value can be set in more than one place, the most specific value wins:
 
-- **Stock for a part**: per-part `stock` > assembly-level `stock`.
 - **Oversize for a part**: per-part `oversize` > any future project-level default.
   Specifying `oversize = N` is equivalent to `oversize = { length = N, width = N }`.
-- **`test_fit`**: only set via the `--test-fit` CLI flag; it is not a field in the
-  project file.
+- **Prototype assemblies**: `--prototype-all` (or the GUI's *Prototype all
+  assemblies*) overrides each assembly's `prototype` flag for that run.

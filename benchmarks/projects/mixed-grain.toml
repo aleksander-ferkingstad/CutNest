@@ -1,0 +1,30 @@
+[project]
+name = "mixed-grain"
+units = "mm"
+
+[stock.length]
+material = "plywood"
+length = 200
+width = 100
+thickness = 18
+quantity = 1
+grain = "length"
+
+[stock.width]
+material = "plywood"
+length = 100
+width = 200
+thickness = 18
+quantity = 1
+grain = "width"
+
+[assembly.parts]
+parts = [
+    { name = "common", length = 200, width = 50, quantity = 2, grain = "length", stock = "plywood" },
+    { name = "length only", length = 180, width = 50, quantity = 1, stock = "plywood" },
+    { name = "width only", length = 50, width = 180, quantity = 1, stock = "plywood" },
+]
+
+[options]
+cut_method = "guillotine"
+allow_rotation = false

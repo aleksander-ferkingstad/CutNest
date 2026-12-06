@@ -10,9 +10,8 @@ thickness = 18
 quantity = 5
 
 [assembly.cab]
-stock = "plywood"
 quantity = 1
 parts = [
-    { name = "panel", length = 100, width = 100, quantity = 0 },
+    { name = "panel", length = 100, width = 100, quantity = 0, stock = "plywood" },
 ]
 

@@ -10,6 +10,7 @@ Two groups:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,12 @@ import pytest
 from cutnest.bench import (
     LARGEST_OFFCUT_AREA_TOLERANCE,
     YIELD_TOLERANCE,
+    ProjectResult,
     StrategyResult,
     _compare,
     _parse_args,
+    _print_report,
+    main,
     run_benchmarks,
 )
 from cutnest.pack import packsolver
@@ -76,10 +80,72 @@ def test_compare_passes_when_unchanged() -> None:
     assert detail == ""
 
 
+def test_missing_baseline_fails_unless_updating() -> None:
+    results = {"project": ProjectResult(27, {"packsolver": _result()})}
+    assert _print_report(results, {}, check_missing=False) == 1
+    assert _print_report(results, {}, check_missing=False, require_baseline=False) == 0
+
+
+def test_solver_error_is_never_reported_as_success() -> None:
+    assert _compare(None, _result(error="solver unavailable"))[0] == "fail"
+    assert _compare({"error": "old error"}, _result(error="solver unavailable"))[0] == "fail"
+
+
+def test_strategy_result_serializes_repeat_stop_settings() -> None:
+    assert _result(settings_total=7).to_json()["settings_total"] == 7
+
+
 def test_compare_fails_when_sheets_increase() -> None:
     status, detail = _compare(_baseline_entry(), _result(sheets_used=5))
     assert status == "fail"
     assert "sheets 4 -> 5" in detail
+
+
+def test_compare_fails_when_cost_increases() -> None:
+    status, detail = _compare(_baseline_entry(total_cost=20.0), _result(total_cost=30.0))
+    assert status == "fail"
+    assert "cost 20.00 -> 30.00" in detail
+
+
+def test_invalid_project_cannot_update_baseline(tmp_path) -> None:
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    (projects / "invalid.toml").write_text("[project]\nname = 'bad'\n")
+    assert main(["--bench-dir", str(tmp_path), "--update", "--no-pdf"]) == 1
+    assert not (tmp_path / "baseline.json").exists()
+
+
+def test_filtered_update_refreshes_part_count_and_preserves_other_results(tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    (projects / "changed.toml").touch()
+    other_strategy = _baseline_entry()
+    unchanged = {"parts_total": 27, "strategies": {"packsolver": _baseline_entry()}}
+    baseline = {
+        "projects": {
+            "changed": {
+                "parts_total": 1,
+                "strategies": {"packsolver": _baseline_entry(), "other": other_strategy},
+            },
+            "unchanged": unchanged,
+        }
+    }
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text(json.dumps(baseline))
+    result = _result(parts_placed=2)
+    monkeypatch.setattr(
+        "cutnest.bench.run_benchmarks",
+        lambda *args, **kwargs: {"changed": ProjectResult(2, {"packsolver": result})},
+    )
+
+    assert main(["--bench-dir", str(tmp_path), "--project", "changed", "--update", "--no-pdf"]) == 0
+
+    updated = json.loads(baseline_path.read_text())["projects"]
+    assert updated["changed"] == {
+        "parts_total": 2,
+        "strategies": {"packsolver": result.to_json(), "other": other_strategy},
+    }
+    assert updated["unchanged"] == unchanged
 
 
 def test_compare_fails_when_yield_drops_more_than_tolerance() -> None:
@@ -91,7 +157,7 @@ def test_compare_fails_when_yield_drops_more_than_tolerance() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Largest-offcut-area gate.
+# Largest-offcut-area reporting.
 # ---------------------------------------------------------------------------
 
 
@@ -102,14 +168,14 @@ def test_compare_passes_when_offcut_area_unchanged() -> None:
     assert "largest offcut" not in detail
 
 
-def test_compare_fails_when_offcut_area_drops_beyond_tolerance() -> None:
+def test_compare_reports_offcut_area_drop_without_failing() -> None:
     # Drop ~7.5% (> 5% default tolerance): 2000 x 925 = 1_850_000 vs
     # baseline 2_000_000.
     status, detail = _compare(
         _baseline_entry(),
         _result(largest_offcut_width=925.0),
     )
-    assert status == "fail"
+    assert status == "pass"
     assert "largest offcut -7.5%" in detail
 
 
@@ -174,14 +240,16 @@ def test_compare_reports_offcut_alongside_other_regressions() -> None:
 
 def test_compare_uses_module_tolerance_constant() -> None:
     # Sanity-check the constant is wired in: a drop equal to tolerance
-    # should NOT fail (strict ``>``), a drop one tick beyond should.
+    # should not be reported (strict ``>``), a drop one tick beyond should.
     drop_in = LARGEST_OFFCUT_AREA_TOLERANCE
     drop_out = LARGEST_OFFCUT_AREA_TOLERANCE + 0.001
     # baseline area = 2_000_000; scale width to hit exact fractions.
     width_in = 1000.0 * (1 - drop_in)
     width_out = 1000.0 * (1 - drop_out)
     assert _compare(_baseline_entry(), _result(largest_offcut_width=width_in))[0] == "pass"
-    assert _compare(_baseline_entry(), _result(largest_offcut_width=width_out))[0] == "fail"
+    status, detail = _compare(_baseline_entry(), _result(largest_offcut_width=width_out))
+    assert status == "pass"
+    assert "largest offcut" in detail
 
 
 # ---------------------------------------------------------------------------

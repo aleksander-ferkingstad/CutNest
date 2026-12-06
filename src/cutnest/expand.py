@@ -64,22 +64,16 @@ def _edge_bands(part: Part, project: Project) -> tuple[EdgeBand, ...]:
     return tuple(out)
 
 
-def expand(project: Project, *, test_fit: bool = False) -> Plan:
-    """Flatten `project` into one `PartInstance` per physical piece.
-
-    `test_fit=True` clamps every target's quantity to 1 so the caller can plan
-    a single prototype build.
-    """
+def expand(project: Project) -> Plan:
+    """Flatten `project` into one `PartInstance` per physical piece."""
     instances: list[PartInstance] = []
     buckets: dict[str, list[PartInstance]] = defaultdict(list)
 
     for t_idx, target in enumerate(project.targets):
         asm = project.assembly[target.assembly]
-        copies = 1 if test_fit else target.quantity
-        for asm_idx in range(copies):
+        for asm_idx in range(target.quantity):
             for part in asm.parts:
-                primary = part.primary_material or asm.primary_material
-                assert primary is not None, "guaranteed by validator"
+                primary = part.primary_material
                 bands = _edge_bands(part, project)
                 shrink_l = sum(b.thickness for b in bands if b.edge in _LENGTH_EDGES)
                 shrink_w = sum(b.thickness for b in bands if b.edge not in _LENGTH_EDGES)

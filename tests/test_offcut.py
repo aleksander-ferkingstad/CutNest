@@ -35,7 +35,7 @@ def _proj(offcuts: dict, parts: list) -> Project:
                 }
             },
             "offcut": offcuts,
-            "assembly": {"a": {"stock": "plywood", "quantity": 1, "parts": parts}},
+            "assembly": {"a": {"quantity": 1, "parts": [{"stock": "plywood", **p} for p in parts]}},
         }
     )
 
@@ -68,9 +68,10 @@ def test_offcut_id_collision_rejected() -> None:
                 "offcut": {"dup": {"material": "m", "length": 500, "width": 500, "thickness": 18}},
                 "assembly": {
                     "a": {
-                        "stock": "m",
                         "quantity": 1,
-                        "parts": [{"name": "p", "length": 100, "width": 100, "quantity": 1}],
+                        "parts": [
+                            {"stock": "m", "name": "p", "length": 100, "width": 100, "quantity": 1}
+                        ],
                     }
                 },
             }

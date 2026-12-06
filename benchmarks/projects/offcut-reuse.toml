@@ -26,10 +26,9 @@ thickness = 18
 quantity  = 3
 
 [assembly.big-panels]
-stock    = "plywood"
 quantity = 6
 parts = [
-    { id = 1, name = "panel", length = 900, width = 900, quantity = 1 },
+    { id = 1, name = "panel", length = 900, width = 900, quantity = 1, stock = "plywood" },
 ]
 
 [options]

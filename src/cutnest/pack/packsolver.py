@@ -16,6 +16,7 @@ import sys
 import tempfile
 from collections import defaultdict, deque
 from collections.abc import Callable
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from importlib.resources import files
 from pathlib import Path
 
@@ -119,14 +120,23 @@ def resolve_time_limit(options: Options) -> float:
     return min(budget, _MAX_TIME_S)
 
 
-def _to_i(value: float) -> int:
-    return round(value * _SCALE)
+def _to_i_up(value: float) -> int:
+    return int((Decimal(str(value)) * _SCALE).to_integral_value(rounding=ROUND_CEILING))
+
+
+def _to_i_down(value: float) -> int:
+    return int((Decimal(str(value)) * _SCALE).to_integral_value(rounding=ROUND_FLOOR))
 
 
 def _gap(options: Options) -> float:
     """Total separation reserved between parts: the saw/tool kerf plus any extra
     part-to-part clearance (CNC tabs, tool radius)."""
     return options.kerf + options.part_spacing
+
+
+def _gap_i(options: Options) -> int:
+    gap = Decimal(str(options.kerf)) + Decimal(str(options.part_spacing))
+    return int((gap * _SCALE).to_integral_value(rounding=ROUND_CEILING))
 
 
 def _to_cost(cost: float) -> int:
@@ -162,22 +172,16 @@ def _bin_cost(stk, options: Options) -> int:
     return _FRESH_SHEET_COST
 
 
-def _grain_lock_fn(options: Options, stocks) -> Callable[[PartInstance], bool | None] | None:
-    """Return a per-instance grain lock function, or ``None`` when grain is off.
-
-    When active, maps each instance to ``lock_rotation``'s result using the
-    material's first stock grain.
-    """
-    if not options.respect_grain:
-        return None
+def _grain_lock_fn(options: Options, stocks) -> Callable[[PartInstance], bool | None]:
+    """Return a per-instance grain lock function: ``lock_rotation``'s result
+    using the material's first stock grain (``None`` for ungrained parts)."""
     stock_grain = stocks[0].grain if stocks else None
     return lambda inst: lock_rotation(inst, stock_grain)
 
 
 def _mixed_grain(stocks: list[Stock], instances: list[PartInstance], options: Options) -> bool:
     return (
-        options.respect_grain
-        and any(inst.grain is not None for inst in instances)
+        any(inst.grain is not None for inst in instances)
         and len({stock.grain or "length" for stock in stocks}) > 1
     )
 
@@ -209,44 +213,61 @@ def _solve_mixed_grain(
         waste = sum(sheet.total_area - sheet.used_area for sheet in sheets)
         return (len(instances) - placed, primary, len(sheets), waste)
 
+    def fits(inst: PartInstance, stock: Stock) -> bool:
+        lock = lock_rotation(inst, stock.grain)
+        if lock is not None:
+            orientations = (lock,)
+        else:
+            orientations = (False, True) if options.allow_rotation else (False,)
+        usable_l = stock.length - 2 * options.trim_edge
+        usable_w = stock.width - 2 * options.trim_edge
+        return any(
+            (inst.width if rotated else inst.length) <= usable_l
+            and (inst.length if rotated else inst.width) <= usable_w
+            for rotated in orientations
+        )
+
+    compatible = {
+        id(inst): tuple(any(fits(inst, stock) for stock in group) for group in groups)
+        for inst in instances
+    }
+    scarce = {key for key, groups_fit in compatible.items() if sum(groups_fit) == 1}
+    priorities = (False, True) if scarce and len(scarce) < len(instances) else (False,)
     candidates = []
-    for ordered_groups in (groups, list(reversed(groups))):
-        remaining = list(instances)
-        sheets: list[Sheet] = []
-        for group in ordered_groups:
-            if not remaining:
-                break
-
-            def fits(inst: PartInstance, stock: Stock) -> bool:
-                lock = lock_rotation(inst, stock.grain)
-                if lock is not None:
-                    orientations = (lock,)
+    for prioritized in priorities:
+        for order in ((0, 1), (1, 0)):
+            remaining = list(instances)
+            sheets: list[Sheet] = []
+            for group_index in order:
+                if not remaining:
+                    break
+                group = groups[group_index]
+                eligible = [inst for inst in remaining if compatible[id(inst)][group_index]]
+                if not eligible:
+                    continue
+                if prioritized:
+                    profits = {
+                        id(inst): len(instances) + 1 + (id(inst) in scarce) for inst in eligible
+                    }
+                    partial = solve_material(
+                        binary, eligible, group, options, time_limit, partial=True, profits=profits
+                    )
                 else:
-                    orientations = (False, True) if options.allow_rotation else (False,)
-                usable_l = stock.length - 2 * options.trim_edge
-                usable_w = stock.width - 2 * options.trim_edge
-                return any(
-                    (inst.width if rotated else inst.length) <= usable_l
-                    and (inst.length if rotated else inst.width) <= usable_w
-                    for rotated in orientations
-                )
-
-            eligible = [inst for inst in remaining if any(fits(inst, stock) for stock in group)]
-            if not eligible:
-                continue
-            partial = solve_material(binary, eligible, group, options, time_limit, partial=True)
-            selected = [p.instance for sheet in partial for p in sheet.placements]
-            if not selected:
-                continue
-            optimized = solve_material(binary, selected, group, options, time_limit)
-            if len(selected) == sum(len(sheet.placements) for sheet in optimized) and rank(
-                optimized
-            ) <= rank(partial):
-                partial = optimized
-            sheets.extend(partial)
-            placed_ids = {id(p.instance) for sheet in partial for p in sheet.placements}
-            remaining = [inst for inst in remaining if id(inst) not in placed_ids]
-        candidates.append(sheets)
+                    partial = solve_material(
+                        binary, eligible, group, options, time_limit, partial=True
+                    )
+                selected = [p.instance for sheet in partial for p in sheet.placements]
+                if not selected:
+                    continue
+                optimized = solve_material(binary, selected, group, options, time_limit)
+                if len(selected) == sum(len(sheet.placements) for sheet in optimized) and rank(
+                    optimized
+                ) <= rank(partial):
+                    partial = optimized
+                sheets.extend(partial)
+                placed_ids = {id(p.instance) for sheet in partial for p in sheet.placements}
+                remaining = [inst for inst in remaining if id(inst) not in placed_ids]
+            candidates.append(sheets)
     return min(candidates, key=rank)
 
 
@@ -261,9 +282,9 @@ def _oriented_dims(
     ``inflate`` adds kerf margin to both axes (free solver; guillotine passes 0).
     """
     if lock is True:
-        wdt, hgt = _to_i(rep.width), _to_i(rep.length)
+        wdt, hgt = _to_i_up(rep.width), _to_i_up(rep.length)
     else:
-        wdt, hgt = _to_i(rep.length), _to_i(rep.width)
+        wdt, hgt = _to_i_up(rep.length), _to_i_up(rep.width)
     oriented = 1 if (lock is not None or not allow_rotation) else 0
     return wdt + inflate, hgt + inflate, oriented
 
@@ -359,11 +380,12 @@ class PackSolverStrategy:
         time_limit: float,
         *,
         partial: bool = False,
+        profits: dict[int, int] | None = None,
     ) -> list[Sheet]:
         lock_fn = _grain_lock_fn(options, stocks)
         reps, members = _bucket(instances, lock_fn)
         trim = options.trim_edge
-        gap_i = _to_i(_gap(options))  # kerf + part spacing
+        gap_i = _gap_i(options)
 
         with tempfile.TemporaryDirectory() as d:
             items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
@@ -378,7 +400,7 @@ class PackSolverStrategy:
                     wdt, hgt, oriented = _oriented_dims(rep, lock, options.allow_rotation)
                     row = [tid, wdt, hgt, len(members[tid]), oriented]
                     if partial:
-                        row.append(1)
+                        row.append(profits[id(rep)] if profits is not None else 1)
                     w.writerow(row)
             cost_mode = not partial and _use_variable_bins(stocks, options)
             with bins_p.open("w", newline="") as f:
@@ -390,8 +412,8 @@ class PackSolverStrategy:
                 for bid, stk in enumerate(stocks):
                     row = [
                         bid,
-                        _to_i(stk.length - 2 * trim),
-                        _to_i(stk.width - 2 * trim),
+                        _to_i_down(stk.length - 2 * trim),
+                        _to_i_down(stk.width - 2 * trim),
                         stk.quantity,
                     ]
                     if cost_mode:
@@ -549,12 +571,13 @@ class PackSolverFreeStrategy:
         time_limit: float,
         *,
         partial: bool = False,
+        profits: dict[int, int] | None = None,
     ) -> list[Sheet]:
         lock_fn = _grain_lock_fn(options, stocks)
         reps, members = _bucket(instances, lock_fn)
         trim = options.trim_edge
         gap = _gap(options)  # kerf + part spacing, reserved by inflation
-        gap_i = _to_i(gap)
+        gap_i = _gap_i(options)
         with tempfile.TemporaryDirectory() as d:
             items_p, bins_p, cert_p = (Path(d) / n for n in (_ITEMS_CSV, _BINS_CSV, _CERT_CSV))
             with items_p.open("w", newline="") as f:
@@ -570,7 +593,7 @@ class PackSolverFreeStrategy:
                     )
                     row = [tid, wdt, hgt, len(members[tid]), oriented]
                     if partial:
-                        row.append(1)
+                        row.append(profits[id(rep)] if profits is not None else 1)
                     w.writerow(row)
             cost_mode = not partial and _use_variable_bins(stocks, options)
             with bins_p.open("w", newline="") as f:
@@ -582,8 +605,8 @@ class PackSolverFreeStrategy:
                 for bid, stk in enumerate(stocks):
                     row = [
                         bid,
-                        _to_i(stk.length - 2 * trim) + gap_i,
-                        _to_i(stk.width - 2 * trim) + gap_i,
+                        _to_i_down(stk.length - 2 * trim) + gap_i,
+                        _to_i_down(stk.width - 2 * trim) + gap_i,
                         stk.quantity,
                     ]
                     if cost_mode:
@@ -699,7 +722,7 @@ def knapsack_front(
     if binary is None or not proto or n_bins <= 0:
         return [], list(bulk), list(proto)
     trim = options.trim_edge
-    gap_i = _to_i(_gap(options))  # kerf + part spacing
+    gap_i = _gap_i(options)
     usable_l, usable_w = stock.length - 2 * trim, stock.width - 2 * trim
 
     lock_fn = _grain_lock_fn(options, [stock])
@@ -724,7 +747,7 @@ def knapsack_front(
         with bins_p.open("w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["ID", "WIDTH", "HEIGHT", "COPIES"])
-            w.writerow([0, _to_i(usable_l), _to_i(usable_w), n_bins])
+            w.writerow([0, _to_i_down(usable_l), _to_i_down(usable_w), n_bins])
         cmd = [
             binary,
             "--items",

@@ -46,7 +46,7 @@ def test_oversize_int_normalizes_to_pair() -> None:
     assert door.oversize == Oversize(length=2.0, width=2.0)
 
 
-def test_per_part_stock_override() -> None:
+def test_part_stock_resolves_to_its_material() -> None:
     project = load_project(FULL_SAMPLE)
     back = next(p for p in project.assembly["60cm-cabinet"].parts if p.name == "back")
     assert back.stock == "hardboard"
@@ -54,12 +54,24 @@ def test_per_part_stock_override() -> None:
     assert resolved.id == "hardboard-6mm"
 
 
-def test_default_stock_used_when_part_has_none() -> None:
-    project = load_project(FULL_SAMPLE)
-    side = next(p for p in project.assembly["60cm-cabinet"].parts if p.name == "side panel")
-    assert side.stock is None
-    resolved = project.resolved_stock_for("60cm-cabinet", side)
-    assert resolved.id == "plywood-18mm"
+def test_legacy_assembly_stock_moves_to_parts_without_stock(tmp_path: Path) -> None:
+    legacy = tmp_path / "legacy.toml"
+    legacy.write_text(
+        '[project]\nname = "legacy"\n'
+        '[stock.ply]\nmaterial = "plywood"\nlength = 2440\nwidth = 1220\nthickness = 18\n'
+        "quantity = 2\n"
+        '[stock.hb]\nmaterial = "hardboard"\nlength = 2440\nwidth = 1220\nthickness = 6\n'
+        "quantity = 1\n"
+        '[assembly.cab]\nstock = "plywood"\nparts = [\n'
+        '  { name = "side", length = 600, width = 300, quantity = 2 },\n'
+        '  { name = "back", length = 600, width = 600, quantity = 1, stock = "hardboard" },\n'
+        "]\n"
+    )
+    with pytest.warns(UserWarning, match=r"\[assembly\.cab\]\.stock is obsolete"):
+        project = load_project(legacy)
+    side, back = project.assembly["cab"].parts
+    assert side.stock == "plywood"
+    assert back.stock == "hardboard"
 
 
 @pytest.mark.parametrize(
@@ -67,7 +79,7 @@ def test_default_stock_used_when_part_has_none() -> None:
     [
         ("missing_stock.toml", "unknown material"),
         ("part_too_big.toml", "does not fit"),
-        ("no_resolvable_stock.toml", "no stock"),
+        ("no_resolvable_stock.toml", "has no material"),
         ("zero_quantity.toml", "greater than 0"),
     ],
 )
@@ -89,7 +101,7 @@ def test_missing_file() -> None:
     quantity=st.integers(min_value=1, max_value=100),
 )
 def test_part_round_trip(name: str, length: float, width: float, quantity: int) -> None:
-    part = Part(name=name, length=length, width=width, quantity=quantity)
+    part = Part(name=name, length=length, width=width, quantity=quantity, stock="m")
     assert part.length == length
     assert part.width == width
     assert part.quantity == quantity
@@ -101,7 +113,7 @@ def test_part_round_trip(name: str, length: float, width: float, quantity: int) 
     oversize=st.floats(min_value=0.0, max_value=50.0, allow_nan=False),
 )
 def test_oversize_scalar_normalized(oversize: float) -> None:
-    part = Part(name="p", length=10, width=10, quantity=1, oversize=oversize)  # type: ignore[arg-type]
+    part = Part(name="p", length=10, width=10, quantity=1, stock="m", oversize=oversize)  # type: ignore[arg-type]
     assert part.oversize == Oversize(length=oversize, width=oversize)
 
 
@@ -165,3 +177,9 @@ def test_options_optimizer_key_is_rejected() -> None:
     # honouring a stale pin.
     with pytest.raises(ValidationError):
         Options.model_validate({"optimizer": "cuts"})
+
+
+def test_respect_grain_option_is_obsolete_and_ignored() -> None:
+    with pytest.warns(UserWarning, match=r"respect_grain is obsolete"):
+        options = Options.model_validate({"respect_grain": False})
+    assert not hasattr(options, "respect_grain")

@@ -50,7 +50,7 @@ def _project(
         {
             "project": {"name": "t", "units": "mm"},
             "stock": {"s": stock_spec},
-            "assembly": {"a": {"stock": "s", "parts": parts}},
+            "assembly": {"a": {"parts": [{"stock": "s", **p} for p in parts]}},
             "options": options or {},
         }
     )
@@ -138,15 +138,15 @@ def test_part_fit_count_rotation_enabled_picks_up_perpendicular_fit() -> None:
     assert part_fit_count(_solution(sheet), project, project.options) == 1
 
 
-def test_part_fit_count_respect_grain_locks_orientation() -> None:
+def test_part_fit_count_grain_locks_orientation() -> None:
     # Stock has grain="length" (default convention). Template carries
-    # grain="width" -> respect_grain forces a rotated placement so the
+    # grain="width" -> grain forces a rotated placement so the
     # template's grain ends up along the stock's length. The template
     # geometry only allows the rotated orientation in this offcut
     # anyway, so the count is 1.
     #
     # Pin a second template (200x100, grain="length") that fits upright
-    # only -- with respect_grain=True its grain matches the stock so
+    # only -- its grain matches the stock so
     # rotation is forbidden; upright fit succeeds -> +1.
     #
     # Total: 2.
@@ -173,7 +173,6 @@ def test_part_fit_count_respect_grain_locks_orientation() -> None:
         options={
             "min_reusable_side": 50.0,
             "allow_rotation": True,
-            "respect_grain": True,
         },
     )
     sheet = _sheet([_placement(0.0, 0.0, 600.0, 500.0)], length=1000.0, width=500.0)
@@ -196,7 +195,7 @@ def test_part_fit_count_grain_lock_overrides_allow_rotation() -> None:
         stock_grain="length",
         stock_length=1000.0,
         stock_width=500.0,
-        options={"min_reusable_side": 50.0, "allow_rotation": False, "respect_grain": True},
+        options={"min_reusable_side": 50.0, "allow_rotation": False},
     )
     sheet = _sheet([_placement(0.0, 0.0, 600.0, 500.0)], length=1000.0, width=500.0)
     assert part_fit_count(_solution(sheet), project, project.options) == 2

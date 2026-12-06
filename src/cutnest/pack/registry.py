@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from cutnest.model import CutMethod
+from cutnest.model import CutMethod, Options, Project
 from cutnest.pack.base import Strategy
 from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
+from cutnest.pack.prototype import PrototypeFirstStrategy
+from cutnest.pack.workshop import WorkshopStrategy
 
 _IMPLEMENTED: dict[str, Callable[[], Strategy]] = {
     "packsolver": PackSolverStrategy,
@@ -40,6 +42,30 @@ def pool_for(cut_method: CutMethod) -> tuple[Strategy, ...]:
     Returns an empty tuple when no strategy is registered for the cut method.
     """
     return tuple(get_strategy(n) for n in _BY_CUT_METHOD.get(cut_method, ()))
+
+
+def prepare_strategy(
+    strategy: Strategy,
+    project: Project,
+    options: Options,
+    *,
+    prototype_first: bool,
+    prototype_fill: bool = True,
+) -> Strategy:
+    """Wrap ``strategy`` for prototype-first packing and repeatable settings.
+
+    ``prototype_fill=False`` keeps the prototype front sheets free of bulk parts.
+    To prototype every assembly, pass a project from ``with_all_prototypes``.
+    """
+    has_prototype = False
+    if prototype_first:
+        prototype_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
+        if prototype_ids:
+            strategy = PrototypeFirstStrategy(strategy, prototype_ids, fill_gaps=prototype_fill)
+            has_prototype = True
+    if options.prefer_fewer_cuts and options.cut_method == "guillotine":
+        strategy = WorkshopStrategy(strategy, include_human_strip=not has_prototype)
+    return strategy
 
 
 def benchmark_strategies() -> tuple[str, ...]:

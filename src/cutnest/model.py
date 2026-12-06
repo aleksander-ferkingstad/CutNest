@@ -116,11 +116,25 @@ class Part(BaseModel):
     length: PositiveFloat
     width: PositiveFloat
     quantity: PositiveInt
-    stock: str | None = None
+    # Material name (matches a stock `material`); "a|b" lists compatible
+    # alternatives, of which only the first drives packing.
+    stock: str
+    # Face-grain direction. Set it to lock the part's orientation to the
+    # sheet's grain; leave unset to let the part rotate freely.
     grain: Grain | None = None
     oversize: Oversize | None = None
     # Edge -> banding id. left/right band the length axis; top/bottom the width.
     banding: dict[Edge, str] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_material(cls, data: Any) -> Any:
+        if isinstance(data, dict) and not data.get("stock"):
+            raise ValueError(
+                f"part {data.get('name')!r} has no material; set `stock` to one of the "
+                "stock materials"
+            )
+        return data
 
     @field_validator("oversize", mode="before")
     @classmethod
@@ -132,15 +146,11 @@ class Part(BaseModel):
         return v
 
     @property
-    def primary_material(self) -> str | None:
-        if self.stock is None:
-            return None
+    def primary_material(self) -> str:
         return self.stock.split("|")[0].strip()
 
     @property
     def compatible_materials(self) -> list[str]:
-        if self.stock is None:
-            return []
         return [m.strip() for m in self.stock.split("|") if m.strip()]
 
 
@@ -150,7 +160,6 @@ class Assembly(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    stock: str | None = None
     parts: list[Part]
     quantity: PositiveInt = 1
     prototype: bool = False
@@ -161,18 +170,6 @@ class Assembly(BaseModel):
         if not v:
             raise ValueError("assembly must contain at least one part")
         return v
-
-    @property
-    def primary_material(self) -> str | None:
-        if self.stock is None:
-            return None
-        return self.stock.split("|")[0].strip()
-
-    @property
-    def compatible_materials(self) -> list[str]:
-        if self.stock is None:
-            return []
-        return [m.strip() for m in self.stock.split("|") if m.strip()]
 
 
 class Target(BaseModel):
@@ -206,8 +203,10 @@ class Options(BaseModel):
     # it -- pick the one matching your saw's rip-vs-crosscut-first workflow.
     # Ignored for cut_method="free".
     first_cut: Literal["any", "horizontal", "vertical"] = "any"
+    # Opt-in: compare guillotine layouts and prefer fewer distinct repeat-stop
+    # settings, then fewer saw passes, after the primary objective.
+    prefer_fewer_cuts: bool = False
     allow_rotation: bool = True
-    respect_grain: bool = False
     trim_edge: NonNegativeFloat = 0.0
     # Offcut short-edge bounds (mm) for recoverable-scrap accounting.
     # Pieces below min are too narrow to reuse; pieces above max are re-stocked
@@ -221,9 +220,10 @@ class Options(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_keys(cls, data: Any) -> Any:
-        """Accept ``min_offcut_to_track`` as a deprecated alias for ``min_reusable_side``."""
+        """Migrate old option names and ignore obsolete work-time settings."""
         if not isinstance(data, dict):
             return data
+        data = dict(data)
         for old, new in (("min_offcut_to_track", "min_reusable_side"),):
             if old not in data:
                 continue
@@ -236,6 +236,22 @@ class Options(BaseModel):
             )
             data = {**data, new: data[old]}
             data.pop(old)
+        if "work" in data:
+            warnings.warn(
+                "[options].work is obsolete and ignored; manual work is now counted "
+                "as repeat-stop settings and cuts",
+                UserWarning,
+                stacklevel=2,
+            )
+            data.pop("work")
+        if "respect_grain" in data:
+            warnings.warn(
+                "[options].respect_grain is obsolete and ignored; a part's `grain` now "
+                "always locks its orientation, and parts without `grain` rotate freely",
+                UserWarning,
+                stacklevel=2,
+            )
+            data.pop("respect_grain")
         return data
 
     @model_validator(mode="after")
@@ -278,7 +294,7 @@ def _validate_part_fits(
     final_w = p.width + (p.oversize.width * 2 if p.oversize else 0.0) - shrink_w
 
     def fits_stock(stk: Stock) -> bool:
-        if options.respect_grain and p.grain is not None:
+        if p.grain is not None:
             orientations = (p.grain != (stk.grain or "length"),)
         else:
             orientations = (False, True) if options.allow_rotation else (False,)
@@ -304,6 +320,28 @@ def _validate_part_fits(
             f"(largest: {best.length}x{best.width}, "
             f"usable {usable_l}x{usable_w} after trim_edge={trim})"
         )
+
+
+def migrate_assembly_stock(raw: dict[str, Any]) -> None:
+    """Move a legacy assembly-level ``stock`` default onto every part of that
+    assembly lacking its own ``stock`` (in place), warning once per assembly.
+    Materials are now chosen explicitly per part."""
+    assemblies = raw.get("assembly")
+    if not isinstance(assemblies, dict):
+        return
+    for aid, asm in assemblies.items():
+        if not isinstance(asm, dict) or "stock" not in asm:
+            continue
+        default = asm.pop("stock")
+        warnings.warn(
+            f"[assembly.{aid}].stock is obsolete; copied {default!r} to each of its parts "
+            "without a `stock` (set the material on every part instead)",
+            UserWarning,
+            stacklevel=2,
+        )
+        for part in asm.get("parts") or []:
+            if isinstance(part, dict) and not part.get("stock"):
+                part["stock"] = default
 
 
 class Project(BaseModel):
@@ -332,6 +370,7 @@ class Project(BaseModel):
         serves the solver, validation, reporting, and rendering."""
         if not isinstance(data, dict):
             return data
+        migrate_assembly_stock(data)
         for section in ("stock", "assembly", "param", "banding"):
             table = data.get(section)
             if isinstance(table, dict):
@@ -384,14 +423,10 @@ class Project(BaseModel):
 
         for aid, asm in self.assembly.items():
             for p in asm.parts:
-                primary = p.primary_material or asm.primary_material
-                if primary is None:
-                    raise ValueError(
-                        f"part {p.name!r} in assembly {aid!r} has no stock "
-                        f"(no per-part stock and no assembly default)"
-                    )
-                mats = p.compatible_materials if p.stock else asm.compatible_materials
-                for mat in mats:
+                primary = p.primary_material
+                if not primary:
+                    raise ValueError(f"part {p.name!r} in assembly {aid!r} has no material")
+                for mat in p.compatible_materials:
                     if mat not in known_materials:
                         raise ValueError(
                             f"part {p.name!r} in assembly {aid!r} references "
@@ -426,10 +461,7 @@ class Project(BaseModel):
 
     def stocks_for(self, assembly_id: str, part: Part) -> list[Stock]:
         """Stock pool for a part (all entries sharing the part's primary material)."""
-        asm = self.assembly[assembly_id]
-        primary = part.primary_material or asm.primary_material
-        assert primary is not None, "guaranteed by validator"
-        return self.stocks_for_material(primary)
+        return self.stocks_for_material(part.primary_material)
 
     def resolved_stock_for(self, assembly_id: str, part: Part) -> Stock:
         """Return the first stock in the material pool for this part."""

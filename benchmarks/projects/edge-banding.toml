@@ -30,16 +30,15 @@ cost      = 0.90
 name      = "ABS 1 mm oak"
 
 [assembly.cabinet]
-stock    = "plywood"
 quantity = 4
 parts = [
     # Shelf: front edge banded with thick PVC. Declared 800x300 finished -> cut 800x298.
-    { id = 1, name = "shelf", length = 800, width = 300, quantity = 3, banding = { top = "pvc-2mm" } },
+    { id = 1, name = "shelf", length = 800, width = 300, quantity = 3, banding = { top = "pvc-2mm" }, stock = "plywood" },
     # Door: all four edges banded with thin ABS. Cut 596x396 -> finished 598x398.
-    { id = 2, name = "door", length = 598, width = 398, quantity = 1, banding = { top = "abs-1mm", bottom = "abs-1mm", left = "abs-1mm", right = "abs-1mm" } },
+    { id = 2, name = "door", length = 598, width = 398, quantity = 1, banding = { top = "abs-1mm", bottom = "abs-1mm", left = "abs-1mm", right = "abs-1mm" }, stock = "plywood" },
     # Unbanded structural panels.
-    { id = 3, name = "side panel", length = 720, width = 600, quantity = 2 },
-    { id = 4, name = "back", length = 800, width = 720, quantity = 1 },
+    { id = 3, name = "side panel", length = 720, width = 600, quantity = 2, stock = "plywood" },
+    { id = 4, name = "back", length = 800, width = 720, quantity = 1, stock = "plywood" },
 ]
 
 [options]

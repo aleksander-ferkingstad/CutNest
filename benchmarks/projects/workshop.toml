@@ -1,0 +1,23 @@
+[project]
+name = "workshop"
+units = "mm"
+
+[stock.plywood]
+material = "plywood"
+length = 1200
+width = 600
+thickness = 18
+quantity = 4
+
+[assembly.drawer]
+quantity = 4
+parts = [
+    { name = "side", length = 400, width = 100, quantity = 2, stock = "plywood" },
+    { name = "front", length = 300, width = 100, quantity = 1, stock = "plywood" },
+    { name = "back", length = 300, width = 100, quantity = 1, stock = "plywood" },
+]
+
+[options]
+cut_method = "guillotine"
+kerf = 3
+prefer_fewer_cuts = true

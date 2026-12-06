@@ -7,7 +7,16 @@ from pathlib import Path
 from cutnest.expand import expand
 from cutnest.loader import load_project
 from cutnest.model import Project
-from cutnest.render.pdf import _assembly_color_map, _band_color, render_figures, render_pdf
+from cutnest.pack.cut_metrics import ManualCutMetrics, ManualSettingBatch, ManualSettingSheet
+from cutnest.render.pdf import (
+    _assembly_color_map,
+    _assembly_letter_map,
+    _band_color,
+    _draw_setting_batches,
+    part_label,
+    render_figures,
+    render_pdf,
+)
 from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -25,18 +34,6 @@ def test_render_pdf_produces_valid_file(tmp_path: Path) -> None:
     assert data.startswith(b"%PDF")
     # Sanity: > 1 KB, less than 5 MB.
     assert 1024 < len(data) < 5 * 1024 * 1024
-
-
-def test_render_pdf_test_fit_smaller_than_full(tmp_path: Path) -> None:
-    project = load_project(SAMPLE_CUTLIST)
-
-    full = NaiveStrategy().solve(expand(project), project.options)
-    proto = NaiveStrategy().solve(expand(project, test_fit=True), project.options)
-
-    full_path = render_pdf(full, project, tmp_path / "full.pdf")
-    proto_path = render_pdf(proto, project, tmp_path / "proto.pdf")
-
-    assert proto_path.stat().st_size < full_path.stat().st_size
 
 
 def test_render_pdf_includes_cut_sequence(tmp_path: Path) -> None:
@@ -107,10 +104,10 @@ def test_render_draws_a_band_mark_per_banded_edge() -> None:
             "banding": {"pvc": {"thickness": 2.0}},
             "assembly": {
                 "a": {
-                    "stock": "m",
                     "quantity": 1,
                     "parts": [
                         {
+                            "stock": "m",
                             "name": "p",
                             "length": 800,
                             "width": 300,
@@ -121,7 +118,6 @@ def test_render_draws_a_band_mark_per_banded_edge() -> None:
                     ],
                 }
             },
-            "options": {"respect_grain": False},  # naive packer ignores grain
         }
     )
     sol = NaiveStrategy().solve(expand(project), project.options)
@@ -209,6 +205,58 @@ def test_draw_sheet_title_shows_sheet_n_of_m(tmp_path: Path) -> None:
     title = fig.get_suptitle()
     assert f"sheet 1 of {len(solution.sheets)}" in title
     assert solution.sheets[0].stock_id in title
+    assert any("settings on sheet" in text.get_text() for text in fig.texts)
+    figures = render_figures(solution, project)
+    summary = next(figure for figure in figures if "summary" in figure.get_suptitle())
+    assert any("Manual settings:" in text.get_text() for text in summary.texts)
+    assert any("Saw passes:" in text.get_text() for text in summary.texts)
+    assert any("repeat-stop batches" in figure.get_suptitle() for figure in figures)
+
+
+def test_setting_batch_page_shows_directions_and_sheet_references() -> None:
+    project = load_project(SAMPLE_CUTLIST)
+    sample_part = expand(project).instances[0]
+    metrics = ManualCutMetrics(
+        setting_batches=(
+            ManualSettingBatch(
+                "x",
+                600.0,
+                (
+                    ManualSettingSheet(1, "plywood", (sample_part,)),
+                    ManualSettingSheet(3, "plywood", (sample_part,)),
+                ),
+            ),
+            ManualSettingBatch(
+                "y",
+                400.5,
+                (ManualSettingSheet(2, "plywood", (sample_part,)),),
+            ),
+        )
+    )
+
+    figures = _draw_setting_batches(project, metrics)
+    key = figures[0]
+    fig = figures[1]
+    page_text = "\n".join(text.get_text() for text in fig.texts)
+    key_text = "\n".join(text.get_text() for text in key.texts)
+    prototype_ids = frozenset(
+        assembly_id for assembly_id, assembly in project.assembly.items() if assembly.prototype
+    )
+    label = part_label(sample_part, _assembly_letter_map(project), prototype_ids)
+    assembly = project.assembly[sample_part.assembly_id]
+    copy = (
+        f"({sample_part.assembly_index + 1}/{assembly.quantity})" if assembly.quantity > 1 else ""
+    )
+
+    assert "Length-axis cuts (vertical cut lines)" in page_text
+    assert "Width-axis cuts (horizontal cut lines)" in page_text
+    assert "sheet 1 (plywood):" in page_text
+    assert f"{label}{copy}" in page_text
+    assert sample_part.part_name in key_text
+    assert "part key" in key.get_suptitle()
+    assert "repeat-stop batches" in fig.get_suptitle()
+    assert "400.5 mm" in page_text
+    assert "not a cut sequence" in page_text
 
 
 def test_draw_summary_title_uses_hyphen_separator() -> None:

@@ -17,30 +17,27 @@ thickness = 6
 quantity  = 3
 
 [assembly.60cm-cabinet]
-stock = "plywood"
 quantity = 5
 parts = [
-    { id = 1, name = "back brace",   length = 100, width = 564, quantity = 2 },
-    { id = 2, name = "top brace",    length = 100, width = 574, quantity = 2 },
-    { id = 3, name = "bottom panel", length = 600, width = 574, quantity = 1 },
-    { id = 4, name = "side panel",   length = 720, width = 600, quantity = 2 },
+    { id = 1, name = "back brace",   length = 100, width = 564, quantity = 2, stock = "plywood" },
+    { id = 2, name = "top brace",    length = 100, width = 574, quantity = 2, stock = "plywood" },
+    { id = 3, name = "bottom panel", length = 600, width = 574, quantity = 1, stock = "plywood" },
+    { id = 4, name = "side panel",   length = 720, width = 600, quantity = 2, stock = "plywood" },
     { id = 5, name = "back",         length = 720, width = 600, quantity = 1, stock = "hardboard" },
 ]
 
 [assembly.80cm-cabinet]
-stock = "plywood"
 quantity = 3
 parts = [
-    { id = 1, name = "back brace",   length = 100, width = 764, quantity = 2 },
-    { id = 2, name = "top brace",    length = 100, width = 774, quantity = 2 },
-    { id = 3, name = "bottom panel", length = 600, width = 774, quantity = 1 },
-    { id = 4, name = "side panel",   length = 720, width = 800, quantity = 2 },
+    { id = 1, name = "back brace",   length = 100, width = 764, quantity = 2, stock = "plywood" },
+    { id = 2, name = "top brace",    length = 100, width = 774, quantity = 2, stock = "plywood" },
+    { id = 3, name = "bottom panel", length = 600, width = 774, quantity = 1, stock = "plywood" },
+    { id = 4, name = "side panel",   length = 720, width = 800, quantity = 2, stock = "plywood" },
     { id = 5, name = "back",         length = 720, width = 800, quantity = 1, stock = "hardboard" },
-    { id = 6, name = "door",         length = 720, width = 396, quantity = 1, oversize = 2 },
+    { id = 6, name = "door",         length = 720, width = 396, quantity = 1, oversize = 2, stock = "plywood" },
 ]
 
 [options]
 kerf           = 2.2
 cut_method     = "guillotine"
 allow_rotation = true
-respect_grain  = false

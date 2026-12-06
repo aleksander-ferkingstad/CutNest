@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import colorsys
+import textwrap
+from collections import Counter
 from pathlib import Path
 
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 
+from cutnest.expand import PartInstance
 from cutnest.model import Project
 from cutnest.pack.base import Sheet, Solution
+from cutnest.pack.cut_metrics import (
+    ManualCutMetrics,
+    ManualSettingBatch,
+    ManualSettingSheet,
+    estimate_manual_cut_metrics,
+)
 from cutnest.pack.cut_tree import (
     CutBranch,
     CutNode,
@@ -119,6 +128,17 @@ def _assembly_letter_map(project: Project) -> dict[str, str]:
     return {aid: chr(ord("A") + i % 26) for i, aid in enumerate(project.assembly.keys())}
 
 
+def part_label(
+    inst: PartInstance,
+    letter_map: dict[str, str],
+    prototype_ids: frozenset[str] = frozenset(),
+) -> str:
+    """The compact identifier shared by the drawing and its dimension table."""
+    is_proto = inst.assembly_id in prototype_ids and inst.assembly_index == 0
+    letter = letter_map.get(inst.assembly_id, "?")
+    return f"{'P' if is_proto else ''}{letter}{inst.part_id if inst.part_id is not None else ''}"
+
+
 def _assembly_color_map(project: Project) -> dict[tuple[str, int], str]:
     """Map (assembly_id, assembly_index) → hex fill colour.
 
@@ -155,8 +175,16 @@ def render_figures(
     letter_map = _assembly_letter_map(project)
     prototype_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
     total_sheets = len(solution.sheets)
+    try:
+        cut_metrics = (
+            estimate_manual_cut_metrics(solution.sheets, kerf=kerf)
+            if project.options.cut_method == "guillotine"
+            else None
+        )
+    except NonGuillotinableError:
+        cut_metrics = None
     figures: list[Figure] = []
-    for sheet in solution.sheets:
+    for sheet_index, sheet in enumerate(solution.sheets):
         fig = Figure(figsize=A4_LANDSCAPE)
         _draw_sheet(
             fig,
@@ -168,12 +196,18 @@ def render_figures(
             prototype_ids=prototype_ids,
             total_sheets=total_sheets,
             for_screen=for_screen,
+            setting_count=(
+                cut_metrics.sheet_settings[sheet_index] if cut_metrics is not None else None
+            ),
+            show_manual_metrics=cut_metrics is not None,
         )
         figures.append(fig)
     if include_summary:
         summary = Figure(figsize=A4_LANDSCAPE)
-        _draw_summary(summary, project, solution, color_map=color_map)
+        _draw_summary(summary, project, solution, color_map=color_map, cut_metrics=cut_metrics)
         figures.append(summary)
+        if cut_metrics is not None and cut_metrics.setting_batches:
+            figures.extend(_draw_setting_batches(project, cut_metrics))
     return figures
 
 
@@ -198,6 +232,8 @@ def _draw_sheet(
     prototype_ids: frozenset[str] = frozenset(),
     total_sheets: int | None = None,
     for_screen: bool = False,
+    setting_count: int | None = None,
+    show_manual_metrics: bool = True,
 ) -> None:
     ax = fig.add_axes(_SHEET_SCREEN_RECT if for_screen else _SHEET_AXES_RECT)
     ax.set_aspect("equal", adjustable="box")
@@ -304,6 +340,8 @@ def _draw_sheet(
         if tree is not None:
             _draw_cut_strips(ax, tree, offset=trim, kerf=kerf)
             cut_count = count_cuts(tree, kerf=kerf)
+            if show_manual_metrics and setting_count is None:
+                setting_count = estimate_manual_cut_metrics([sheet], kerf=kerf).job_settings
 
     # On-screen the GUI shows this title/footer text natively as crisp captions
     # (matplotlib text looks oversized once an A4 figure is downscaled into a
@@ -318,6 +356,7 @@ def _draw_sheet(
             nominal_l=nominal_l,
             nominal_w=nominal_w,
             cut_count=cut_count,
+            setting_count=setting_count,
             total_sheets=total_sheets,
         )
 
@@ -333,6 +372,7 @@ def _draw_sheet_annotations(
     nominal_w: float,
     cut_count: int | None,
     total_sheets: int | None,
+    setting_count: int | None = None,
 ) -> None:
     """Title (top) and stats footer (bottom) for a printed sheet page."""
     # "sheet N of M" gives the cutter immediate context: which page
@@ -356,6 +396,8 @@ def _draw_sheet_annotations(
         extras.append(f"kerf {fmt_length(kerf, units)} {suffix}")
     extras_suffix = ("   |   " + "   |   ".join(extras)) if extras else ""
     cuts_seg = f"{cut_count} cuts   |   " if cut_count is not None else ""
+    if setting_count is not None:
+        cuts_seg += f"{setting_count} settings on sheet   |   "
     footer = (
         f"{fmt_length(nominal_l, units)} x {fmt_length(nominal_w, units)} {suffix}{extras_suffix}"
         "   |   "
@@ -398,12 +440,7 @@ def _draw_placement(
         )
     )
 
-    is_proto = inst.assembly_id in prototype_ids and inst.assembly_index == 0
-    letter = (letter_map or {}).get(inst.assembly_id, "?")
-    if inst.part_id is not None:
-        label = f"{'P' if is_proto else ''}{letter}{inst.part_id}"
-    else:
-        label = f"{'P' if is_proto else ''}{letter}"
+    label = part_label(inst, letter_map or {}, prototype_ids)
 
     cx = x0 + length / 2
     cy = y0 + width / 2
@@ -591,6 +628,7 @@ def _draw_summary(
     solution: Solution,
     *,
     color_map: dict[tuple[str, int], str] | None = None,
+    cut_metrics: ManualCutMetrics | None = None,
 ) -> None:
     stats = solution.stats(stocks=project.stock)
     by_stock: dict[str, dict[str, float]] = {}
@@ -612,6 +650,19 @@ def _draw_summary(
         f"Parts unplaced:  {stats['parts_unplaced']}",
         f"Overall yield:   {stats['total_yield'] * 100:.1f}%",
     ]
+    if project.options.cut_method == "guillotine":
+        if cut_metrics is None:
+            try:
+                cut_metrics = estimate_manual_cut_metrics(
+                    solution.sheets, kerf=project.options.kerf
+                )
+            except NonGuillotinableError:
+                cut_metrics = None
+        if cut_metrics is not None:
+            lines += [
+                f"Manual settings: {cut_metrics.job_settings} unique job-wide",
+                f"Saw passes:      {cut_metrics.cuts}",
+            ]
     if stats.get("total_cost") is not None:
         buy_cost = stats["total_cost"]
         lines.append(f"Buy cost:        {buy_cost:.2f}")
@@ -698,6 +749,154 @@ def _draw_summary(
 
     if color_map:
         _draw_assembly_legend(fig, project, color_map, _assembly_letter_map(project))
+
+
+def _draw_setting_batches(project: Project, cut_metrics: ManualCutMetrics) -> list[Figure]:
+    """Render a reference index of repeat-stop dimensions grouped across sheets."""
+    entries: list[tuple[ManualSettingBatch, list[str]]] = []
+    units = project.project.units
+    suffix = "in" if units == "inch" else "mm"
+    letter_map = _assembly_letter_map(project)
+    for batch in cut_metrics.setting_batches:
+        dimension = (
+            fmt_length(batch.dimension, units) if units == "inch" else f"{batch.dimension:.1f}"
+        )
+        refs = "; ".join(
+            _format_setting_sheet(sheet, project, letter_map) for sheet in batch.sheets
+        )
+        lines = textwrap.wrap(
+            f"  {dimension:>8} {suffix}  |  {refs}",
+            width=108,
+            subsequent_indent=" " * 16,
+        )
+        entries.append((batch, lines))
+
+    pages: list[list[tuple[ManualSettingBatch, list[str]]]] = []
+    page: list[tuple[ManualSettingBatch, list[str]]] = []
+    page_lines = 0
+    last_axis: str | None = None
+    for entry in entries:
+        batch, wrapped = entry
+        axis_heading = batch.axis != last_axis
+        needed = len(wrapped) + int(axis_heading)
+        if page and page_lines + needed > 32:
+            pages.append(page)
+            page = []
+            page_lines = 0
+            last_axis = None
+            axis_heading = True
+            needed = len(wrapped) + 1
+        page.append(entry)
+        page_lines += needed
+        last_axis = batch.axis
+    if page:
+        pages.append(page)
+
+    figures: list[Figure] = []
+    for page_number, page_entries in enumerate(pages, start=1):
+        fig = Figure(figsize=A4_LANDSCAPE)
+        title = f"{project.project.name}  -  repeat-stop batches"
+        if len(pages) > 1:
+            title += f"  ({page_number}/{len(pages)})"
+        fig.suptitle(title, fontsize=16, y=0.95)
+        lines = [
+            "Group equal dimensions by cut direction, then use the sheet "
+            "diagrams to locate the parts.",
+            "This is a reference index, not a cut sequence; dimensions are "
+            "inferred from the layout.",
+            "Part labels and copy numbers match the sheet drawings; see the part key.",
+            "",
+        ]
+        last_axis = None
+        for batch, wrapped in page_entries:
+            if batch.axis != last_axis:
+                heading = (
+                    "Length-axis cuts (vertical cut lines)"
+                    if batch.axis == "x"
+                    else "Width-axis cuts (horizontal cut lines)"
+                )
+                lines.extend((heading, "  Dimension   |  Sheet references"))
+                last_axis = batch.axis
+            lines.extend(wrapped)
+        fig.text(
+            0.06,
+            0.88,
+            "\n".join(lines),
+            ha="left",
+            va="top",
+            family="monospace",
+            fontsize=10,
+        )
+        figures.append(fig)
+    key = Figure(figsize=A4_LANDSCAPE)
+    key.suptitle(f"{project.project.name}  -  part key", fontsize=16, y=0.95)
+    key_lines = [
+        "The letter and part ID match labels in the sheet diagrams. "
+        "P marks a prototype copy; copy numbers identify cabinet copies.",
+        "",
+    ]
+    for assembly_id, assembly in project.assembly.items():
+        letter = letter_map.get(assembly_id, "?")
+        part_names = []
+        for part in assembly.parts:
+            label = f"{letter}{part.id if part.id is not None else ''}"
+            labels = [f"P{label}"] if assembly.prototype else []
+            if not assembly.prototype or assembly.quantity > 1:
+                labels.append(label)
+            part_names.append(f"{'/'.join(labels)} {part.name}")
+        key_lines.extend(
+            textwrap.wrap(
+                f"[{letter}] {assembly_id}: {'; '.join(part_names)}",
+                width=108,
+                subsequent_indent="    ",
+            )
+        )
+    key.text(
+        0.06,
+        0.88,
+        "\n".join(key_lines),
+        ha="left",
+        va="top",
+        family="monospace",
+        fontsize=10,
+    )
+    return [key, *figures]
+
+
+def _format_setting_sheet(
+    sheet: ManualSettingSheet,
+    project: Project,
+    letter_map: dict[str, str],
+) -> str:
+    counts: Counter[tuple[str, int, int | None, str]] = Counter()
+    for instance in sheet.parts:
+        counts[
+            (
+                instance.assembly_id,
+                instance.assembly_index,
+                instance.part_id,
+                instance.part_name,
+            )
+        ] += 1
+
+    part_refs: list[str] = []
+    for (assembly_id, assembly_index, part_id, part_name), count in sorted(
+        counts.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] or 0, item[0][3])
+    ):
+        assembly = project.assembly[assembly_id]
+        prototype_prefix = "P" if assembly.prototype and assembly_index == 0 else ""
+        label = (
+            f"{prototype_prefix}{letter_map.get(assembly_id, '?')}"
+            f"{part_id if part_id is not None else ''}"
+        )
+        copy = f"({assembly_index + 1}/{assembly.quantity})" if assembly.quantity > 1 else ""
+        ref = f"{label}{copy}"
+        if part_id is None:
+            ref += f" {part_name}"
+        part_refs.append(f"{ref} x{count}" if count > 1 else ref)
+
+    parts = ", ".join(part_refs) if part_refs else "see sheet diagram"
+    return f"sheet {sheet.index} ({sheet.stock_id}): {parts}"
 
 
 def _draw_assembly_legend(
