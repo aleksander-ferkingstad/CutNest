@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Literal
 
 from cutnest.pack.base import Placement, Sheet
@@ -100,6 +101,12 @@ CutNode = CutBranch | PartLeaf | EmptyLeaf
 
 def build_cut_tree(sheet: Sheet) -> CutNode:
     """Recover the guillotine cut tree for a single packed sheet."""
+    return _cached_cut_tree(sheet, tuple(id(p) for p in sheet.placements))
+
+
+@lru_cache(maxsize=128)
+def _cached_cut_tree(sheet: Sheet, placement_ids: tuple[int, ...]) -> CutNode:
+    # Equal-looking parts from another plan must retain their own leaf identities.
     root = Region(0.0, 0.0, sheet.length, sheet.width)
     return _build(root, list(sheet.placements), _ALL_EDGES)
 

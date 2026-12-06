@@ -89,11 +89,11 @@ def write_dxf(solution: Solution, project: Project, path: str | Path) -> list[Pa
     out_dir.mkdir(parents=True, exist_ok=True)
 
     written: list[Path] = []
-    for sheet in solution.sheets:
+    for plan_sheet, sheet in enumerate(solution.sheets, start=1):
         # Include the stock id in the filename so a multi-stock job
         # produces obviously different files (plywood-18mm vs
         # hardboard-6mm) even at a glance.
-        name = f"{prefix}-{sheet.index + 1}-{sheet.stock_id}.dxf"
+        name = f"{prefix}-{plan_sheet}-{sheet.stock_id}.dxf"
         out_path = out_dir / name
         _write_sheet_dxf(sheet, out_path, project_units)
         written.append(out_path)

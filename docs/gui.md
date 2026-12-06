@@ -24,14 +24,19 @@ cutnest-gui --online             # browser-based file handling for remote use
 
 ## What it does
 
-- **Open:** click **Open project** to select a `.toml` using the native file
-  picker on the machine running CutNest, or launch with a path. The native
-  picker requires Python's Tkinter and a graphical desktop. If unavailable, use
-  the upload fallback and choose a save location or download a copy.
-- **Auto-save:** edits are written back to the selected file. Opening a file
-  never rewrites it; edits preserve unedited fields and comments. If the file
-  changes externally, CutNest reports a conflict instead of overwriting it.
-- **Remote use:** `--online` replaces the server-side picker with a browser
+- **Load:** upload or drag a `.toml` into **Upload a TOML project**, or launch
+  with a path. There is no native open-file picker.
+- **Save:** directly below the upload control, enter an absolute `.toml` path
+  in **Save to**, then click **Save**. This path is on the machine running
+  CutNest, not necessarily the browser's machine. Uploading does not reveal
+  the original path and never enables auto-save by itself.
+- **Auto-save:** after a successful Save, subsequent edits are written to
+  that destination automatically. Launching with a project path still saves
+  edits in place. Loading never rewrites the source; edits preserve unedited
+  fields and comments. If the file changes externally, CutNest reports a
+  conflict instead of overwriting it. Uploading another project clears the
+  save destination until you save that project explicitly.
+- **Remote use:** `--online` uses a separate browser
   picker. In browsers supporting the File System Access API, grant write
   permission to save back to the chosen file. Otherwise, upload a project and
   download an edited copy. Browser file access requires a secure context
@@ -54,9 +59,10 @@ cutnest-gui --online             # browser-based file handling for remote use
 - Sheets and offcuts with the same material name and thickness share one pool.
   For each material, choose the full-sheet stock to buy when inventory runs
   short; no universal sheet size is assumed.
-- Solver settings appear at the top; each control explains its purpose. Minimizing
-  cost can choose more sheets if they cost less than the fewest-sheet layout.
-  The reported stock cost includes all sheets used, including those on hand.
+- Solver settings start collapsed near the top; expand **Solver options** to
+  change them. Each control explains its purpose. Minimizing cost can choose
+  more sheets if they cost less than the fewest-sheet layout. The reported
+  stock cost includes all sheets used, including those on hand.
 - Marking an assembly as a prototype automatically packs one copy on the front
   sheets. *First sheets* chooses whether those sheets are topped up with other
   parts or hold prototype parts only.

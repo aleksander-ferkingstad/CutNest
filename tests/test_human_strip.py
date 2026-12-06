@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from cutnest.expand import PartInstance, Plan
 from cutnest.model import Options, Stock
 from cutnest.pack.base import Placement, Sheet, Solution
+from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
 from cutnest.pack.cut_tree import Region
 from cutnest.pack.human_strip import human_strip_candidates
-from cutnest.pack.refine import Leftovers, consolidate, leftovers, supports_stages, useful_leftovers
+from cutnest.pack.refine import (
+    Leftovers,
+    _compact_aligned,
+    consolidate,
+    leftovers,
+    supports_stages,
+    useful_leftovers,
+)
 from cutnest.pack.validate import validate_solution
 from cutnest.pack.workshop import WorkshopStrategy
 
@@ -82,7 +92,7 @@ def test_human_strip_candidates_have_separate_constant_width_rows() -> None:
     assert all(min(placement.x for placement in row) == 0 for row in rows.values())
 
 
-def test_human_strip_skips_multiple_stock_sizes_and_offcuts() -> None:
+def test_human_strip_skips_multiple_stock_sizes_but_can_repack_one_offcut() -> None:
     plan = _plan()
     second_stock = Stock(
         id="s2",
@@ -107,9 +117,28 @@ def test_human_strip_skips_multiple_stock_sizes_and_offcuts() -> None:
         plan.by_material,
         {"m": [offcut]},
     )
-    assert human_strip_candidates(offcut_plan, Options()) == ()
+    candidates = human_strip_candidates(offcut_plan, Options(kerf=3))
+    assert candidates
+    assert all(
+        not validate_solution(candidate, offcut_plan, Options(kerf=3)) for candidate in candidates
+    )
+    assert any(candidate.parts_placed == len(plan.instances) for candidate in candidates)
 
-    assert human_strip_candidates(plan, Options(first_cut="horizontal")) == ()
+
+@pytest.mark.parametrize("first_cut", ["horizontal", "vertical"])
+@pytest.mark.parametrize("grain", ["length", "width"])
+def test_human_strips_obey_fixed_two_stage_direction_and_grain(first_cut, grain) -> None:
+    plan = _plan()
+    instances = tuple(replace(part, grain=grain) for part in plan.instances)
+    plan = replace(plan, instances=instances, by_material={"m": instances})
+    options = Options(kerf=3, cut_stages=2, first_cut=first_cut)
+    candidates = human_strip_candidates(plan, options)
+    assert candidates
+    assert all(not validate_solution(candidate, plan, options) for candidate in candidates)
+    assert all(
+        supports_stages(sheet, options) for candidate in candidates for sheet in candidate.sheets
+    )
+    assert any(candidate.parts_placed == len(instances) for candidate in candidates)
 
 
 @pytest.mark.parametrize("compare_settings,expected_calls", [(True, 6), (False, 1)])
@@ -198,6 +227,8 @@ def test_staging_check_rejects_three_stage_layout_for_two_stage_settings() -> No
 
 def test_consolidation_aligns_offset_rows_then_closes_their_vertical_gap() -> None:
     plan = _plan(stock_length=600, stock_width=400)
+    instances = tuple(replace(part, grain="length") for part in plan.instances)
+    plan = replace(plan, instances=instances, by_material={"m": instances})
     placements = tuple(
         Placement(part, x, y, 200, 100, False)
         for part, (x, y) in zip(
@@ -218,6 +249,49 @@ def test_consolidation_aligns_offset_rows_then_closes_their_vertical_gap() -> No
     ]
 
 
+@pytest.mark.parametrize("first_cut", ["any", "horizontal", "vertical"])
+@pytest.mark.parametrize("offcut", [False, True])
+def test_consolidation_regroups_scattered_narrow_parts_on_their_original_sheet(first_cut, offcut):
+    panels = tuple(PartInstance("panels", i, 0, 1, "panel", "m", 200, 300) for i in range(4))
+    strips = tuple(PartInstance("trays", i, 0, 2, "strip", "m", 100, 40) for i in range(4))
+    instances = panels + strips
+    stock = Stock(
+        id="s",
+        material="m",
+        length=812,
+        width=450,
+        thickness=18,
+        quantity=1,
+        is_offcut=offcut,
+    )
+    alternate = stock.model_copy(update={"id": "other", "length": 900})
+    plan = Plan(
+        instances, {"s": stock, "other": alternate}, {"m": instances}, {"m": [stock, alternate]}
+    )
+    placements = tuple(
+        Placement(part, i * 203, 0, 200, 300, False) for i, part in enumerate(panels)
+    ) + tuple(Placement(part, i * 203, 303, 40, 100, True) for i, part in enumerate(strips))
+    original = Solution("test", (Sheet("s", 0, 812, 450, placements),), ())
+    options = Options(kerf=3, cut_stages=2, first_cut=first_cut)
+
+    result = consolidate(original, plan, options)
+
+    assert not validate_solution(result, plan, options)
+    assert supports_stages(result.sheets[0], options)
+    assert result.stats() == original.stats()
+    assert result.sheets[0].stock_id == "s"
+    assert {id(p.instance) for p in result.sheets[0].placements} == {id(p) for p in instances}
+    before = estimate_manual_cut_metrics(original.sheets, kerf=3)
+    after = estimate_manual_cut_metrics(result.sheets, kerf=3)
+    assert after.cuts <= before.cuts
+    assert after.job_settings <= before.job_settings
+    if first_cut != "vertical":
+        assert after.cuts < before.cuts
+        assert len(leftovers(result.sheets, options).regions) < len(
+            leftovers(original.sheets, options).regions
+        )
+
+
 def test_substantial_leftovers_use_a_visible_default_or_explicit_minimum() -> None:
     narrow = Region(0, 0, 500, 50)
     intermediate = Region(0, 0, 500, 80)
@@ -228,3 +302,45 @@ def test_substantial_leftovers_use_a_visible_default_or_explicit_minimum() -> No
         intermediate,
         substantial,
     )
+
+
+def test_aligned_strip_candidate_respects_obstacles_and_needs_a_third_stage():
+    placements = []
+    for x in (1465, 1758, 2051, 2344):
+        for y in (0, 524):
+            width = 80 if x == 2344 else 290
+            part = PartInstance("normal", 0, 0, 1, "panel", "m", 521, width, grain="width")
+            placements.append(Placement(part, x, y, width, 521, True))
+    for y, height in ((0, 510), (513, 521)):
+        part = PartInstance("normal", 0, 0, 1, "panel", "m", height, 290, grain="width")
+        placements.append(Placement(part, 0, y, 290, height, True))
+    for x in (293, 586, 879, 1172):
+        panel = PartInstance("deep", 0, 0, 2, "deep", "m", 721, 290, grain="width")
+        strip = PartInstance("tray", 0, 0, 3, "strip", "m", 490, 80, grain="width")
+        placements.extend(
+            (
+                Placement(panel, x, 0, 290, 721, True),
+                Placement(strip, x, 724, 80, 490, True),
+            )
+        )
+    stock = Stock(id="s", material="m", length=2480, width=1230, thickness=15, quantity=1)
+    instances = tuple(p.instance for p in placements)
+    plan = Plan(instances, {"s": stock}, {"m": instances}, {"m": [stock]})
+    original = Solution("test", (Sheet("s", 0, 2480, 1230, tuple(placements)),), ())
+    options = Options(kerf=3, cut_stages=3, first_cut="vertical")
+
+    result = replace(original, sheets=(_compact_aligned(original.sheets[0], "x", options),))
+
+    assert not validate_solution(result, plan, options)
+    assert supports_stages(result.sheets[0], options)
+    strips = sorted(p.x for p in result.sheets[0].placements if p.instance.assembly_id == "tray")
+    assert strips == [293, 376, 459, 542]
+    assert (
+        estimate_manual_cut_metrics(result.sheets, kerf=3).cuts
+        < estimate_manual_cut_metrics(original.sheets, kerf=3).cuts
+    )
+    two_stage = options.model_copy(update={"cut_stages": 2})
+    assert not supports_stages(result.sheets[0], two_stage)
+    constrained = consolidate(original, plan, two_stage)
+    assert supports_stages(constrained.sheets[0], two_stage)
+    assert constrained == original

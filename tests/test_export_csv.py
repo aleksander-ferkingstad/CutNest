@@ -8,6 +8,8 @@ from pathlib import Path
 from cutnest.expand import expand
 from cutnest.export.csv import COLUMNS, write_csv
 from cutnest.loader import load_project
+from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
+from cutnest.render.pdf import render_figures
 from tests.conftest import NaiveStrategy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -159,6 +161,24 @@ def test_write_csv_rows_ordered_top_down_left_to_right(tmp_path: Path) -> None:
         assert coords == sorted(coords), f"sheet {sheet_key} not sorted by (y, x)"
 
 
+def test_multi_stock_plan_numbers_match_drawings_and_setting_references(tmp_path: Path) -> None:
+    project = load_project(SAMPLE_CUTLIST)
+    solution = NaiveStrategy().solve(expand(project), project.options)
+    assert len({sheet.stock_id for sheet in solution.sheets}) > 1
+    _, rows = _read(write_csv(solution, project, tmp_path / "cuts.csv"))
+    figures = render_figures(solution, project, include_summary=False)
+    for number, (sheet, figure) in enumerate(zip(solution.sheets, figures, strict=True), start=1):
+        matching = [row for row in rows if row["plan_sheet"] == str(number)]
+        assert len(matching) == len(sheet.placements)
+        assert all(row["stock"] == sheet.stock_id for row in matching)
+        assert all(row["sheet"] == str(sheet.index + 1) for row in matching)
+        assert f"sheet {number} of {len(solution.sheets)}" in figure._suptitle.get_text()
+    work = estimate_manual_cut_metrics(solution.sheets, kerf=project.options.kerf)
+    references = [ref for batch in work.setting_batches for ref in batch.sheets]
+    assert len({ref.stock_id for ref in references}) > 1
+    assert all(solution.sheets[ref.index - 1].stock_id == ref.stock_id for ref in references)
+
+
 def test_write_csv_creates_parent_directory(tmp_path: Path) -> None:
     project = load_project(SAMPLE_CUTLIST)
     solution = NaiveStrategy().solve(expand(project), project.options)
@@ -188,4 +208,5 @@ def test_columns_contract_is_stable() -> None:
         "native_length_mm",
         "native_width_mm",
         "grain",
+        "plan_sheet",
     )

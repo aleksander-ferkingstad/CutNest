@@ -405,6 +405,39 @@ parts = [{ name = "s", length = 600, width = 300, quantity = 2, stock = "p" }]
 """
 
 
+def test_project_file_controls_are_at_top_and_options_start_collapsed(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+    monkeypatch.chdir(tmp_path)
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    expected = ["Upload a TOML project", "Save to (absolute path)", "Save", "Units", "View"]
+
+    def control_order():
+        return [element.label for element in at if getattr(element, "label", None) in expected]
+
+    assert control_order() == expected
+    assert any(expander.label == "Solver options" for expander in at.expander)
+    assert all(not expander.proto.expanded for expander in at.expander)
+    at.session_state["view"] = "📊 Results"
+    at.run()
+    assert control_order() == expected
+    assert not at.exception
+
+
+def test_online_project_copy_updates_without_exposing_a_server_path(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["app.py", "--online"])
+    monkeypatch.chdir(tmp_path)
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    assert not any(widget.label == "Save to (absolute path)" for widget in at.text_input)
+    at.number_input(key="opt_trim_edge").set_value(8.0).run()
+    assert tomllib.loads(at.session_state["_browser_text"])["options"]["trim_edge"] == 8
+    assert at.session_state["toml_path"] is None
+    assert not at.exception
+
+
 def test_auto_save_opens_without_rewrite_then_saves_edits(tmp_path):
     """Launching with a path must not rewrite the file on open, but must
     auto-save once the user edits something."""
@@ -428,9 +461,7 @@ def test_auto_save_opens_without_rewrite_then_saves_edits(tmp_path):
         sys.argv = saved
 
 
-def test_open_project_auto_saves_each_edit_to_selected_file(tmp_path, monkeypatch):
-    import json
-    import subprocess
+def test_uploaded_project_auto_saves_each_edit_after_first_save(tmp_path, monkeypatch):
     import sys
 
     monkeypatch.setattr(sys, "argv", ["app.py"])
@@ -438,17 +469,15 @@ def test_open_project_auto_saves_each_edit_to_selected_file(tmp_path, monkeypatc
     target = tmp_path / "project.toml"
     original = _MM_PROJECT + "\n# keep this comment\n"
     target.write_text(original)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps(str(target))),
-    )
     at = AppTest.from_file(APP, default_timeout=90).run()
-    next(button for button in at.button if button.label == "Open project").click().run()
-
-    assert at.session_state["toml_path"] == target
+    assert not any(button.label == "Open project" for button in at.button)
+    _upload(at, original, "project.toml")
+    assert at.session_state["toml_path"] is None
     assert target.read_text() == original
     _set_cell(at, "g_stock", 0, "length", 2500.0)
+    assert target.read_text() == original
+    _save_project(at, target)
+    assert at.session_state["toml_path"] == target
     assert tomllib.loads(target.read_text())["stock"]["ply"]["length"] == 2500
     _set_cell(at, "g_parts__a", 0, "length", "650")
     assert tomllib.loads(target.read_text())["assembly"]["a"]["parts"][0]["length"] == 650
@@ -458,33 +487,27 @@ def test_open_project_auto_saves_each_edit_to_selected_file(tmp_path, monkeypatc
     assert not at.exception
 
 
-def test_open_project_from_results_starts_editing_selected_file(tmp_path, monkeypatch):
-    import json
-    import subprocess
+def test_upload_from_results_requires_explicit_save_before_writing(tmp_path, monkeypatch):
     import sys
 
     monkeypatch.setattr(sys, "argv", ["app.py"])
     monkeypatch.chdir(tmp_path)
     target = tmp_path / "project.toml"
     target.write_text(_MM_PROJECT)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps(str(target))),
-    )
     at = AppTest.from_file(APP, default_timeout=90).run()
     at.session_state["view"] = "📊 Results"
     at.run()
-    next(button for button in at.button if button.label == "Open project").click().run()
+    _upload(at, _MM_PROJECT, "project.toml")
     assert at.session_state["view"] == "📐 Setup"
+    assert at.session_state["toml_path"] is None
     _set_cell(at, "g_stock", 0, "length", 2500.0)
+    assert target.read_text() == _MM_PROJECT
+    _save_project(at, target)
     assert tomllib.loads(target.read_text())["stock"]["ply"]["length"] == 2500
     assert not at.exception
 
 
-def test_open_project_switches_save_target_and_detects_external_edits(tmp_path, monkeypatch):
-    import json
-    import subprocess
+def test_upload_resets_save_target_and_detects_external_edits_after_saving(tmp_path, monkeypatch):
     import sys
 
     monkeypatch.setattr(sys, "argv", ["app.py"])
@@ -493,22 +516,20 @@ def test_open_project_switches_save_target_and_detects_external_edits(tmp_path, 
     second = tmp_path / "second.toml"
     first.write_text(_MM_PROJECT)
     second.write_text(_MM_PROJECT.replace('name = "t"', 'name = "second"'))
-    selections = iter([first, second])
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(
-            args, 0, json.dumps(str(next(selections)))
-        ),
-    )
     at = AppTest.from_file(APP, default_timeout=90).run()
-    next(button for button in at.button if button.label == "Open project").click().run()
+    _upload(at, first.read_text(), "first.toml")
+    _save_project(at, first)
     _set_cell(at, "g_stock", 0, "length", 2500.0)
     first_saved = first.read_text()
 
-    next(button for button in at.button if button.label == "Open project").click().run()
+    second_source = second.read_text()
+    _upload(at, second_source, "second.toml")
+    assert at.session_state["toml_path"] is None
+    assert at.text_input(key="save_path").value == ""
     _set_cell(at, "g_stock", 0, "length", 2600.0)
     assert first.read_text() == first_saved
+    assert second.read_text() == second_source
+    _save_project(at, second)
     assert tomllib.loads(second.read_text())["stock"]["ply"]["length"] == 2600
 
     external = second.read_text() + "\n# edited elsewhere\n"
@@ -633,12 +654,11 @@ def test_dropped_file_requires_explicit_save_location(tmp_path, monkeypatch):
     assert at.session_state["toml_path"] is None
     _set_cell(at, "g_stock", 0, "length", 2500.0)
     assert not target.exists()
-    next(widget for widget in at.text_input if widget.label == "Save to (absolute path)").set_value(
-        str(target)
-    ).run()
-    next(button for button in at.button if button.label == "Set save location").click().run()
+    _save_project(at, target)
     assert target.exists()
     assert "2500" in target.read_text()
+    _set_cell(at, "g_stock", 0, "length", 2600.0)
+    assert tomllib.loads(target.read_text())["stock"]["ply"]["length"] == 2600
     assert not at.exception
 
 
@@ -650,10 +670,7 @@ def test_upload_can_save_to_original_without_losing_comments(tmp_path, monkeypat
     at = AppTest.from_file(APP, default_timeout=90).run()
     _upload(at, source, "source.toml")
     at.number_input(key="opt_trim_edge").set_value(8.0).run()
-    next(widget for widget in at.text_input if widget.label == "Save to (absolute path)").set_value(
-        str(target)
-    ).run()
-    next(button for button in at.button if button.label == "Set save location").click().run()
+    _save_project(at, target)
     assert "# original comment" in target.read_text()
     assert tomllib.loads(target.read_text())["options"]["trim_edge"] == 8
     assert tomllib.loads(target.read_text())["assembly"]["a"]["parts"][0]["id"] == 7
@@ -666,12 +683,19 @@ def test_upload_does_not_overwrite_different_existing_project(tmp_path, monkeypa
     target.write_text("# another project\n")
     at = AppTest.from_file(APP, default_timeout=90).run()
     _upload(at, _MM_PROJECT)
-    next(widget for widget in at.text_input if widget.label == "Save to (absolute path)").set_value(
-        str(target)
-    ).run()
-    next(button for button in at.button if button.label == "Set save location").click().run()
+    _save_project(at, target)
     assert target.read_text() == "# another project\n"
     assert any("already exists and differs" in error.value for error in at.error)
+    assert at.session_state["toml_path"] is None
+
+
+def test_save_without_a_path_reports_an_error_and_does_not_enable_auto_save(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    next(button for button in at.button if button.label == "Save").click().run()
+    assert at.error
+    assert at.session_state["toml_path"] is None
+    assert not at.exception
 
 
 # --- first-cut + edge-banding ----------------------------------------------
@@ -744,6 +768,11 @@ respect_grain = true
 def _upload(at, text, name="p.toml"):
     at.file_uploader[0].upload(name, text.encode(), "application/toml")
     at.run()
+
+
+def _save_project(at, path):
+    at.text_input(key="save_path").set_value(str(path)).run()
+    next(button for button in at.button if button.label == "Save").click().run()
 
 
 def test_legacy_assembly_material_moves_to_part_dropdowns(tmp_path, monkeypatch):

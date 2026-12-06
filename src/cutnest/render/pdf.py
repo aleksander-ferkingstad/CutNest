@@ -195,6 +195,7 @@ def render_figures(
             letter_map=letter_map,
             prototype_ids=prototype_ids,
             total_sheets=total_sheets,
+            sheet_number=sheet_index + 1,
             for_screen=for_screen,
             setting_count=(
                 cut_metrics.sheet_settings[sheet_index] if cut_metrics is not None else None
@@ -233,6 +234,7 @@ def _draw_sheet(
     letter_map: dict[str, str] | None = None,
     prototype_ids: frozenset[str] = frozenset(),
     total_sheets: int | None = None,
+    sheet_number: int | None = None,
     for_screen: bool = False,
     setting_count: int | None = None,
     show_manual_metrics: bool = True,
@@ -326,9 +328,8 @@ def _draw_sheet(
     # that would look fat at 1:9 scale. This also subsumes the old
     # per-placement kerf bands: every saw pass shows up here, including
     # the cuts around isolated parts that the per-placement bands missed.
-    # Numbering is intentionally omitted; cut order is intuitive enough
-    # and per-cut markers collide when adjacent cuts sit kerf-apart. The
-    # total count goes in the footer as a complexity indicator.
+    # The recovered tree is not a verified workshop sequence. Per-cut markers
+    # also collide when adjacent cuts sit kerf-apart.
     # A free (CNC / water / laser) layout is not cut with guillotine passes, so
     # we draw no cut strips and omit the cut count — even when the packing
     # happens to be guillotine-decomposable (uniform rectangular parts often
@@ -360,6 +361,7 @@ def _draw_sheet(
             cut_count=cut_count,
             setting_count=setting_count,
             total_sheets=total_sheets,
+            sheet_number=sheet_number,
         )
 
 
@@ -375,16 +377,18 @@ def _draw_sheet_annotations(
     cut_count: int | None,
     total_sheets: int | None,
     setting_count: int | None = None,
+    sheet_number: int | None = None,
 ) -> None:
     """Title (top) and stats footer (bottom) for a printed sheet page."""
     # "sheet N of M" gives the cutter immediate context: which page
     # of the job they're holding, how many to go. Falls back to bare
     # "sheet N" when the total isn't known (e.g. someone calling
     # `_draw_sheet` directly in a test).
+    number = sheet_number if sheet_number is not None else sheet.index + 1
     if total_sheets is not None:
-        sheet_label = f"sheet {sheet.index + 1} of {total_sheets}"
+        sheet_label = f"sheet {number} of {total_sheets}"
     else:
-        sheet_label = f"sheet {sheet.index + 1}"
+        sheet_label = f"sheet {number}"
     title = f"{project.project.name}  -  {sheet_label}  ({sheet.stock_id})"
     fig.suptitle(title, fontsize=14, y=0.965)
 
@@ -397,9 +401,9 @@ def _draw_sheet_annotations(
     if kerf > 0:
         extras.append(f"kerf {fmt_length(kerf, units)} {suffix}")
     extras_suffix = ("   |   " + "   |   ".join(extras)) if extras else ""
-    cuts_seg = f"{cut_count} cuts   |   " if cut_count is not None else ""
+    cuts_seg = f"{cut_count} inferred cuts   |   " if cut_count is not None else ""
     if setting_count is not None:
-        cuts_seg += f"{setting_count} settings on sheet   |   "
+        cuts_seg += f"{setting_count} inferred dimensions   |   "
     footer = (
         f"{fmt_length(nominal_l, units)} x {fmt_length(nominal_w, units)} {suffix}{extras_suffix}"
         "   |   "
@@ -662,8 +666,9 @@ def _draw_summary(
                 cut_metrics = None
         if cut_metrics is not None:
             lines += [
-                f"Manual settings: {cut_metrics.job_settings} unique job-wide",
-                f"Saw passes:      {cut_metrics.cuts}",
+                f"Inferred dimensions: {cut_metrics.job_settings} distinct job-wide "
+                "(not tool adjustments)",
+                f"Inferred cuts:       {cut_metrics.cuts} (not a verified cutting sequence)",
             ]
     if stats.get("total_cost") is not None:
         stock_cost = stats["total_cost"]
@@ -737,8 +742,9 @@ def _draw_summary(
         # Right-align dimensions in a fixed column so the eye can scan
         # for the biggest piece quickly; aspect ratio sits in its own
         # column on the right (1.0 = square, larger = more sliver-like).
+        sheet_numbers = {id(sheet): i for i, sheet in enumerate(solution.sheets, start=1)}
         for sheet, region in offcuts:
-            tag = f"sheet {sheet.index + 1} ({sheet.stock_id})"
+            tag = f"sheet {sheet_numbers[id(sheet)]} ({sheet.stock_id})"
             lines.append(
                 f"  {tag:<28}  {fmt_dims(region.length, region.width, units)}   "
                 f"ratio {region.aspect_ratio:>4.2f}"
@@ -894,7 +900,7 @@ def _draw_small_part_reference(project: Project, solution: Solution) -> list[Fig
     suffix = "in" if units == "inch" else "mm"
     letter_map = _assembly_letter_map(project)
     lines: list[str] = []
-    for sheet in solution.sheets:
+    for sheet_number, sheet in enumerate(solution.sheets, start=1):
         counts = Counter(
             (p.instance, p.length, p.width, p.rotated)
             for p in sheet.placements
@@ -902,7 +908,7 @@ def _draw_small_part_reference(project: Project, solution: Solution) -> list[Fig
         )
         for (instance, length, width, rotated), count in counts.items():
             reference = _format_setting_sheet(
-                ManualSettingSheet(sheet.index + 1, sheet.stock_id, (instance,) * count),
+                ManualSettingSheet(sheet_number, sheet.stock_id, (instance,) * count),
                 project,
                 letter_map,
             )

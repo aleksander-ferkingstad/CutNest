@@ -72,7 +72,7 @@ def estimate_manual_cut_metrics(sheets: Iterable[Sheet], *, kerf: float = 0.0) -
     ] = {}
     setting_uses: dict[tuple[Literal["x", "y"], float], int] = {}
 
-    for sheet in sheets:
+    for sheet_index, sheet in enumerate(sheets, start=1):
         tree = build_cut_tree(sheet)
         cuts += count_cuts(tree, kerf=kerf)
         placements_by_setting: dict[tuple[Literal["x", "y"], float], set[Placement]] = {}
@@ -80,7 +80,7 @@ def estimate_manual_cut_metrics(sheets: Iterable[Sheet], *, kerf: float = 0.0) -
         sheet_batches = set(placements_by_setting)
         sheet_settings.append(len(sheet_batches))
         job_batches.update(sheet_batches)
-        sheet_ref = (sheet.index + 1, sheet.stock_id)
+        sheet_ref = (sheet_index, sheet.stock_id)
         for batch in sheet_batches:
             batch_placements.setdefault(batch, {}).setdefault(sheet_ref, set()).update(
                 placements_by_setting[batch]

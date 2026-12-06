@@ -1009,3 +1009,171 @@ and saw passes**; the central challenge is generating useful alternatives.
   generated CSVs and AppTest export-coordinate checks provide the export
   verification instead. Temporary test servers were stopped. Original
   projects were not rewritten, and no commit or push was made.
+
+## P-22 — Three independent reviews of the fragmented drawer sheet
+
+- **Reproduced:** The supplied image matches kitchen-v2's 15 mm sheet 8 in
+  the captured three-stage repeatable-settings cohort: four 80 x 490 mm tray
+  sides occupy separate pockets beneath 721 mm drawer panels. Part outlines
+  were distinguished from inferred saw branches before judging cut counts.
+- **Matrix:** Captured 28 actual layouts: kitchen-v2 and multi-stock, two/three
+  stages, any/horizontal/vertical first cuts, repeatable settings on/off,
+  kitchen sheets/cost objectives, and the simplest-settings comparison.
+  Multi-stock was selected reproducibly with seed `20261206` from four existing
+  benchmark projects; this is a random benchmark choice, not a generated
+  random project. Unpriced multi-stock was not given invented cost data.
+- **Evidence:** Original TOML snapshots, hashes, exact layouts and inferred
+  branches, CSVs, PDFs, per-sheet PNGs and per-sheet metrics are retained in
+  session evidence under `p22-baseline`. Every layout passed identity/inventory,
+  bounds, clearance, grain and independent non-exact staging checks.
+- **Three independent verdicts:** All **not satisfied**. Reviewers inspected
+  19, 15 and 17 actual sheet images respectively, across both projects and
+  settings. Consensus: scattered tray strips fragment the sheet, other drawer
+  layouts also need consolidation, and job-wide versus per-stock sheet numbers
+  are inconsistent between drawings and exports. Narrow labels need their
+  readable reference tables. No new geometry defect was established.
+- **Fourth-agent synthesis:** Prioritize the exact fragmented sheet, coherent
+  results across the option matrix, and consistent physical-sheet references.
+  Preserve strengths: material use, part accounting and visible bounded-search
+  trade-offs. Keep inferred-metric and workshop-safety caveats; physical cutting
+  trials and generated random fixtures are not acceptance requirements.
+
+## P-23 — Same-sheet repeat-strip alternatives; an insufficient first fix
+
+- **Tried:** Extend the existing strip generator to horizontal/vertical first
+  directions and two-stage layouts, with grain-safe coordinate transposition.
+  Reuse it to regroup the parts already assigned to each individual sheet,
+  including sheets from material pools and existing offcuts. No part moves to
+  another sheet, so prototype-front membership and inventory are preserved.
+- **Acceptance guard:** Compare job-wide inferred dimensions, not just a
+  sheet's isolated count. Reject more job settings or cuts, and validate all
+  geometry, clearance, grain and staging before accepting a rearrangement.
+- **Paired result:** On the exact captured two-stage vertical kitchen layout,
+  settings dropped 53 to 37 and cuts 131 to 121, without changing 102 parts,
+  10 sheets, cost 17,238 or 74.6945% yield. Other directions improved less.
+- **Not enough:** The user's exact three-stage sheet 8 remained visually
+  unchanged. Whole-sheet equal-width shelves could not fit those particular
+  panel and tray dimensions better; closing projection-band gaps could not
+  move the tray strips across former columns. This pass was not treated as
+  successful just because another cohort's aggregate score improved.
+
+## P-24 — Obstacle-aware grouping and consistent plan references
+
+- **Used the synthesis:** Add compaction of equal-height/width aligned groups
+  inside free intervals computed around stationary parts, including kerf and
+  spacing. This allows the four tray sides to share a contiguous lower region
+  without crossing adjacent normal drawer panels. Independent staging rejects
+  regrouping that would require an extra subdivision beyond the chosen limit.
+  Grain locks and exact part identities remain unchanged.
+- **Exact image correction:** In the reproduced three-stage cohort, tray sides
+  now group at x = 293, 376, 459 and 542 mm instead of x = 293, 586, 879 and
+  1172 mm. The group requires a third main stage; it is not silently substituted
+  into a two-stage-only plan. Isolated inferred settings can differ from their
+  job-wide reuse, so an isolated sheet need not receive the same rearrangement.
+- **Paired matrix:** All 28 captured layouts retain their material use, costs,
+  part counts and yield; none increases job-wide settings or cuts. Kitchen
+  two-stage-any repeatable: 45/128 settings/cuts to 42/124. Two-stage-vertical:
+  53/131 to 37/121. The exact three-stage-any cohort: 45/134 to 43/130, with
+  raw leftovers 42 to 38. The captured simplest cohort: 44/128 to 42/126.
+  Multi-stock improves or retains its settings/cuts, including 12/37 to 9/36
+  in a three-stage raw cohort. Already coherent 5/36 cohorts stay unchanged.
+- **References:** PDF titles, GUI/repeat references, small-part pages and DXF
+  filenames now use the job-wide physical-sheet number. CSV appends
+  `plan_sheet` for the same reference, preserving the existing per-stock
+  `sheet` column and earlier column positions for compatibility. The distinction
+  is documented instead of silently changing the legacy CSV field.
+- **Performance:** Track the job's setting-use counts incrementally and retain
+  the selected sheet score, rather than rebuilding every other sheet's tree
+  for each candidate. The bounded search still does not prove optimality.
+- **Verification/re-review:** Focused obstacle, stage, grain, offcut, material
+  pool and multi-stock reference tests were added. Fresh complete optimizer
+  runs, final independent re-reviews and validation results follow below;
+  acceptance is not claimed merely from the paired improvements.
+- **Fresh matrix:** All 15 kitchen variants place 102 parts on 10 sheets,
+  costing 17,238 at 74.6945% yield. Estimated settings range 37-54 and cuts
+  121-131. The sampled simplest plan selects two stages / vertical, with
+  37 settings, 121 cuts and 29 raw leftovers. All 13 multi-stock variants
+  retain 30 parts / 6 sheets / 69.8737% yield; its sampled simplest plan
+  selects two stages / any, with 5 settings and 36 cuts. Multi-stock is
+  unpriced, so no cost improvement is claimed.
+- **Fresh trade-offs, not universal improvement:** The no-increase guarantee
+  above applies to refinement of each fixed input layout. Independent reviewer
+  2 found three fresh-run trade-offs against the corresponding baseline:
+  kitchen two-stage-any repeat-on has 45 to 46 settings but 128 to 127 cuts;
+  three-stage-horizontal repeat-off has 48 to 50 settings but 132 to 131 cuts;
+  three-stage-any cost has 46 to 43 settings but 128 to 129 cuts. Residual
+  mixed bands in some repeat-off/cost plans remain practical compromises.
+- **Runtime:** Captured fresh simplest searches took 71.20 s for kitchen-v2
+  and 24.85 s for multi-stock. These are slower than earlier passes; neither
+  improved layout scores nor bounded call counts justify a speed claim.
+- **Validation before caching:** All 439 tests, including slow tests, passed
+  in 567.13 s. All 18 benchmarks passed. Descriptive largest-offcut warnings
+  were reported for with-oversize (-20.2%) and workshop (-40.0%); preserving
+  yield and effort does not guarantee that every largest rectangle increases.
+
+## P-25 — Bounded reuse of immutable cut trees
+
+- **Performance evidence:** Profiling found repeated recovery of the same
+  cut tree for validation, effort ranking and leftovers. Retain at most 128
+  recovered trees. Keys include placement identities as well as immutable
+  sheet values, preventing equal-looking independent plans from receiving
+  another plan's part objects. No packing, staging or ranking rule changes.
+- **Identity regression:** Added an equal-geometry/different-object case that
+  requires recovered leaves to reference the current input placements.
+  All 74 focused cut-tree, metric and regrouping tests passed.
+- **Exact output check:** Replayed all 28 original P-22 layouts with caching;
+  every resulting solution was exactly equal to its reviewed P-24 capture,
+  with valid instance accounting and geometry. The batch took 16.24 s.
+- **Measured overhead:** Alternating uncached/cached refinement of the same
+  captured three-stage kitchen layout took 0.570/0.383 s and 0.621/0.431 s
+  respectively (CPU: 0.486/0.320 s and 0.514/0.329 s). This demonstrates
+  reduced recovery overhead, not faster physical cutting or guaranteed
+  end-to-end search latency. A separate fresh kitchen comparison retained
+  37 settings / 121 cuts but took 190.99 s under concurrent work; caching
+  does not resolve the longer settings-comparison runtime.
+- **Post-cache validation:** All 440 tests, including slow tests, passed in
+  303.38 s. All 18 benchmarks passed; largest-offcut changes remain descriptive,
+  including workshop's -40.0%. Lint, formatting, modified-source type checks
+  and whitespace checks passed. Original kitchen-v2 and multi-stock input
+  hashes remained unchanged.
+
+## P-26 — Qualify printed metric proxies where they appear
+
+- **Independent re-review:** Reviewers 1 and 2 were satisfied overall; reviewer
+  3 accepted the optimization but retained one reporting blocker. They inspected
+  16, 17 and 17 improved sheet images respectively, plus actual printed
+  supplements. All three independently checked the 56 paired/fresh layout and
+  CSV outputs. These checks do not certify a workshop sequence, grain/prototype
+  behavior absent from these fixtures, or physical tool adjustments.
+- **Fourth-agent synthesis:** Preserve the accepted geometry, consistent sheet
+  references and readable narrow-part tables. The sole required correction is
+  local qualification of PDF summary/footer counts: detached pages must not
+  imply verified saw passes or actual tool settings. Fresh-run trade-offs and
+  slower settings-comparison timings remain disclosed.
+- **Tried:** Printed sheet footers now say *inferred cuts* and *inferred
+  dimensions*. The summary labels distinct job-wide inferred dimensions as
+  *not tool adjustments*, and inferred cuts as *not a verified cutting
+  sequence*. Counts, geometry, ordering and the detailed inference warnings
+  remain unchanged.
+- **Focused final validation:** All 43 rendering/CSV/DXF tests passed in
+  97.66 s after the wording correction. The existing printed-page test now
+  requires the local proxy qualifications. Lint, formatting and renderer type
+  checks passed.
+- **Final exports:** Regenerated all 28 fresh-case PDFs from the captured
+  P-24 solutions without re-solving. Every CSV remained byte-identical to its
+  P-24 export; geometry and counts are unchanged. Representative summary and
+  sheet proxy-label bounds were checked against page width. Final kitchen-v2
+  and multi-stock simplest PDFs are surfaced with this conversation.
+- **Final independent acceptance:** Reviewer 3 inspected nine supplied
+  exact-source printed-page renders across kitchen-v2 three-stage/simplest and
+  multi-stock, confirmed the local labels and retained small-part/reference
+  warnings, and returned **satisfied; no remaining blockers**. Reviewers 1 and
+  2's accepted physical layouts are unchanged. The fourth agent's final
+  synthesis confirmed **all three genuinely satisfied**, with no blockers.
+- **Decision and remaining limits:** Accept this bounded refinement. Prefer
+  the demonstrated coherent simplest/repeat-on cutlists for workshop use,
+  while retaining constrained alternatives. Fresh-run effort trade-offs,
+  residual mixed bands and 71-191 s kitchen comparison latency are explicit,
+  not hidden behind utilization. Inferred metrics are not physical cutting
+  times, actual adjustment counts, an executable saw order or proof of global
+  optimality. Original projects were preserved; no commit or push was made.

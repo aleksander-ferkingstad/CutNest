@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -712,8 +710,6 @@ def _render_setup() -> None:
             add_label="+ Add param",
         )
 
-    save_status = st.container()
-
     _render_options(suf)
 
     st.subheader("Stock")
@@ -764,12 +760,6 @@ def _render_setup() -> None:
         )
 
     _render_assemblies(suf, materials)
-
-    with save_status:
-        try:
-            _auto_save(raw_to_toml(_assemble_raw()))
-        except (TypeError, ValueError, TOMLKitError) as e:
-            st.error(f"Auto-save unavailable: {e}")
 
 
 def _render_purchase_sheets(materials: dict[str, str], suf: str) -> None:
@@ -944,7 +934,7 @@ def _render_banding(suf: str) -> None:
 
 
 def _render_options(suf: str) -> None:
-    with st.expander("Solver options", expanded=True):
+    with st.expander("Solver options"):
         c1, c2 = st.columns(2)
         with c1:
             st.selectbox(
@@ -1418,7 +1408,7 @@ def _auto_save(toml_text: str) -> None:
     if path is None:
         if ss.get("_upload_source") is not None and ss.get("_upload_state") is None:
             ss._upload_state = tomllib.loads(toml_text)
-        status = "Not auto-saving — choose a save location or download a copy."
+        status = "Not auto-saving — choose a path and click Save."
     elif ss.get("_saved_hash") is None:
         try:
             source = path.read_text(encoding="utf-8") if path.exists() else None
@@ -1463,23 +1453,28 @@ def _auto_save(toml_text: str) -> None:
 
 
 def _save_controls(toml_text: str, *, status: str) -> None:
-    """Status line plus an expander to retarget the save location / download."""
+    """Choose a destination and save once to enable automatic subsequent saves."""
     ss = st.session_state
     if status.startswith("⚠️"):
         st.error(status)
     else:
         st.caption(status)
-    with st.expander("Change save location · download a copy"):
+    with st.container():
         current = str(ss.get("toml_path") or "")
-        new = st.text_input(
+        ss.setdefault("save_path", current)
+        location, action = st.columns([4, 1], vertical_alignment="bottom")
+        new = location.text_input(
             "Save to (absolute path)",
-            value=current,
+            key="save_path",
             placeholder=str(Path.cwd() / "cutlist.toml"),
-            help="Edits are written here automatically.",
+            help="Choose a .toml file on the machine running CutNest. Click Save once; "
+            "later edits are saved here automatically.",
         )
-        if st.button("Set save location") and new.strip():
+        if action.button("Save", width="stretch", help="Save to this path and enable auto-save."):
             p = Path(new).expanduser()
-            if not p.is_absolute() or not p.parent.is_dir() or p.suffix.lower() != ".toml":
+            if not new.strip():
+                st.error("Choose an absolute .toml save path.")
+            elif not p.is_absolute() or not p.parent.is_dir() or p.suffix.lower() != ".toml":
                 st.error("Enter an absolute .toml path inside an existing folder.")
             else:
                 try:
@@ -1584,6 +1579,7 @@ def _handle_upload() -> None:
         _load_raw_into_state(tomllib.loads(source))
         ss._loaded_file_id = uploaded.file_id
         ss.toml_path = None
+        ss.save_path = ""
         ss.pop("_saved_hash", None)
         ss.pop("_opened_disk_hash", None)
         ss._upload_source = source
@@ -1592,54 +1588,14 @@ def _handle_upload() -> None:
         ss.result = None
         ss.result_error = None
         ss.pending_solve = False
-        st.info("Uploaded projects need a save location, or can be downloaded as a copy.")
+        st.info("Choose a save path and click Save to enable auto-save for this uploaded project.")
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         st.error(f"Could not read TOML: {e}")
 
 
-def _open_local_project() -> None:
-    """Choose a project on the machine running CutNest and save edits in place."""
-    ss = st.session_state
-    if not st.button("Open project", help="Choose a local TOML file to edit and auto-save."):
-        return
-    initial = ss.toml_path.parent if ss.toml_path else Path.cwd()
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "cutnest.gui.file_picker", str(initial)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        selected = json.loads(result.stdout)
-        if not selected:
-            return
-        path = Path(selected).resolve()
-        source = path.read_text(encoding="utf-8")
-        raw = tomllib.loads(source)
-        _load_raw_into_state(raw)
-        ss.toml_path = path
-        ss.pop("_saved_hash", None)
-        ss.pop("_upload_source", None)
-        ss.pop("_upload_state", None)
-        ss._opened_disk_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
-        ss.view = SETUP_VIEW
-        ss.result = None
-        ss.result_error = None
-        ss.pending_solve = False
-        st.rerun()
-    except subprocess.CalledProcessError as e:
-        st.error(f"Could not open the native file picker: {e.stderr.strip()}")
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, json.JSONDecodeError) as e:
-        st.error(f"Could not open project: {e}")
-
-
 def _toolbar() -> bool:
-    """Render the upload row + a units / optimize row; return True if Optimize clicked."""
+    """Render the units / optimize row; return True if Optimize clicked."""
     ss = st.session_state
-    if not _online_mode():
-        _open_local_project()
-        with st.expander("Can't use the native file picker?"):
-            _handle_upload()
     units_col, run_col = st.columns([2, 3], vertical_alignment="bottom")
     with units_col:
         chosen = st.radio(
@@ -1729,7 +1685,6 @@ def _solve_with_status() -> None:
 
 def _render_results() -> None:
     ss = st.session_state
-    save_status = st.container()
     if ss.get("pending_solve"):
         _solve_with_status()
     if ss.get("result_error"):
@@ -1868,11 +1823,6 @@ def _render_results() -> None:
         _plan_grid(solution, project)
     else:
         st.info("Set up your project, then press **⚙ Optimize** — the plan appears here.")
-    with save_status:
-        try:
-            _auto_save(raw_to_toml(_assemble_raw()))
-        except (TypeError, ValueError, TOMLKitError) as e:
-            st.error(f"Auto-save unavailable: {e}")
 
 
 def _apply_settings() -> None:
@@ -1911,6 +1861,9 @@ def main() -> None:
     st.caption("Sheet cut-list optimizer — describe your stock and parts, get a cutting plan.")
 
     browser_picker = st.container() if _online_mode() else None
+    if browser_picker is None:
+        _handle_upload()
+    save_status = st.container()
     if _toolbar():  # Optimize pressed -> jump to Results and solve there
         ss.pending_solve = True
         ss.view = "📊 Results"
@@ -1930,6 +1883,11 @@ def main() -> None:
         _render_results()
     else:
         _render_setup()
+    with save_status:
+        try:
+            _auto_save(raw_to_toml(_assemble_raw()))
+        except (TypeError, ValueError, TOMLKitError) as e:
+            st.error(f"Auto-save unavailable: {e}")
     if browser_picker is not None:
         with browser_picker:
             _render_browser_picker()

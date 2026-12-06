@@ -64,9 +64,9 @@ Trials use the same prototype-first behavior as the final solve.
 `--csv PATH` writes a row-per-placement CSV alongside the PDF. Schema:
 
 ```
-sheet,stock,assembly,copy,part_id,part_name,x_mm,y_mm,length_mm,width_mm,rotated,native_length_mm,native_width_mm,grain
-1,plywood-18mm,80cm-cabinet,1,4,side panel,10,10,720,800,FALSE,720,800,
-1,plywood-18mm,80cm-cabinet,1,4,side panel,732,10,800,720,TRUE,720,800,
+sheet,stock,assembly,copy,part_id,part_name,x_mm,y_mm,length_mm,width_mm,rotated,native_length_mm,native_width_mm,grain,plan_sheet
+1,plywood-18mm,80cm-cabinet,1,4,side panel,10,10,720,800,FALSE,720,800,,1
+1,plywood-18mm,80cm-cabinet,1,4,side panel,732,10,800,720,TRUE,720,800,,1
 ...
 ```
 
@@ -74,6 +74,10 @@ Coordinates include the trim-edge offset so x/y are absolute on the nominal
 sheet (matching what the PDF prints). Rows are ordered `(stock, sheet, y, x)` for
 natural reading. Unplaced parts (if any) get tail rows with `sheet=unplaced` and
 empty position columns.
+The appended `plan_sheet` is the job-wide number matching GUI drawings, PDF
+pages, repeat references and DXF filenames. The existing `sheet` column retains
+its per-stock number for compatibility; use `plan_sheet` when locating a
+physical sheet in the plan. Both columns say `unplaced` for unplaced parts.
 
 ## Per-sheet DXF
 
@@ -83,6 +87,7 @@ toolpaths. PATH is treated as a directory by default and populated with
 `sheet-<N>-<stock>.dxf`; passing a `*.dxf` path instead uses its stem as a
 per-job filename prefix (e.g. `out/job.dxf` writes
 `out/job-sheet-1-plywood-18mm.dxf` and friends).
+`N` is the job-wide plan number, not a counter restarted for each stock.
 
 Layer convention (stable; one operation per layer for CAM mapping):
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import combinations
 
 from hypothesis import HealthCheck, given, settings
@@ -80,6 +81,19 @@ def test_empty_sheet_is_single_empty_leaf() -> None:
     tree = build_cut_tree(sheet)
     assert isinstance(tree, EmptyLeaf)
     assert tree.region == Region(0.0, 0.0, 1000.0, 600.0)
+
+
+def test_equal_geometry_from_another_plan_keeps_its_own_leaf_placements() -> None:
+    first = _make_sheet([_placement(0, 0, 0, 200, 100), _placement(1, 203, 0, 200, 100)])
+    second = replace(
+        first,
+        placements=tuple(replace(p, instance=replace(p.instance)) for p in first.placements),
+    )
+    assert first == second
+    build_cut_tree(first)
+    leaves = [leaf for leaf in iter_leaves(build_cut_tree(second)) if isinstance(leaf, PartLeaf)]
+    assert all(any(leaf.placement is p for p in second.placements) for leaf in leaves)
+    assert len(leaves) == len(second.placements)
 
 
 def test_single_part_exactly_filling_sheet_is_a_leaf() -> None:

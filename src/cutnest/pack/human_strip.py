@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from cutnest.expand import PartInstance, Plan
-from cutnest.model import Options, Stock
+from cutnest.model import Grain, Options, Stock
 from cutnest.pack.base import Placement, Sheet, Solution, lock_rotation
 
 _EPS = 1e-6
@@ -45,38 +45,99 @@ class _SheetRows:
 def human_strip_candidates(plan: Plan, options: Options) -> tuple[Solution, ...]:
     """Generate a small set of repeated-width strip layouts.
 
-    The prototype deliberately supports only one fresh sheet size per
-    material. It packs equal-width parts into lengthwise strips, then stacks
-    those strips across sheets. It does not replace the primary optimizer.
+    Supports one stock size per material, including a single existing offcut.
+    Equal-width strips obey the requested first direction in either two or
+    three stages. This supplements rather than replaces the primary optimizer.
     """
-    if (
-        options.cut_method != "guillotine"
-        or options.cut_stages != 3
-        or options.first_cut != "any"
-        or not plan.by_material
-    ):
+    if options.cut_method != "guillotine" or not plan.by_material:
         return ()
-    if any(
-        len(plan.stocks_by_material.get(material, ())) != 1
-        or plan.stocks_by_material[material][0].is_offcut
-        for material in plan.by_material
-    ):
+    if any(len(plan.stocks_by_material.get(material, ())) != 1 for material in plan.by_material):
         return ()
 
     candidates: list[Solution] = []
     seen: set[tuple[object, ...]] = set()
-    rotations = (False, True)
-    orientation_modes: list[tuple[float | None, bool]] = [(None, rotated) for rotated in rotations]
-    for dimension in _target_dimensions(plan):
-        orientation_modes.extend((dimension, rotated) for rotated in rotations)
-    for target_dimension, rotated in orientation_modes:
-        for row_order in _ROW_ORDERS:
-            candidate = _pack(plan, options, rotated, row_order, target_dimension)
-            signature = _signature(candidate)
-            if signature not in seen:
-                seen.add(signature)
-                candidates.append(candidate)
+    directions = (False, True) if options.first_cut == "any" else (options.first_cut == "vertical",)
+    for transposed in directions:
+        search_plan, originals = _transpose_plan(plan) if transposed else (plan, {})
+        rotations = (False, True)
+        orientation_modes: list[tuple[float | None, bool]] = [
+            (None, rotated) for rotated in rotations
+        ]
+        for dimension in _target_dimensions(search_plan):
+            orientation_modes.extend((dimension, rotated) for rotated in rotations)
+        for target_dimension, rotated in orientation_modes:
+            for row_order in _ROW_ORDERS:
+                candidate = _pack(search_plan, options, rotated, row_order, target_dimension)
+                if transposed:
+                    candidate = replace(
+                        candidate,
+                        sheets=tuple(
+                            replace(
+                                sheet,
+                                length=sheet.width,
+                                width=sheet.length,
+                                placements=tuple(
+                                    Placement(
+                                        originals[id(p.instance)],
+                                        p.y,
+                                        p.x,
+                                        p.width,
+                                        p.length,
+                                        p.rotated,
+                                    )
+                                    for p in sheet.placements
+                                ),
+                            )
+                            for sheet in candidate.sheets
+                        ),
+                        unplaced=tuple(originals[id(p)] for p in candidate.unplaced),
+                    )
+                signature = _signature(candidate)
+                if signature not in seen:
+                    seen.add(signature)
+                    candidates.append(candidate)
     return tuple(candidates)
+
+
+def _transpose_plan(plan: Plan) -> tuple[Plan, dict[int, PartInstance]]:
+    def grain(value: Grain | None) -> Grain:
+        return "width" if value in (None, "length") else "length"
+
+    instances = {
+        id(p): replace(
+            p,
+            length=p.width,
+            width=p.length,
+            grain=grain(p.grain) if p.grain is not None else None,
+        )
+        for p in plan.instances
+    }
+    stocks = {
+        key: stock.model_copy(
+            update={
+                "length": stock.width,
+                "width": stock.length,
+                "grain": grain(stock.grain),
+            }
+        )
+        for key, stock in plan.stocks.items()
+    }
+    return (
+        replace(
+            plan,
+            instances=tuple(instances[id(p)] for p in plan.instances),
+            stocks=stocks,
+            by_material={
+                material: tuple(instances[id(p)] for p in parts)
+                for material, parts in plan.by_material.items()
+            },
+            stocks_by_material={
+                material: [stocks[stock.id] for stock in entries]
+                for material, entries in plan.stocks_by_material.items()
+            },
+        ),
+        {id(instances[id(p)]): p for p in plan.instances},
+    )
 
 
 def _pack(

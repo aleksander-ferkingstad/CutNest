@@ -26,8 +26,9 @@ CutNest supports two cutting modes:
 The objective is to minimize **sheets used** or **stock cost**, selected by
 `[options].objective`. When stock is priced, the CLI also reports total and
 offcut-adjusted cost. Yield and reusable offcuts are descriptive metrics.
-The optional `prefer_fewer_cuts` setting uses job-wide repeat-stop setting
-counts, then saw-pass counts, as tie-breakers. See
+The optional `prefer_fewer_cuts` setting uses distinct job-wide inferred
+dimensions, then inferred cut counts, as tie-breakers. These are comparison
+proxies, not verified tool adjustments or a cutting sequence. See
 [manual cutting metrics](project-file.md#manual-cutting-metrics).
 
 ## 2. Pipeline
@@ -63,20 +64,28 @@ available inventory before purchase sheets and penalizes purchase copies.
 Offcuts are not duplicated. The wrapper maps resulting sheets back to the real
 stock IDs and records the shortfall in `Solution.extra_stock`.
 
-The outer consolidation wrapper closes gaps in independent rows/columns,
-checking composed axis passes. It validates geometry and exact instance
-accounting against the original plan, checks the requested non-exact staged
-decomposition, and rejects increased job-wide settings or cuts. It does not
-move parts between sheets or alter rotations, grain or inventory. Squared
+The outer consolidation wrapper closes gaps in independent rows/columns and
+regroups aligned parts around stationary obstacles. It also compares bounded
+repeat-width strip layouts for each existing sheet, including material pools
+and offcuts. Unconstrained parts may rotate; grain locks remain enforced.
+Geometry and exact instance accounting are validated against the original
+plan, and requested non-exact staging is checked independently. Neither
+job-wide estimated settings nor cuts may increase. Parts stay on their
+original sheets, preserving inventory and prototype-front membership. Squared
 recovered-leftover area breaks effort ties; utilization remains unchanged.
+Cut-tree recovery uses a bounded 128-entry cache to share work between
+validation, effort metrics and leftover extraction. Cache keys retain the
+current placements' identities, not just equal-looking geometry from another
+plan.
 
-The GUI's separate settings comparison runs at most 24 trials (four per
+The GUI's separate settings comparison runs at most 48 trials (eight per
 two/three-stage and permitted first-direction combination). It avoids nested
 settings sweeps while retaining opted-in repeat-first candidates and prototype
 constraints. Ranking is unplaced parts, extra stock, selected material
 objective, sheets, consumed usable area, settings, cuts, negative leftover
 concentration, then main stages. Consumed area preserves yield for multi-size
-stock; a baseline guard disallows more settings or cuts at equal material use.
+stock. Same-material alternatives are Pareto-filtered on settings and cuts;
+the GUI offers the fewest-settings and fewest-cuts trade-offs explicitly.
 The recommendation is not silently saved, and rejected staging checks retain
 the baseline with a visible warning.
 

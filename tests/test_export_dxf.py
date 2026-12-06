@@ -80,8 +80,8 @@ def test_write_dxf_filenames_include_sheet_number_and_stock(tmp_path: Path) -> N
 
     files = write_dxf(solution, project, tmp_path / "dxf")
 
-    for sheet, path in zip(solution.sheets, files, strict=True):
-        assert path.name == f"sheet-{sheet.index + 1}-{sheet.stock_id}.dxf"
+    for number, (sheet, path) in enumerate(zip(solution.sheets, files, strict=True), start=1):
+        assert path.name == f"sheet-{number}-{sheet.stock_id}.dxf"
 
 
 def test_write_dxf_defines_expected_layers(tmp_path: Path) -> None:
@@ -237,8 +237,8 @@ def test_write_dxf_dxf_suffix_path_uses_stem_as_prefix(tmp_path: Path) -> None:
     files = write_dxf(solution, project, tmp_path / "job.dxf")
 
     assert all(p.parent == tmp_path for p in files)
-    for sheet, path in zip(solution.sheets, files, strict=True):
-        assert path.name == f"job-sheet-{sheet.index + 1}-{sheet.stock_id}.dxf"
+    for number, (sheet, path) in enumerate(zip(solution.sheets, files, strict=True), start=1):
+        assert path.name == f"job-sheet-{number}-{sheet.stock_id}.dxf"
 
 
 def test_write_dxf_skips_unplaced_parts(tmp_path: Path) -> None:

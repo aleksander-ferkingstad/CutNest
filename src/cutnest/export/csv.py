@@ -44,6 +44,7 @@ def _columns(units: str) -> tuple[str, ...]:
         f"native_length_{s}",
         f"native_width_{s}",
         "grain",
+        "plan_sheet",
     )
 
 
@@ -98,7 +99,7 @@ def _instance_tail(inst: PartInstance, units: str) -> tuple[str, str, str, str, 
 
 
 def _iter_placed_rows(solution: Solution, units: str) -> Iterator[tuple[str, ...]]:
-    for sheet in solution.sheets:
+    for plan_sheet, sheet in enumerate(solution.sheets, start=1):
         trim = sheet.trim_edge
         # Sort placements top-down, left-to-right for natural reading.
         for placement in sorted(sheet.placements, key=lambda p: (p.y, p.x)):
@@ -121,6 +122,7 @@ def _iter_placed_rows(solution: Solution, units: str) -> Iterator[tuple[str, ...
                 native_l,
                 native_w,
                 grain,
+                str(plan_sheet),
             )
 
 
@@ -142,4 +144,5 @@ def _iter_unplaced_rows(solution: Solution, units: str) -> Iterator[tuple[str, .
             native_l,
             native_w,
             grain,
+            "unplaced",
         )

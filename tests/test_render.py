@@ -230,11 +230,14 @@ def test_draw_sheet_title_shows_sheet_n_of_m(tmp_path: Path) -> None:
     title = fig.get_suptitle()
     assert f"sheet 1 of {len(solution.sheets)}" in title
     assert solution.sheets[0].stock_id in title
-    assert any("settings on sheet" in text.get_text() for text in fig.texts)
+    assert any("inferred cuts" in text.get_text() for text in fig.texts)
+    assert any("inferred dimensions" in text.get_text() for text in fig.texts)
     figures = render_figures(solution, project)
     summary = next(figure for figure in figures if "summary" in figure.get_suptitle())
-    assert any("Manual settings:" in text.get_text() for text in summary.texts)
-    assert any("Saw passes:" in text.get_text() for text in summary.texts)
+    assert any("Inferred dimensions:" in text.get_text() for text in summary.texts)
+    assert any("not tool adjustments" in text.get_text() for text in summary.texts)
+    assert any("Inferred cuts:" in text.get_text() for text in summary.texts)
+    assert any("not a verified cutting sequence" in text.get_text() for text in summary.texts)
     assert any("repeat-stop batches" in figure.get_suptitle() for figure in figures)
 
 
