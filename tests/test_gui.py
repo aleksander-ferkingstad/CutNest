@@ -25,6 +25,7 @@ from cutnest.gui.app import (
     _conv_num,
     _conv_text_cell,
     _fig_svg,
+    _setting_reference_rows,
     _sheet_breakdown,
     _sheet_dimension_rows,
 )
@@ -817,19 +818,31 @@ parts = [{ id = 4, name = "tray", length = 200, width = 100, quantity = 1, stock
     monkeypatch.setattr(sys, "argv", ["app.py", str(target)])
     at = AppTest.from_file(APP, default_timeout=120).run()
     tray_uid = at.session_state["g_asm"][1]["_uid"]
+    assembly_uid = at.session_state["g_asm"][0]["_uid"]
+    assert not at.checkbox(key=f"asm_exclude__{tray_uid}").value
+    assert not any(
+        button.label in {"Exclude from plan", "Include in plan", "Include only this"}
+        for button in at.button
+    )
 
-    _click(at, f"asm_toggle__{tray_uid}")
+    at.checkbox(key=f"asm_exclude__{tray_uid}").check().run()
     saved = tomllib.loads(target.read_text())
     assert saved["assembly"]["tray"]["enabled"] is False
     assert saved["assembly"]["tray"]["parts"][0]["id"] == 4
     assert any("Assembly: tray — excluded" in item.value for item in at.markdown)
 
-    _click(at, f"asm_only__{tray_uid}")
+    at.checkbox(key=f"asm_exclude__{tray_uid}").uncheck().run()
+    assert tomllib.loads(target.read_text())["assembly"]["tray"]["enabled"]
+    at.checkbox(key=f"asm_exclude__{assembly_uid}").check().run()
     saved = tomllib.loads(target.read_text())
     assert not saved["assembly"]["a"]["enabled"]
     assert saved["assembly"]["tray"]["enabled"]
     reopened = AppTest.from_file(APP, default_timeout=120).run()
     assert [row["enabled"] for row in reopened.session_state["g_asm"]] == [False, True]
+    assert [
+        reopened.checkbox(key=f"asm_exclude__{row['_uid']}").value
+        for row in reopened.session_state["g_asm"]
+    ] == [True, False]
     next(button for button in reopened.button if "Optimize" in button.label).click().run()
     solution, project = reopened.session_state["result"]
     assert project.assembly["tray"].prototype
@@ -933,6 +946,9 @@ def test_settings_comparison_preserves_the_selected_material_objective(
     result = core.optimize_settings(project, project.options)
     assert result.selected.options.objective == objective
     assert result.selected.solution.sheets[0].stock_id == expected_stock
+    assert all(
+        choice.trial.solution.sheets[0].stock_id == expected_stock for choice in result.choices
+    )
 
 
 def test_settings_comparison_keeps_current_plan_if_staging_cannot_be_verified(monkeypatch):
@@ -960,11 +976,19 @@ def test_settings_comparison_keeps_current_plan_if_staging_cannot_be_verified(mo
     assert result.selected.solution.parts_placed == 2
 
 
-def test_settings_comparison_does_not_trade_baseline_settings_for_more_cuts(monkeypatch):
+@pytest.mark.parametrize(
+    "effort,expected_direction,choice_directions",
+    [
+        ([(3, 3), (2, 4), (4, 2)], "horizontal", ["horizontal", "vertical", "any"]),
+        ([(3, 3), (4, 4), (4, 5)], "any", ["any"]),
+    ],
+)
+def test_settings_comparison_exposes_only_non_dominated_tradeoffs(
+    monkeypatch, effort, expected_direction, choice_directions
+):
     from types import SimpleNamespace
 
     project = core.project_from_raw(tomllib.loads(_MM_PROJECT))
-    effort = [(3, 3), (2, 4), (4, 2)]
 
     class Solver:
         name = "test"
@@ -988,16 +1012,28 @@ def test_settings_comparison_does_not_trade_baseline_settings_for_more_cuts(monk
     monkeypatch.setattr(core, "prepare_strategy", lambda strategy, *args, **kwargs: strategy)
     monkeypatch.setattr(core, "estimate_manual_cut_metrics", metrics)
     result = core.optimize_settings(project, project.options)
-    assert result.selected.options.first_cut == "any"
+    assert result.selected.options.first_cut == expected_direction
     assert result.selected.options.cut_stages == 2
-    assert len(result.trials) == 24
+    assert len(result.trials) == 48
+    assert [choice.trial.options.first_cut for choice in result.choices] == choice_directions
 
 
-def test_settings_comparison_prefers_fewer_stages_over_less_effort_at_equal_yield(monkeypatch):
+@pytest.mark.parametrize(
+    "baseline_stages,two_effort,three_effort,expected",
+    [
+        (3, (5, 9), (3, 6), 3),
+        (2, (5, 9), (3, 6), 3),
+        (3, (3, 6), (3, 6), 2),
+        (3, (2, 7), (3, 6), 2),
+    ],
+)
+def test_settings_comparison_ranks_effort_before_stages(
+    monkeypatch, baseline_stages, two_effort, three_effort, expected
+):
     from types import SimpleNamespace
 
     raw = tomllib.loads(_MM_PROJECT)
-    raw["options"] = {"cut_stages": 3}
+    raw["options"] = {"cut_stages": baseline_stages}
     project = core.project_from_raw(raw)
 
     class Solver:
@@ -1019,17 +1055,175 @@ def test_settings_comparison_prefers_fewer_stages_over_less_effort_at_equal_yiel
         return options.cut_stages >= sheet.index
 
     def metrics(sheets, **kwargs):
-        return SimpleNamespace(
-            job_settings=5 if sheets[0].index == 2 else 3,
-            cuts=9 if sheets[0].index == 2 else 6,
-        )
+        settings, cuts = two_effort if sheets[0].index == 2 else three_effort
+        return SimpleNamespace(job_settings=settings, cuts=cuts)
 
     monkeypatch.setattr(core, "pool_for", lambda method: (Solver(),))
     monkeypatch.setattr(core, "prepare_strategy", lambda strategy, *args, **kwargs: strategy)
     monkeypatch.setattr(core, "supports_stages", supports)
     monkeypatch.setattr(core, "estimate_manual_cut_metrics", metrics)
     result = core.optimize_settings(project, project.options)
-    assert result.selected.options.cut_stages == 2
+    assert result.selected.options.cut_stages == expected
+
+
+@pytest.mark.parametrize("unverified_samples", [0, 1, 8])
+def test_settings_comparison_uses_best_verified_current_sample(monkeypatch, unverified_samples):
+    from types import SimpleNamespace
+
+    project = core.project_from_raw(tomllib.loads(_MM_PROJECT))
+
+    class Solver:
+        name = "test"
+        calls = 0
+
+        def available(self):
+            return True
+
+        def solve(self, plan, options):
+            index = self.calls
+            self.calls += 1
+            placements = tuple(
+                Placement(part, offset * 603, 0, 600, 300, False)
+                for offset, part in enumerate(plan.instances)
+            )
+            return Solution(self.name, (Sheet("ply", index, 2440, 1220, placements),), ())
+
+    def metrics(sheets, **kwargs):
+        index = sheets[0].index
+        settings, cuts = (
+            [(5, 6), (3, 5), (4, 5), (6, 6), *[(6, 6)] * 4][index] if index < 8 else (2, 6)
+        )
+        return SimpleNamespace(job_settings=settings, cuts=cuts)
+
+    solver = Solver()
+    monkeypatch.setattr(core, "pool_for", lambda method: (solver,))
+    monkeypatch.setattr(core, "prepare_strategy", lambda strategy, *args, **kwargs: strategy)
+    monkeypatch.setattr(
+        core, "supports_stages", lambda sheet, options: sheet.index >= unverified_samples
+    )
+    monkeypatch.setattr(core, "estimate_manual_cut_metrics", metrics)
+    result = core.optimize_settings(project, project.options)
+    if unverified_samples == 8:
+        assert result.warnings
+        assert result.baseline is None
+        assert result.selected.options == project.options
+        assert result.selected.solution.sheets[0].index == 0
+    else:
+        assert not result.warnings
+        assert result.baseline.solution.sheets[0].index == 1
+        assert result.selected.solution.sheets[0].index == 8
+        assert len(result.choices) == 2
+
+
+def test_compared_cutlist_selection_updates_plan_and_applies_only_chosen_settings(
+    tmp_path, monkeypatch
+):
+    import csv
+    import sys
+
+    from cutnest.export.csv import write_csv
+
+    target = tmp_path / "project.toml"
+    target.write_text(_MM_PROJECT + "\n[options]\ncut_stages = 3\nfirst_cut = 'horizontal'\n")
+    monkeypatch.setattr(sys, "argv", ["app.py", str(target)])
+
+    def comparison(project, options, **kwargs):
+        instances = expand(project).instances
+        horizontal = tuple(
+            Placement(part, index * 603, 0, 600, 300, False) for index, part in enumerate(instances)
+        )
+        vertical = tuple(
+            Placement(part, 0, index * 303, 600, 300, False) for index, part in enumerate(instances)
+        )
+        a = core.SettingsTrial(
+            options, Solution("fewest-settings", (Sheet("ply", 0, 2440, 1220, horizontal),), ()), 3
+        )
+        b = core.SettingsTrial(
+            options.model_copy(update={"cut_stages": 2, "first_cut": "vertical"}),
+            Solution("fewest-cuts", (Sheet("ply", 0, 2440, 1220, vertical),), ()),
+            2,
+        )
+        return core.SettingsResult(
+            a,
+            (a, b),
+            baseline=b,
+            choices=(
+                core.SettingsChoice("Fewest estimated settings", a),
+                core.SettingsChoice("Fewest cuts / Current-setting baseline", b),
+            ),
+        )
+
+    monkeypatch.setattr(core, "optimize_settings", comparison)
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    next(button for button in at.button if button.label == "Find simplest settings").click().run()
+    assert at.session_state["result"][0].strategy == "fewest-settings"
+    before_solution, before_project = at.session_state["result"]
+    before_csv = write_csv(before_solution, before_project, tmp_path / "before.csv")
+    with before_csv.open(newline="") as handle:
+        before_rows = list(csv.DictReader(handle))
+    assert [(row["x_mm"], row["y_mm"]) for row in before_rows] == [("0", "0"), ("603", "0")]
+    next(radio for radio in at.radio if radio.label == "Compared cutlist").set_value(1).run()
+    assert not at.exception
+    solution, project = at.session_state["result"]
+    assert solution.strategy == "fewest-cuts"
+    assert project.options.cut_stages == 2
+    assert project.options.first_cut == "vertical"
+    selected_csv = write_csv(solution, project, tmp_path / "selected.csv")
+    with selected_csv.open(newline="") as handle:
+        selected_rows = list(csv.DictReader(handle))
+    assert [(row["x_mm"], row["y_mm"]) for row in selected_rows] == [("0", "0"), ("0", "303")]
+    assert tomllib.loads(target.read_text())["options"]["cut_stages"] == 3
+    next(button for button in at.button if button.label == "Apply these settings").click().run()
+    assert tomllib.loads(target.read_text())["options"]["cut_stages"] == 2
+    assert tomllib.loads(target.read_text())["options"]["first_cut"] == "vertical"
+    next(radio for radio in at.radio if radio.label == "Compared cutlist").set_value(0).run()
+    assert at.session_state["result"][0].strategy == "fewest-settings"
+    assert not at.session_state["settings_applied"]
+    assert tomllib.loads(target.read_text())["options"]["cut_stages"] == 2
+
+
+@pytest.mark.parametrize("units,expected", [("mm", "600.04"), ("inch", "23.6236")])
+def test_setting_reference_preserves_dimensions_and_copy_references(units, expected):
+    raw = tomllib.loads(_MM_PROJECT)
+    raw["assembly"]["a"]["quantity"] = 2
+    raw["assembly"]["a"]["parts"][0].update(length=600.04, quantity=1)
+    project = core.project_from_raw(raw)
+    placements = tuple(
+        Placement(part, index * 603.04, 0, 600.04, 300, False)
+        for index, part in enumerate(expand(project).instances)
+    )
+    solution = Solution("test", (Sheet("ply", 0, 2440, 1220, placements),), ())
+    project = project.model_copy(
+        update={"project": project.project.model_copy(update={"units": units})}
+    )
+    rows = _setting_reference_rows(solution, project)
+    suffix = "in" if units == "inch" else "mm"
+    row = next(row for row in rows if row[f"Inferred span ({suffix})"] == expected)
+    assert row["Cut lines"] == "Vertical / length-axis"
+    assert "sheet 1 (ply)" in row["Sheet / part references"]
+    assert "(1/2)" in row["Sheet / part references"]
+    assert "(2/2)" in row["Sheet / part references"]
+    if units == "mm":
+        assert "[600.04 x 300 mm]" in row["Sheet / part references"]
+
+
+def test_setting_reference_distinguishes_a_kerf_inclusive_span_from_part_size():
+    raw = tomllib.loads(_MM_PROJECT)
+    raw["assembly"]["a"]["parts"] = [
+        {"id": 1, "name": "panel", "length": 800, "width": 560, "quantity": 1, "stock": "p"},
+        {"id": 2, "name": "stretcher", "length": 764, "width": 80, "quantity": 1, "stock": "p"},
+    ]
+    project = core.project_from_raw(raw)
+    panels = expand(project).instances
+    placements = (
+        Placement(panels[0], 0, 0, 800, 560, False),
+        Placement(panels[1], 0, 563, 764, 80, False),
+    )
+    solution = Solution("test", (Sheet("ply", 0, 2440, 1220, placements),), ())
+    rows = _setting_reference_rows(solution, project)
+    row = next(row for row in rows if row["Inferred span (mm)"] == "83")
+    assert "[764 x 80 mm]" in row["Sheet / part references"]
+    assert "[764 x 83 mm]" not in row["Sheet / part references"]
 
 
 def test_solver_settings_survive_switch_to_results():

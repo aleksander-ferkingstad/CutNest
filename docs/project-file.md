@@ -99,10 +99,24 @@ Settings use a repeat-stop assumption: parallel cuts in a region are cut as
 slices from one edge; identical slice widths in the same cut direction share a
 setting across sheets.
 When all slices contain parts, either end can be the final slice that falls
-away without a cut. Dimensions are rounded to 0.5 mm for comparison. This is a
+away without a cut. Only floating-point noise is rounded away; nearby but
+different dimensions need separate settings. The count assumes dimensions can
+be batched across sheets, not that this many actual adjustments suffice. This is a
 layout-comparison metric, not a verified cut sequence or safety plan.
 The PDF also includes a reference index grouping settings by cut direction and
-the sheet diagrams where they occur.
+the sheet diagrams where they occur. Prepare prerequisite blanks before
+batching: the reference index can include parts inside an intermediate blank.
+The index includes inferred slice-cut counts to distinguish repeated dimensions
+from one-offs. One-off measurements count too; minimizing repeated settings
+alone would reward replacing repetitions with many different measurements.
+Printed plans also include readable dimension references for parts narrower
+than 100 mm.
+Inferred slice spans can include kerf, gaps and intermediate blanks; they are
+not finished part sizes or settings to apply directly to a stop. References
+include actual part cut sizes in native orientation, with the sheet drawings
+and small-part pages showing rotation. A span of 83 mm may describe an 80 mm
+part plus 3 mm kerf; subtracting kerf from every span would be incorrect for
+multi-part blanks or spans with other gaps.
 
 Existing project files may still contain `[options.work]` or
 `[options].respect_grain`. Both are ignored with a warning; remove them when

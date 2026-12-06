@@ -9,12 +9,14 @@ import pytest
 from cutnest.expand import expand
 from cutnest.loader import load_project
 from cutnest.model import Project
+from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.pack.cut_metrics import ManualCutMetrics, ManualSettingBatch, ManualSettingSheet
 from cutnest.render.pdf import (
     _assembly_color_map,
     _assembly_letter_map,
     _band_color,
     _draw_setting_batches,
+    _draw_small_part_reference,
     part_label,
     render_figures,
     render_pdf,
@@ -236,7 +238,8 @@ def test_draw_sheet_title_shows_sheet_n_of_m(tmp_path: Path) -> None:
     assert any("repeat-stop batches" in figure.get_suptitle() for figure in figures)
 
 
-def test_setting_batch_page_shows_directions_and_sheet_references() -> None:
+@pytest.mark.parametrize("dimension", [400.5, 400.04])
+def test_setting_batch_page_shows_directions_and_sheet_references(dimension) -> None:
     project = load_project(SAMPLE_CUTLIST)
     sample_part = expand(project).instances[0]
     metrics = ManualCutMetrics(
@@ -251,7 +254,7 @@ def test_setting_batch_page_shows_directions_and_sheet_references() -> None:
             ),
             ManualSettingBatch(
                 "y",
-                400.5,
+                dimension,
                 (ManualSettingSheet(2, "plywood", (sample_part,)),),
             ),
         )
@@ -278,8 +281,66 @@ def test_setting_batch_page_shows_directions_and_sheet_references() -> None:
     assert sample_part.part_name in key_text
     assert "part key" in key.get_suptitle()
     assert "repeat-stop batches" in fig.get_suptitle()
-    assert "400.5 mm" in page_text
-    assert "not a cut sequence" in page_text
+    assert f"{dimension} mm" in page_text
+    assert "not a cutting sequence" in page_text
+    assert "NOT finished part sizes or stop settings" in page_text
+    assert f"[{sample_part.length:g} x {sample_part.width:g} mm]" in page_text
+
+
+def test_small_part_reference_preserves_copy_quantity_and_rotated_dimensions() -> None:
+    project = load_project(SAMPLE_CUTLIST)
+    assembly_id = next(iter(project.assembly))
+    assembly = project.assembly[assembly_id]
+    narrow = assembly.parts[0].model_copy(update={"width": 80.04, "quantity": 2})
+    project = project.model_copy(
+        update={"assembly": {assembly_id: assembly.model_copy(update={"parts": [narrow]})}}
+    )
+    plan = expand(project)
+    sample = plan.instances[0]
+    pair = [instance for instance in plan.instances if instance == sample][:2]
+    assert len(pair) == 2
+    placements = tuple(
+        Placement(instance, index * (instance.width + 3), 0, instance.width, instance.length, True)
+        for index, instance in enumerate(pair)
+    )
+    sheet = Sheet("plywood", 0, 2440, 1220, placements)
+    figures = _draw_small_part_reference(project, Solution("test", (sheet,), ()))
+    text = "\n".join(item.get_text() for item in figures[0].texts)
+    assert f"H {sample.width:g} / V {sample.length:g} mm (R)" in text
+    assert "sheet 1 (plywood)" in text
+    assert "x2" in text
+    assert sample.part_name in text
+    assert "not a cut order" in text
+
+
+def test_long_setting_reference_paginate_without_clipping_or_losing_sheets() -> None:
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    project = load_project(SAMPLE_CUTLIST)
+    part = expand(project).instances[0]
+    metrics = ManualCutMetrics(
+        setting_batches=(
+            ManualSettingBatch(
+                "x",
+                part.length,
+                tuple(ManualSettingSheet(index, "plywood", (part,)) for index in range(1, 81)),
+                slice_cuts=80,
+            ),
+        ),
+    )
+    pages = _draw_setting_batches(project, metrics)[1:]
+    assert len(pages) > 1
+    text = " ".join(" ".join(item.get_text() for page in pages for item in page.texts).split())
+    assert "sheet 1 (plywood)" in text
+    assert "sheet 80 (plywood)" in text
+    for page in pages:
+        canvas = FigureCanvasAgg(page)
+        canvas.draw()
+        for item in page.texts:
+            bounds = item.get_window_extent(canvas.get_renderer())
+            assert bounds.y0 >= 0
+            assert bounds.x0 >= 0
+            assert bounds.x1 <= page.bbox.x1
 
 
 def test_draw_summary_title_uses_hyphen_separator() -> None:

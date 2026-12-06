@@ -30,7 +30,7 @@ from cutnest.pack.cut_tree import (
     recoverable_offcuts_per_sheet,
 )
 from cutnest.pack.metrics import reusable_cost_savings, reusable_value, total_reusable_offcut_area
-from cutnest.units import fmt_area, fmt_dims, fmt_length
+from cutnest.units import fmt_area, fmt_dims, fmt_length, from_mm
 
 # A4 landscape in inches (297 x 210 mm).
 A4_LANDSCAPE = (11.69, 8.27)
@@ -208,6 +208,8 @@ def render_figures(
         figures.append(summary)
         if cut_metrics is not None and cut_metrics.setting_batches:
             figures.extend(_draw_setting_batches(project, cut_metrics))
+        if not for_screen:
+            figures.extend(_draw_small_part_reference(project, solution))
     return figures
 
 
@@ -763,18 +765,26 @@ def _draw_setting_batches(project: Project, cut_metrics: ManualCutMetrics) -> li
     suffix = "in" if units == "inch" else "mm"
     letter_map = _assembly_letter_map(project)
     for batch in cut_metrics.setting_batches:
-        dimension = (
-            fmt_length(batch.dimension, units) if units == "inch" else f"{batch.dimension:.1f}"
-        )
+        dimension = f"{from_mm(batch.dimension, units):.6f}".rstrip("0").rstrip(".")
         refs = "; ".join(
-            _format_setting_sheet(sheet, project, letter_map) for sheet in batch.sheets
+            _format_setting_sheet(sheet, project, letter_map, include_dimensions=True)
+            for sheet in batch.sheets
         )
         lines = textwrap.wrap(
-            f"  {dimension:>8} {suffix}  |  {refs}",
+            f"  {dimension:>8} {suffix}  |  {batch.slice_cuts:>3} "
+            f"slice {'cut' if batch.slice_cuts == 1 else 'cuts'}  |  {refs}",
             width=108,
             subsequent_indent=" " * 16,
         )
-        entries.append((batch, lines))
+        for start in range(0, len(lines), 20):
+            chunk = lines[start : start + 20]
+            if start:
+                chunk = [
+                    f"  {dimension} {suffix} | {batch.slice_cuts} slice "
+                    f"{'cut' if batch.slice_cuts == 1 else 'cuts'} | continued",
+                    *chunk,
+                ]
+            entries.append((batch, chunk))
 
     pages: list[list[tuple[ManualSettingBatch, list[str]]]] = []
     page: list[tuple[ManualSettingBatch, list[str]]] = []
@@ -784,7 +794,7 @@ def _draw_setting_batches(project: Project, cut_metrics: ManualCutMetrics) -> li
         batch, wrapped = entry
         axis_heading = batch.axis != last_axis
         needed = len(wrapped) + int(axis_heading)
-        if page and page_lines + needed > 32:
+        if page and page_lines + needed > 26:
             pages.append(page)
             page = []
             page_lines = 0
@@ -805,10 +815,17 @@ def _draw_setting_batches(project: Project, cut_metrics: ManualCutMetrics) -> li
             title += f"  ({page_number}/{len(pages)})"
         fig.suptitle(title, fontsize=16, y=0.95)
         lines = [
-            "Group equal dimensions by cut direction, then use the sheet "
-            "diagrams to locate the parts.",
-            "This is a reference index, not a cut sequence; dimensions are "
-            "inferred from the layout.",
+            "Inferred spans may include kerf, gaps or intermediate blanks: "
+            "NOT finished part sizes or stop settings.",
+            "Bracketed sizes are actual part cut sizes in native orientation. "
+            "Use the sheet dimensions for rotated parts.",
+            "For example, an 83 mm span can reference an 80 mm part plus 3 mm kerf.",
+            "This is a layout reference, not a cutting sequence or a list of "
+            "dimensions to set on a stop.",
+            "Prepare the required blanks before batching; references can include "
+            "parts inside a larger blank.",
+            "One-off dimensions still need measuring; slice cuts are inferred, "
+            "not actual setup changes.",
             "Part labels and copy numbers match the sheet drawings; see the part key.",
             "",
         ]
@@ -820,7 +837,9 @@ def _draw_setting_batches(project: Project, cut_metrics: ManualCutMetrics) -> li
                     if batch.axis == "x"
                     else "Width-axis cuts (horizontal cut lines)"
                 )
-                lines.extend((heading, "  Dimension   |  Sheet references"))
+                lines.extend(
+                    (heading, "  Inferred span | Slice cuts | References [native cut size]")
+                )
                 last_axis = batch.axis
             lines.extend(wrapped)
         fig.text(
@@ -870,12 +889,66 @@ def _draw_setting_batches(project: Project, cut_metrics: ManualCutMetrics) -> li
     return [key, *figures]
 
 
+def _draw_small_part_reference(project: Project, solution: Solution) -> list[Figure]:
+    units = project.project.units
+    suffix = "in" if units == "inch" else "mm"
+    letter_map = _assembly_letter_map(project)
+    lines: list[str] = []
+    for sheet in solution.sheets:
+        counts = Counter(
+            (p.instance, p.length, p.width, p.rotated)
+            for p in sheet.placements
+            if min(p.length, p.width) < 100.0
+        )
+        for (instance, length, width, rotated), count in counts.items():
+            reference = _format_setting_sheet(
+                ManualSettingSheet(sheet.index + 1, sheet.stock_id, (instance,) * count),
+                project,
+                letter_map,
+            )
+            horizontal = f"{from_mm(length, units):.6f}".rstrip("0").rstrip(".")
+            vertical = f"{from_mm(width, units):.6f}".rstrip("0").rstrip(".")
+            lines.extend(
+                textwrap.wrap(
+                    f"{reference} | H {horizontal} / V {vertical} {suffix}"
+                    f"{' (R)' if rotated else ''} | {instance.part_name}",
+                    width=108,
+                    subsequent_indent="    ",
+                )
+            )
+    figures: list[Figure] = []
+    for start in range(0, len(lines), 28):
+        fig = Figure(figsize=A4_LANDSCAPE)
+        fig.suptitle(f"{project.project.name}  -  small-part dimensions", fontsize=16, y=0.95)
+        heading = [
+            "Parts narrower than 100 mm: readable dimensions for crowded sheet labels.",
+            "H = horizontal / V = vertical, as drawn; (R) = rotated. Quantities and "
+            "copy numbers match the drawings.",
+            "Cut sizes include oversize and edge-banding allowances. This is a "
+            "reference, not a cut order.",
+            "",
+        ]
+        fig.text(
+            0.06,
+            0.88,
+            "\n".join([*heading, *lines[start : start + 28]]),
+            ha="left",
+            va="top",
+            family="monospace",
+            fontsize=10,
+        )
+        figures.append(fig)
+    return figures
+
+
 def _format_setting_sheet(
     sheet: ManualSettingSheet,
     project: Project,
     letter_map: dict[str, str],
+    *,
+    include_dimensions: bool = False,
 ) -> str:
-    counts: Counter[tuple[str, int, int | None, str]] = Counter()
+    counts: Counter[tuple[str, int, int | None, str, float, float]] = Counter()
     for instance in sheet.parts:
         counts[
             (
@@ -883,11 +956,13 @@ def _format_setting_sheet(
                 instance.assembly_index,
                 instance.part_id,
                 instance.part_name,
+                instance.length,
+                instance.width,
             )
         ] += 1
 
     part_refs: list[str] = []
-    for (assembly_id, assembly_index, part_id, part_name), count in sorted(
+    for (assembly_id, assembly_index, part_id, part_name, length, width), count in sorted(
         counts.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] or 0, item[0][3])
     ):
         assembly = project.assembly[assembly_id]
@@ -900,7 +975,15 @@ def _format_setting_sheet(
         ref = f"{label}{copy}"
         if part_id is None:
             ref += f" {part_name}"
-        part_refs.append(f"{ref} x{count}" if count > 1 else ref)
+        if count > 1:
+            ref += f" x{count}"
+        if include_dimensions:
+            units = project.project.units
+            suffix = "in" if units == "inch" else "mm"
+            length_text = f"{from_mm(length, units):.6f}".rstrip("0").rstrip(".")
+            width_text = f"{from_mm(width, units):.6f}".rstrip("0").rstrip(".")
+            ref += f" [{length_text} x {width_text} {suffix}]"
+        part_refs.append(ref)
 
     parts = ", ".join(part_refs) if part_refs else "see sheet diagram"
     return f"sheet {sheet.index} ({sheet.stock_id}): {parts}"

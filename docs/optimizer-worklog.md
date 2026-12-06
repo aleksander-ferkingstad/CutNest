@@ -825,3 +825,187 @@ and saw passes**; the central challenge is generating useful alternatives.
   at 6/7) are correct, and kitchen-v2's effort variance across runs is
   acceptable for a bounded stochastic search. Non-blocking suggestion: a test
   that the effort guard still rejects extra cuts when both plans need 3 stages.
+
+## P-19 — Practical effort and a readable batching reference, pass 5
+
+- **Feedback:** The user clarified that two stages being simpler was a
+  hypothesis, not a chosen trade-off. P-18 incorrectly treated it as a firm
+  requirement. For a track saw, parallel guides and a square with repeat stop,
+  repeated dimensions and fewer re-measurements are a better starting point
+  than the stage-limit label. The user requested another design/optimization
+  round and a separate reviewer covering optimization, workshop usability,
+  accuracy and other relevant perspectives.
+- **Tried:** Material criteria stay first, then estimated job-wide settings,
+  cuts, concentrated leftovers, and finally stages. The initial conservative
+  guard still forbids increasing either settings or cuts at equal material
+  use, now relative to the best verified current-setting sample out of four,
+  rather than the first sample. If no current-setting sample can be staged-
+  verified, keep the current plan with a warning and disable Apply, even when
+  other stage settings can be verified. Invalid geometry/accounting candidates
+  are logged and rejected before ranking.
+- **Precision:** The estimator previously rounded distinct dimensions to
+  0.5 mm, allowing e.g. 400 and 400.2 to share a reported setting. Only
+  floating-point noise is now rounded away. PDF reference dimensions retain
+  fractional values. These are still inferred settings, not verified actual
+  adjustments or a safe executable cutting sequence.
+- **Presentation:** Added estimated settings and a repeat-stop reference to
+  the GUI, reusing PDF sheet/part-copy references. Both surfaces explicitly
+  require preparing prerequisite blanks before batching; a referenced part
+  may be inside an intermediate blank. The comparison identifies the
+  recommendation and current-setting baseline and shows measured differences.
+- **Measured:** Five searches each, using snapshots of the current kitchen-v2,
+  kitchen-cabinets and multi-stock. Kitchen-v2 kept 102 parts / 10 sheets /
+  cost 17,238 / 74.6945% yield and selected 3 stages, 44 settings, 128 cuts,
+  36 raw leftovers in 5/5. Applying P-18's stage-first ranking to the *same
+  candidate pool* chose 2 stages with 42–46 settings and 129–134 cuts.
+  Kitchen-cabinets kept 56 parts / 6 sheets / 74.3343% yield: three searches
+  selected 3 stages / 28 settings / 71 cuts, two selected 2 / 27 / 72.
+  Multi-stock kept 30 parts / 6 sheets / 69.8737% yield and selected 2 stages /
+  horizontal / 10 settings / 36 cuts in 5/5, against the current-setting
+  baseline's 12 settings / 37 cuts. Median search times were 3.42 s,
+  12.39 s and 1.32 s respectively on this machine.
+- **Open trade-off:** The conservative guard excludes a kitchen-v2 42-setting /
+  129-cut candidate in favor of 44 / 128, and sometimes excludes kitchen-
+  cabinets 27 / 72 in favor of 28 / 71. This may be too conservative for
+  repeat-stop work; the independent review must consider these actual
+  alternatives rather than endorse stage labels or a metric blindly.
+- **Verification so far:** 89 focused fast GUI/metrics/report/geometry tests
+  passed; lint, formatting, modified-source type checks and whitespace checks
+  passed. All measured layouts passed geometry/inventory/accounting and stage
+  checks; input project hashes were unchanged. PDF, CSV, all rendered pages,
+  exact placement snapshots and per-trial metrics are retained in session
+  evidence. No geometry improvement is attributed to this ranking-only pass.
+
+## P-20 — Explicit setup/cut trade-offs, pass 6
+
+- **Independent feedback on P-19:** **Not satisfied.** The reviewer inspected
+  kitchen-v2 and chose kitchen-cabinets as its second woodworking project,
+  also checking multi-stock. It found no material/correctness blocker, but
+  rejected the guard that vetoed one extra cut for fewer measured dimensions.
+  Comparing the selected layout only with its equal baseline obscured the
+  real alternatives. It also requested clearer one-off versus repeated
+  dimensions, readable narrow-part references, leftover figures in the
+  comparison, and more samples. Its acceptance was not sought just by
+  repeating the same scores.
+- **Tried:** At the best material criteria, discard a candidate if another
+  uses no more settings or cuts and is strictly better on at least one.
+  Choose the fewest estimated settings on that Pareto front, then cuts,
+  concentrated leftovers and stages. This permits the observed +1-cut /
+  fewer-settings trade-off without invented time weights. A baseline cannot
+  dominate the default at equal material, but neither individual effort count
+  is guaranteed not to increase.
+- **Choice, not a hidden trade-off:** The results now offer actual sampled
+  fewest-settings, fewest-cuts and current-setting baseline cutlists, merging
+  identical choices. All offered choices have the same best material use; a
+  materially worse baseline is not offered as an equal-material alternative.
+  Selecting a cutlist updates the drawing, dimension/reference tables and all
+  exports together. Applying it is still an explicit action to save its stage
+  limit/direction; changing selections resets the Apply state.
+- **Metric judgment:** Did *not* adopt the reviewer's suggestion to minimize
+  the count of reused settings alone. That would reward replacing repetitions
+  with many unique measurements. One-off intermediate blanks still need
+  measuring. Instead, the reference index now includes inferred slice-cut
+  uses and distinguishes repeated from one-off dimensions while retaining all
+  measured dimensions in the effort metric. This is still not an executable
+  cut order or a verified count of tool adjustments.
+- **Readability:** The PDF now includes readable small-part dimension pages
+  for parts narrower than 100 mm, preserving sheet, copy, quantity and rotated
+  horizontal/vertical dimensions. This avoids crowding narrow strips with
+  additional leaders. The comparison also shows largest substantial leftover
+  dimensions as well as the substantial count; geometry and reuse remain
+  descriptive rather than a promise of future usefulness.
+- **Search/validation:** Increased the bounded comparison to eight samples
+  per stage/direction (at most 48), keeping nested settings sweeps disabled.
+  Added tests for non-dominated trade-offs, rejecting dominated choices,
+  material-preserving alternatives, best verified current samples, selecting
+  the actual displayed cutlist without saving, applying only that selection,
+  slice-use estimates and readable rotated fractional small-part dimensions.
+  All 92 focused fast tests passed. Fresh five-repeat measurements and
+  independent re-review follow below.
+- **Five-repeat results:** Kitchen-v2 found 2 stages / 42 settings / 129 cuts
+  in 3/5 searches and 3 stages / 44 / 128 in 2/5. Settings best/median/worst
+  were 42/42/44; cuts best/median/worst 128/129/129. All retained 102 parts,
+  10 sheets, cost 17,238 and 74.6945% yield. When 42 / 129 was found, the
+  44 / 128 option remained available, with the same largest substantial
+  leftover (2480 x 670 mm). The fewer-settings option had 16 substantial
+  leftovers versus 13-14, so this is not a universal leftover improvement.
+  Its 42 measured dimensions comprise 18 repeated and 24 one-off inferred
+  slice dimensions.
+- **Second and third projects:** Kitchen-cabinets selected 2 / 27 / 72 in
+  5/5, with 3 / 28 / 71 available in all five, both having eight substantial
+  leftovers and a largest 2420 x 600 mm rectangle. It retained 56 parts /
+  6 sheets / 74.3343% yield; its dimensions comprise 12 repeated and 15
+  one-off. Multi-stock selected 2 / horizontal / 10 / 36 in 5/5 versus the
+  baseline's 12 / 37, retaining 30 parts / 6 sheets / 69.8737% yield,
+  with six repeated and four one-off dimensions.
+- **Limits/runtime:** Eight samples still did not find the best-seen
+  kitchen-v2 option in every search. Search median/worst times were 7.08/7.61 s,
+  26.80/30.48 s and 3.24/3.80 s on this shared machine, including periods of
+  concurrent validation. This is a larger bounded search, not a speed gain
+  or a proof of optimality. The exported examples are the best sampled
+  defaults over the five repetitions, with their fewest-cuts alternatives
+  exported from the *same* candidate cohort; the exported repetition is
+  recorded in the evidence.
+- **Validation:** All 422 tests passed, including slow report/GUI tests.
+  All 18 normal benchmarks passed; lint, formatting, modified-source type
+  checks and whitespace checks passed. Browser validation on a separate
+  temporary project copy showed the 48-trial result, estimated settings and
+  the repeat-stop table without exceptions. All measured candidates retained
+  valid geometry/inventory/accounting and staged constraints. Original project
+  hashes remained unchanged. No physical cutting trial was performed.
+
+## P-21 — Distinguish inferred spans from actual cut sizes, pass 7
+
+- **Independent re-review of P-20:** The same reviewer inspected the new
+  selected and fewest-cuts exports, matching their summaries to the recorded
+  exported repetition. Verdict: **satisfied with the optimization and actual
+  alternatives, conditional on one reporting correction**. The readable
+  small-part pages and copy references were usable. It accepted the bounded
+  search variance and did not request more weights, knobs or layout generators.
+- **Required correction:** B3 is a 764 x 80 mm stretcher in the CSV and
+  dimension page, while the inferred slice index can show 83 mm. Cut-tree
+  region spans can include kerf, gaps and intermediate blanks; they are not
+  necessarily finished sizes or direct stop settings. Labelling them merely
+  as batch dimensions could lead a novice to apply the wrong width.
+- **Tried:** Explicitly label the reference as *inferred spans, not stop
+  settings*. Show actual part cut sizes in native orientation alongside every
+  sheet/copy reference, with the 83-span / 80-part / 3-kerf example stated on
+  both GUI and PDF. Per-sheet and small-part tables continue to show drawn
+  orientation. Do not blindly subtract kerf from all spans: multi-part blanks
+  and other gaps make that transformation incorrect. The metric remains an
+  inferred comparison estimate, not a verified adjustment count.
+- **Other feedback:** Piece count alone cannot establish better leftovers.
+  The 42 / 129 layout has more substantial pieces but can preserve more area
+  than 44 / 128. Added substantial leftover area and optional effective-cost
+  accounting to the comparison, with explicit warnings that accounting is not
+  guaranteed savings or future reuse. Fixed singular slice-cut wording.
+- **Printing/verification:** Native size annotations lengthen the reference,
+  so long batches are split with repeated span labels and a smaller per-page
+  line budget. A rendered-bound test verifies long references stay on the page
+  without losing first/last sheet references. A small real geometry fixture
+  reproduces an 83 mm inferred span while requiring the adjacent native size
+  to remain 764 x 80 mm. The cutlist-selection test also checks the changed
+  CSV coordinates, not merely the selection widget state.
+- **Measured result:** This pass changes reporting, not packing or ranking.
+  Reconstructed all nine captured default/fewest-cuts/baseline examples from
+  the P-20 exact placements and original input snapshots, validated their
+  instance accounting, inventory, geometry and staging, and re-exported them.
+  Every CSV was byte-identical to P-20; settings/cuts and yield matched.
+  P-20's five-repeat results therefore still apply. No new optimization gain
+  is attributed to these clearer reports.
+- **Final independent acceptance:** **Satisfied; no blockers.** The same
+  reviewer inspected updated kitchen-v2 selected index pages 1, 2 and 4 of 7
+  plus the small-part page. It confirmed 83 mm appears beside B3's actual
+  764 x 80 mm size, native and rotated references agree, continuation spans
+  remain identifiable, and the viewed pages do not clip. Its preceding
+  multi-perspective review covered the selected/fewest-cuts cutlists for the
+  kitchen projects and multi-stock; the final narrow check addressed the
+  conditional reporting issue rather than claiming to inspect every page again.
+- **Final validation:** All **424 tests** passed, including slow tests, in
+  57.18 s. All **18 benchmarks** passed. Lint/format, modified-source Pyright
+  and whitespace checks passed. Actual browser selection on a separate
+  cabinets snapshot changed 27 settings / 72 cuts to 28 / 71 at unchanged
+  yield without errors. The integrated browser did not emit a download event;
+  generated CSVs and AppTest export-coordinate checks provide the export
+  verification instead. Temporary test servers were stopped. Original
+  projects were not rewritten, and no commit or push was made.

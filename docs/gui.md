@@ -48,8 +48,9 @@ cutnest-gui --online             # browser-based file handling for remote use
 - Each part picks its material from a dropdown of the stock materials (a new row
   copies the previous row's material) and sets its own grain and banding. All
   assemblies have their own visible parts section and **⧉ Duplicate** button.
-  Exclude an assembly from the plan without deleting it, or include only one
-  assembly; the selection is saved with the project.
+  Check **Exclude** to leave an assembly out of the plan without deleting it;
+  uncheck to include it again. The checkbox has explanatory help, and its
+  selection is saved with the project.
 - Sheets and offcuts with the same material name and thickness share one pool.
   For each material, choose the full-sheet stock to buy when inventory runs
   short; no universal sheet size is assumed.
@@ -75,16 +76,35 @@ cutnest-gui --online             # browser-based file handling for remote use
   without pixelation. Download the plan as **PDF**, the cut list as **CSV**, and
   per-sheet **DXF** (zipped).
 - **Find simplest settings** compares two/three main stages and the permitted
-  first-cut directions, with four samples each (at most 24 trials). It retains
+  first-cut directions, with eight samples each (at most 48 trials). It retains
   the selected material objective and never trades away material use. At
-  equal material use it prefers two main stages over three, then fewer
-  repeat-stop settings, cuts and more concentrated leftovers. With the same
-  stage count, a recommendation cannot increase settings or cuts relative to
-  its verified baseline. The
-  comparison table explains the choice. The displayed plan and exports use
-  that recommendation, but **Apply these settings** is required to save its
+  equal material use it prefers fewer estimated repeat-stop settings, then
+  cuts and more concentrated leftovers; fewer stages break otherwise equal
+  ties. At the best material use, a layout is dominated if another has no more
+  settings or cuts and is strictly better on at least one. The default picks
+  the fewest estimated settings among the non-dominated layouts; it can need
+  more cuts. **Compared cutlist** lets you display/export the fewest-settings,
+  fewest-cuts or current-setting baseline layout, collapsing identical choices.
+  The baseline is offered only when it has the same best material use.
+  The displayed plan and all exports follow that selection, but
+  **Apply these settings** is required to save its
   stage limit and first-cut direction. This bounded search can take longer than
   Optimize and is not a proof of global optimality.
+- **Estimated settings** counts distinct dimensions by cut direction, not
+  actual tool adjustments. The **Repeat-stop reference** lists dimensions and
+  sheet/part-copy references so matching pieces can be batched where practical.
+  Prepare the required blanks first: some references are parts inside a larger
+  blank. This is an inferred index, not a verified cutting sequence.
+  The index distinguishes one-off from repeated slice dimensions; one-off
+  intermediate blanks still need measuring and remain in the settings count.
+  **Inferred span is not a stop setting**: it can include kerf, gaps or an
+  intermediate blank (e.g. 83 mm can reference an 80 mm part plus 3 mm kerf).
+  Bracketed references give actual part cut sizes in native orientation; the
+  per-sheet dimensions show their rotated orientation. Leftover comparisons
+  include area and sizes, not just piece counts. Effective cost is optional
+  offcut accounting, not guaranteed savings or future reuse.
+  The PDF includes a readable small-part dimension reference for parts narrower
+  than 100 mm, preserving their sheet/copy references and drawn orientation.
 - Yield always means part area divided by usable sheet area after edge trim.
   Leftover quality is separate: largest substantial rectangle, substantial
   piece count and an estimated area balance (parts, substantial leftovers,

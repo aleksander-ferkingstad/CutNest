@@ -63,7 +63,13 @@ from cutnest.pack.metrics import (
     total_reusable_offcut_area,
 )
 from cutnest.pack.refine import leftovers, useful_leftovers
-from cutnest.render.pdf import _assembly_letter_map, part_label, render_figures, render_pdf
+from cutnest.render.pdf import (
+    _assembly_letter_map,
+    _format_setting_sheet,
+    part_label,
+    render_figures,
+    render_pdf,
+)
 from cutnest.units import (
     MM_PER_INCH,
     fmt_area,
@@ -820,12 +826,10 @@ def _duplicate_assembly(aid: str) -> None:
     ]
 
 
-def _set_assembly_inclusion(uid: int, *, only: bool = False) -> None:
+def _set_assembly_exclusion(uid: int) -> None:
     for row in st.session_state.g_asm:
-        if only:
-            row["enabled"] = row["_uid"] == uid
-        elif row["_uid"] == uid:
-            row["enabled"] = not row.get("enabled", True)
+        if row["_uid"] == uid:
+            row["enabled"] = not st.session_state[f"asm_exclude__{uid}"]
 
 
 def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
@@ -861,25 +865,19 @@ def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
     for aid in dict.fromkeys(asm_ids):
         meta = next(row for row in asm if row["id"] == aid)
         enabled = meta.get("enabled", True)
+        exclude_key = f"asm_exclude__{meta['_uid']}"
+        ss.setdefault(exclude_key, not enabled)
         with st.container(border=True):
             st.markdown(f"#### Assembly: {aid}" + (" — excluded" if not enabled else ""))
-            toggle, only, duplicate = st.columns(3)
-            with toggle:
-                st.button(
-                    "Exclude from plan" if enabled else "Include in plan",
-                    key=f"asm_toggle__{meta['_uid']}",
-                    on_click=_set_assembly_inclusion,
+            exclude, duplicate = st.columns(2)
+            with exclude:
+                st.checkbox(
+                    "Exclude",
+                    key=exclude_key,
+                    on_change=_set_assembly_exclusion,
                     args=(meta["_uid"],),
-                    help="Keep this assembly and its parts, but toggle whether they are optimized.",
-                )
-            with only:
-                st.button(
-                    "Include only this",
-                    key=f"asm_only__{meta['_uid']}",
-                    on_click=_set_assembly_inclusion,
-                    args=(meta["_uid"],),
-                    kwargs={"only": True},
-                    help="Include this assembly and exclude all others.",
+                    help="Leave this assembly out of the cutting plan. Its parts and settings "
+                    "stay saved and editable. Uncheck to include it again.",
                 )
             with duplicate:
                 st.button(
@@ -1079,6 +1077,43 @@ def _sheet_dimension_rows(sheet: Sheet, project: Project) -> list[dict[str, str 
     ]
 
 
+def _setting_reference_rows(solution: Solution, project: Project) -> list[dict[str, str]]:
+    letters = _assembly_letter_map(project)
+    units = project.project.units
+    work = estimate_manual_cut_metrics(solution.sheets, kerf=project.options.kerf)
+    return [
+        {
+            "Cut lines": "Vertical / length-axis"
+            if batch.axis == "x"
+            else "Horizontal / width-axis",
+            f"Inferred span ({length_suffix(units)})": _fmt_num(from_mm(batch.dimension, units)),
+            "Inferred slice cuts": str(batch.slice_cuts),
+            "Use": "Repeated" if batch.slice_cuts > 1 else "One-off",
+            "Sheet / part references": "; ".join(
+                _format_setting_sheet(sheet, project, letters, include_dimensions=True)
+                for sheet in batch.sheets
+            ),
+        }
+        for batch in work.setting_batches
+    ]
+
+
+def _setting_reference(solution: Solution, project: Project) -> None:
+    if project.options.cut_method != "guillotine":
+        return
+    with st.expander("Repeat-stop reference"):
+        st.caption(
+            "Inferred spans may include kerf, gaps or intermediate blanks: they are "
+            "not finished part sizes or dimensions to set on a stop. An 83 mm span "
+            "can refer to an 80 mm part plus 3 mm kerf. Bracketed sizes are actual "
+            "part cut sizes in native orientation; use the per-sheet table for rotation. "
+            "Prepare the required blanks before batching matching part dimensions. "
+            "Slice-cut counts use the same estimate, not a verified cut order. "
+            "This is not a verified cutting sequence or a count of actual adjustments."
+        )
+        st.dataframe(_setting_reference_rows(solution, project), hide_index=True, width="stretch")
+
+
 def _pdf_bytes(solution, project) -> bytes:
     with tempfile.TemporaryDirectory() as td:
         return Path(render_pdf(solution, project, Path(td) / "plan.pdf")).read_bytes()
@@ -1202,7 +1237,7 @@ def _stats_panel(solution, project) -> None:
                     st.metric(label, value)
                     st.caption(detail)
 
-    extra = st.columns(4)
+    extra = st.columns(5)
     if stats.get("total_cost") is not None:
         stock_cost = stats["total_cost"]
         extra[0].metric(
@@ -1220,7 +1255,16 @@ def _stats_panel(solution, project) -> None:
                 help="after reusable offcuts",
             )
     if opts.cut_method == "guillotine":
-        extra[2].metric("Total cuts", total_cuts_count(solution, opts))
+        work = estimate_manual_cut_metrics(solution.sheets, kerf=opts.kerf)
+        extra[2].metric(
+            "Estimated settings",
+            work.job_settings,
+            help="Distinct inferred slice spans by cut direction, including possible kerf/gaps "
+            "and intermediate blanks. Assumes batching across sheets; includes one-off "
+            "blank cuts, not just "
+            "reused settings. Not the actual number of tool adjustments.",
+        )
+        extra[3].metric("Total cuts", total_cuts_count(solution, opts))
     try:
         area = total_reusable_offcut_area(solution, opts)
         pieces = sum(
@@ -1230,7 +1274,7 @@ def _stats_panel(solution, project) -> None:
             )
         )
         if pieces:
-            extra[3].metric("Reusable scrap", fmt_area(area, u), help=f"{pieces} piece(s)")
+            extra[4].metric("Reusable scrap", fmt_area(area, u), help=f"{pieces} piece(s)")
     except NonGuillotinableError:
         pass
 
@@ -1618,8 +1662,10 @@ def _toolbar() -> bool:
             width="stretch",
             disabled=ss.opt_cut_method != "guillotine",
             help="Compare 2/3 stages and allowed first-cut directions. Preserve the selected "
-            "sheets/cost objective and yield, then prefer 2 main stages over 3, then fewer "
-            "settings and cuts and better leftovers. "
+            "sheets/cost objective and yield, then prefer fewer estimated settings and cuts, "
+            "better leftovers, and fewer main stages when otherwise tied. "
+            "Shows same-material alternatives when fewer settings need more cuts. "
+            "Eight samples per combination, up to 48 trials; can take longer than Optimize. "
             "Kerf, grain, trim, inventory and prototypes are unchanged.",
         ):
             ss.run_optimize_settings = True
@@ -1642,6 +1688,7 @@ def _run_solve() -> None:
             project = project.model_copy(update={"options": options})
             ss.settings_result = comparison
             ss.settings_applied = False
+            ss.settings_choice = 0
         else:
             solution = solve(
                 project,
@@ -1691,13 +1738,44 @@ def _render_results() -> None:
         solution, project = ss.result
         if ss.get("settings_result"):
             comparison = ss.settings_result
-            selected = comparison.selected.options
+            if len(comparison.choices) > 1:
+
+                def choice_label(index: int) -> str:
+                    choice = comparison.choices[index]
+                    work = estimate_manual_cut_metrics(
+                        choice.trial.solution.sheets, kerf=project.options.kerf
+                    )
+                    return (
+                        f"{choice.label}: {work.job_settings} settings / {work.cuts} cuts · "
+                        f"{choice.trial.options.cut_stages} stages / "
+                        f"{choice.trial.options.first_cut}"
+                    )
+
+                st.radio(
+                    "Compared cutlist",
+                    range(len(comparison.choices)),
+                    key="settings_choice",
+                    format_func=choice_label,
+                    on_change=_select_compared_layout,
+                    help="These are actual sampled layouts with the same best material use. "
+                    "Selecting one changes the displayed plan and all exports, "
+                    "not the saved settings.",
+                )
+            selected_trial = (
+                comparison.choices[ss.get("settings_choice", 0)].trial
+                if comparison.choices
+                else comparison.selected
+            )
+            selected = selected_trial.options
             for warning in comparison.warnings:
                 st.warning(warning)
-            st.success(
-                f"Compared {len(comparison.trials)} layouts: recommend {selected.cut_stages} "
-                f"main stages, first cut {selected.first_cut}. Material objective unchanged."
-            )
+            if not comparison.warnings:
+                default = comparison.selected.options
+                st.success(
+                    f"Compared {len(comparison.trials)} layouts: default for repeat stops is "
+                    f"{default.cut_stages} main stages, first cut {default.first_cut}. "
+                    "Material objective unchanged."
+                )
             st.button(
                 "Apply these settings",
                 on_click=_apply_settings,
@@ -1705,38 +1783,88 @@ def _render_results() -> None:
                 help="Save the recommended stage limit and first-cut direction to the project.",
             )
             st.caption(
-                "Recommended layout shown below. Project settings are unchanged until you apply."
+                "Current plan shown below; no verified recommendation is available."
+                if comparison.warnings
+                else (
+                    "Selected compared layout shown below. "
+                    "Project settings are unchanged until you apply."
+                )
                 if not ss.get("settings_applied")
                 else "Recommended settings applied to the project."
             )
+            if comparison.baseline is not None:
+                before = estimate_manual_cut_metrics(
+                    comparison.baseline.solution.sheets, kerf=selected.kerf
+                )
+                after = estimate_manual_cut_metrics(solution.sheets, kerf=selected.kerf)
+                st.caption(
+                    "Selected layout: estimated settings "
+                    f"{before.job_settings} → {after.job_settings}; "
+                    f"cuts {before.cuts} → {after.cuts}, compared with the best verified "
+                    "current-setting sample. Distinct settings are not actual tool adjustments."
+                )
             with st.expander("Compared layouts"):
                 rows = []
                 for trial in comparison.trials:
                     candidate = trial.solution
                     work = estimate_manual_cut_metrics(candidate.sheets, kerf=selected.kerf)
                     scrap = leftovers(candidate.sheets, selected)
+                    substantial = useful_leftovers(scrap, selected)
+                    largest = substantial.largest
+                    cost = candidate.total_cost(project.stock)
+                    savings = reusable_cost_savings(candidate, project.stock, selected)
                     rows.append(
                         {
+                            "Default": trial is comparison.selected and not comparison.warnings,
+                            "Displayed": trial is selected_trial,
+                            "Current-setting baseline": trial is comparison.baseline,
                             "Search stages": trial.searched_stages,
                             "Sufficient stages": trial.options.cut_stages,
                             "First cut": trial.options.first_cut,
                             "Sheets": candidate.sheets_used,
                             "Unplaced": len(candidate.unplaced),
                             "Yield (%)": round(candidate.stats()["total_yield"] * 100, 2),
-                            "Cost": candidate.total_cost(project.stock),
-                            "Settings": work.job_settings,
+                            "Cost": cost,
+                            "Effective cost (accounting)": (
+                                round(cost - savings, 2)
+                                if cost is not None and savings is not None
+                                else None
+                            ),
+                            "Estimated settings": work.job_settings,
                             "Cuts": work.cuts,
-                            "Substantial leftovers": len(useful_leftovers(scrap, selected).regions),
+                            "Substantial leftovers": len(substantial.regions),
+                            "Substantial leftover area": fmt_area(
+                                sum(region.area for region in substantial.regions),
+                                project.project.units,
+                            ),
+                            "Largest substantial leftover": (
+                                fmt_dims(
+                                    largest.length,
+                                    largest.width,
+                                    project.project.units,
+                                )
+                                if largest is not None
+                                else "None"
+                            ),
                         }
                     )
                 st.dataframe(rows, hide_index=True, width="stretch")
                 st.caption(
                     "Stages are the main alternating directions; an isolated part may "
-                    "still need a final trim. Results are the best of these bounded searches, "
+                    "still need a final trim. At the best material use, dominated layouts "
+                    "(no better on settings or cuts, worse on at least one) are not recommended. "
+                    "The default favors fewer measured dimensions, even if it needs more cuts; "
+                    "the fewest-cuts alternative makes that trade-off explicit. "
+                    "One-off blank cuts still require measuring. "
+                    "Leftover count alone is not quality: compare area and sizes too. "
+                    "Effective cost is an optional offcut-accounting estimate, not "
+                    "guaranteed savings or future reuse. "
+                    "Results are the best of these bounded searches, "
                     "not a proof of global optimality."
                 )
         _stats_panel(solution, project)
         _exports(solution, project)
+        _setting_reference(solution, project)
         _plan_grid(solution, project)
     else:
         st.info("Set up your project, then press **⚙ Optimize** — the plan appears here.")
@@ -1749,9 +1877,21 @@ def _render_results() -> None:
 
 def _apply_settings() -> None:
     ss = st.session_state
-    options = ss.settings_result.selected.options
+    options = (
+        ss.settings_result.choices[ss.get("settings_choice", 0)].trial.options
+        if ss.settings_result.choices
+        else ss.settings_result.selected.options
+    )
     ss.opt_cut_stages, ss.opt_first_cut = options.cut_stages, options.first_cut
     ss.settings_applied = True
+
+
+def _select_compared_layout() -> None:
+    ss = st.session_state
+    trial = ss.settings_result.choices[ss.settings_choice].trial
+    _, project = ss.result
+    ss.result = trial.solution, project.model_copy(update={"options": trial.options})
+    ss.settings_applied = False
 
 
 def main() -> None:

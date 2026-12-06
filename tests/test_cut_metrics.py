@@ -26,6 +26,7 @@ def test_repeated_strip_dimensions_count_one_setting_and_two_cuts() -> None:
     assert metrics.cuts == 2
     assert metrics.sheet_settings == (1,)
     assert metrics.job_settings == 1
+    assert metrics.setting_batches[0].slice_cuts == 2
 
 
 def test_only_an_end_slice_can_fall_away_without_a_setting() -> None:
@@ -44,11 +45,12 @@ def test_kerf_sliver_does_not_become_a_repeat_stop_setting() -> None:
 
     assert metrics.cuts == 1
     assert metrics.job_settings == 1
+    assert metrics.setting_batches[0].slice_cuts == 1
 
 
-def test_settings_are_reused_across_sheets_and_dimensions_round_to_half_mm() -> None:
+def test_settings_are_reused_across_sheets_ignoring_only_float_noise() -> None:
     first = _strip_sheet([400.0, 400.0, 400.0])
-    second = _strip_sheet([400.2, 400.2, 400.2])
+    second = _strip_sheet([400.0 + 1e-8] * 3)
 
     metrics = estimate_manual_cut_metrics([first, second])
 
@@ -56,6 +58,17 @@ def test_settings_are_reused_across_sheets_and_dimensions_round_to_half_mm() -> 
     assert metrics.sheet_settings == (1, 1)
     assert metrics.settings_per_sheet == 2
     assert metrics.job_settings == 1
+    assert metrics.setting_batches[0].slice_cuts == 4
+
+
+def test_nearby_but_different_dimensions_require_distinct_settings() -> None:
+    first = _strip_sheet([400.0] * 3)
+    second = _strip_sheet([400.2] * 3)
+
+    metrics = estimate_manual_cut_metrics([first, second])
+
+    assert metrics.job_settings == 2
+    assert {batch.dimension for batch in metrics.setting_batches} == {400.0, 400.2}
 
 
 def test_setting_batches_keep_cut_direction_separate() -> None:

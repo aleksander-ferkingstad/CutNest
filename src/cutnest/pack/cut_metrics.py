@@ -17,7 +17,6 @@ from cutnest.pack.cut_tree import (
     count_cuts,
 )
 
-_DIMENSION_STEP_MM = 0.5
 _EPS = 1e-6
 
 
@@ -37,6 +36,7 @@ class ManualSettingBatch:
     axis: Literal["x", "y"]
     dimension: float
     sheets: tuple[ManualSettingSheet, ...]
+    slice_cuts: int = 0
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,8 @@ def estimate_manual_cut_metrics(sheets: Iterable[Sheet], *, kerf: float = 0.0) -
     width of each slice containing parts is a setting; equal widths can reuse
     the same stop across the whole job only when the cut direction also matches.
     If every slice contains parts, the final slice falls away without a cut, so
-    either end can be treated as last.
+    either end can be treated as last. Only floating-point noise is rounded away;
+    different cut dimensions require different settings.
     """
     cuts = 0
     sheet_settings: list[int] = []
@@ -69,12 +70,13 @@ def estimate_manual_cut_metrics(sheets: Iterable[Sheet], *, kerf: float = 0.0) -
         tuple[Literal["x", "y"], float],
         dict[tuple[int, str], set[Placement]],
     ] = {}
+    setting_uses: dict[tuple[Literal["x", "y"], float], int] = {}
 
     for sheet in sheets:
         tree = build_cut_tree(sheet)
         cuts += count_cuts(tree, kerf=kerf)
         placements_by_setting: dict[tuple[Literal["x", "y"], float], set[Placement]] = {}
-        _collect_settings(tree, kerf, placements_by_setting)
+        _collect_settings(tree, kerf, placements_by_setting, setting_uses)
         sheet_batches = set(placements_by_setting)
         sheet_settings.append(len(sheet_batches))
         job_batches.update(sheet_batches)
@@ -106,6 +108,7 @@ def estimate_manual_cut_metrics(sheets: Iterable[Sheet], *, kerf: float = 0.0) -
                     )
                     for (sheet_index, stock_id), placements in sorted(sheet_parts.items())
                 ),
+                setting_uses[(axis, dimension)],
             )
             for (axis, dimension), sheet_parts in sorted(
                 batch_placements.items(), key=lambda item: (item[0][0], item[0][1])
@@ -118,6 +121,7 @@ def _collect_settings(
     node: CutNode,
     kerf: float,
     placements_by_setting: dict[tuple[Literal["x", "y"], float], set[Placement]],
+    setting_uses: dict[tuple[Literal["x", "y"], float], int],
 ) -> None:
     if not isinstance(node, CutBranch):
         return
@@ -133,9 +137,16 @@ def _collect_settings(
     if len(occupied) == len(slices) and widths:
         # Either end can be the final slice; do not assume a middle slice falls
         # away just because its width occurs only once.
-        setting_widths = min((set(widths[:-1]), set(widths[1:])), key=len)
+        cut_slices = min(
+            (occupied[:-1], occupied[1:]),
+            key=lambda items: len({_round_dimension(extent) for extent, _ in items}),
+        )
     else:
-        setting_widths = set(widths)
+        cut_slices = occupied
+    setting_widths = {_round_dimension(extent) for extent, _ in cut_slices}
+    for extent, _ in cut_slices:
+        batch = (node.axis, _round_dimension(extent))
+        setting_uses[batch] = setting_uses.get(batch, 0) + 1
 
     for extent, segment in occupied:
         dimension = _round_dimension(extent)
@@ -145,7 +156,7 @@ def _collect_settings(
             )
 
     for _, segment in slices:
-        _collect_settings(segment, kerf, placements_by_setting)
+        _collect_settings(segment, kerf, placements_by_setting, setting_uses)
 
 
 def _parallel_slices(node: CutNode, axis: str) -> list[tuple[float, CutNode]]:
@@ -172,4 +183,4 @@ def _iter_placements(node: CutNode) -> set[Placement]:
 
 
 def _round_dimension(value: float) -> float:
-    return round(value / _DIMENSION_STEP_MM) * _DIMENSION_STEP_MM
+    return round(value, 6)

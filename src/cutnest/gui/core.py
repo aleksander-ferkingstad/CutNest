@@ -8,6 +8,7 @@ validation/solving, and renders whatever comes back.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import MutableMapping, MutableSequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -24,8 +25,11 @@ from cutnest.pack.base import Solution
 from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
 from cutnest.pack.refine import leftovers, supports_stages
 from cutnest.pack.registry import pool_for, prepare_strategy
+from cutnest.pack.validate import validate_solution
 from cutnest.params import ParamError, substitute_params
 from cutnest.units import to_mm
+
+logger = logging.getLogger(__name__)
 
 
 class EngineUnavailable(RuntimeError):
@@ -197,10 +201,18 @@ class SettingsTrial:
 
 
 @dataclass(frozen=True)
+class SettingsChoice:
+    label: str
+    trial: SettingsTrial
+
+
+@dataclass(frozen=True)
 class SettingsResult:
     selected: SettingsTrial
     trials: tuple[SettingsTrial, ...]
     warnings: tuple[str, ...] = ()
+    baseline: SettingsTrial | None = None
+    choices: tuple[SettingsChoice, ...] = ()
 
 
 def optimize_settings(
@@ -215,7 +227,8 @@ def optimize_settings(
     plan = expand(project)
     prototypes = any(asm.enabled and asm.prototype for asm in project.assembly.values())
     trials: list[SettingsTrial] = []
-    baseline: SettingsTrial | None = None
+    fallback: SettingsTrial | None = None
+    current_trials: list[SettingsTrial] = []
     directions = (
         ("any", "horizontal", "vertical") if options.first_cut == "any" else (options.first_cut,)
     )
@@ -227,7 +240,7 @@ def optimize_settings(
         if (stages, direction) != (options.cut_stages, options.first_cut)
     )
     for requested in candidates:
-        for _ in range(4):
+        for _ in range(8):
             candidate = requested
             strategy = prepare_strategy(
                 pool_for(options.cut_method)[0],
@@ -238,26 +251,32 @@ def optimize_settings(
                 compare_settings=False,
             )
             solution = strategy.solve(plan, candidate)
+            violations = validate_solution(solution, plan, candidate)
+            if violations:
+                logger.warning("settings candidate rejected: %s", violations[0])
+                continue
             trial = SettingsTrial(candidate, solution, requested.cut_stages)
-            if baseline is None:
-                baseline = trial
+            if requested is options and fallback is None:
+                fallback = trial
             if all(supports_stages(sheet, candidate) for sheet in solution.sheets):
                 simpler = candidate.model_copy(update={"cut_stages": 2})
                 if all(supports_stages(sheet, simpler) for sheet in solution.sheets):
                     candidate = simpler
-                trials.append(SettingsTrial(candidate, solution, requested.cut_stages))
+                trial = SettingsTrial(candidate, solution, requested.cut_stages)
+                trials.append(trial)
+                if requested is options:
+                    current_trials.append(trial)
 
-    if not trials:
-        if baseline is None:
-            raise ProjectError("No cutting settings were evaluated.")
+    if not current_trials:
+        if fallback is None:
+            raise ProjectError("The current settings produced no valid cutting plan.")
         return SettingsResult(
-            baseline,
-            (baseline,),
-            ("Could not independently verify the compared staging; kept the current plan.",),
+            fallback,
+            (fallback,),
+            ("Could not independently verify the current staging; kept the current plan.",),
         )
 
-    # Equal material use: fewer stages first, then less manual cutting effort.
-    def rank(trial: SettingsTrial) -> tuple[int, int, float, int, float, int, int, int, float]:
+    def rank(trial: SettingsTrial) -> tuple[int, int, float, int, float, int, int, float, int]:
         solution = trial.solution
         primary = (
             solution.total_cost(plan.stocks)
@@ -273,22 +292,41 @@ def optimize_settings(
             primary or 0.0,
             solution.sheets_used,
             sum(sheet.total_area for sheet in solution.sheets),
-            trial.options.cut_stages,
             work.job_settings,
             work.cuts,
             -leftovers(solution.sheets, options).concentration,
+            trial.options.cut_stages,
         )
 
     eligible = [(rank(trial), trial) for trial in trials]
-    if baseline is not None:
-        baseline_rank = next(
-            (key for key, trial in eligible if trial.solution is baseline.solution), None
+    baseline = min(current_trials, key=rank)
+    baseline_rank = rank(baseline)
+    material_rank = min(key[:5] for key, _ in eligible)
+    same_material = [(key, trial) for key, trial in eligible if key[:5] == material_rank]
+    frontier = [
+        (key, trial)
+        for key, trial in same_material
+        if not any(
+            other[5] <= key[5] and other[6] <= key[6] and (other[5] < key[5] or other[6] < key[6])
+            for other, _ in same_material
         )
-        if baseline_rank is not None:
-            eligible = [
-                (key, trial)
-                for key, trial in eligible
-                if key[:6] != baseline_rank[:6]
-                or (key[6] <= baseline_rank[6] and key[7] <= baseline_rank[7])
-            ]
-    return SettingsResult(min(eligible, key=lambda item: item[0])[1], tuple(trials))
+    ]
+    selected = min(frontier, key=lambda item: item[0])[1]
+    fewest_cuts = min(frontier, key=lambda item: (item[0][6], item[0][5], item[0][7], item[0][8]))[
+        1
+    ]
+    named = [
+        ("Fewest estimated settings", selected),
+        ("Fewest cuts", fewest_cuts),
+    ]
+    if baseline_rank[:5] == material_rank:
+        named.append(("Current-setting baseline", baseline))
+    choices: list[SettingsChoice] = []
+    for label, trial in named:
+        for index, choice in enumerate(choices):
+            if choice.trial.options == trial.options and choice.trial.solution == trial.solution:
+                choices[index] = SettingsChoice(f"{choice.label} / {label}", choice.trial)
+                break
+        else:
+            choices.append(SettingsChoice(label, trial))
+    return SettingsResult(selected, tuple(trials), baseline=baseline, choices=tuple(choices))

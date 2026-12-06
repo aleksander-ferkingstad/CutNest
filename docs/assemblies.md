@@ -13,10 +13,10 @@ common workflows aimed at prototyping and incremental builds.
 
 ## Choosing assemblies for a plan
 
-Each assembly is included by default. In the GUI, **Exclude from plan** keeps
-the assembly and its parts in the project but leaves them out of optimization.
-Use **Include in plan** to restore it, or **Include only this** to plan just
-that assembly. At least one assembly must be included to optimize.
+Each assembly is included by default. In the GUI, check **Exclude** to keep
+the assembly and its parts saved and editable while leaving them out of the
+cutting plan. The checkbox's help explains this behavior. Uncheck it to include
+the assembly again. At least one assembly must be included to optimize.
 
 The choice is saved in the project file as `enabled = false` for an excluded
 assembly; the CLI also omits it. Set `enabled = true` or remove the field to
