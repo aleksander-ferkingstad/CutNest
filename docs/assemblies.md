@@ -49,6 +49,10 @@ Two options shape the prototype run:
   `--no-prototype-fill` keeps them to prototype parts only, so cutting just those
   sheets gives one test build of each prototype assembly and nothing else.
 
+Free cutting, or a material group containing grained parts and stock with
+differing grain directions, currently keeps the front sheets prototype-only
+even when filling is selected.
+
 `--prototype-all --no-prototype-fill` therefore lays out one of each assembly
 on its own sheets, followed by the rest of the job. The GUI's **First sheets**
 setting controls filling; mark each desired assembly individually. The older

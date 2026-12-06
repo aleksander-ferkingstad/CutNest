@@ -1177,3 +1177,90 @@ and saw passes**; the central challenge is generating useful alternatives.
   not hidden behind utilization. Inferred metrics are not physical cutting
   times, actual adjustment counts, an executable saw order or proof of global
   optimality. Original projects were preserved; no commit or push was made.
+
+## P-27 — All-benchmark option matrix and feedback
+
+- **Coverage:** Ran all 18 benchmark projects through two and three stages,
+  any/horizontal/vertical first cuts and repeatable settings on/off: 216
+  guillotine cases. Added 18 free-cut cases, ten priced guillotine cases and
+  four prototype/fill variants, for 248 cases. Input hashes were checked
+  before and after each project.
+- **Checks:** Compared each fixed incoming layout with its consolidated
+  result; checked instance and sheet membership, material and inventory,
+  bounds, clearance, grain, independent stage support and prototype-only front
+  sheets where requested. The first run exposed one failure: the 1,200-part
+  free-cut job placed nothing with the automatic budget. A longer budget placed
+  all parts. Separately, the mixed-size cost-objective project used two small
+  sheets even when minimizing sheet count, despite one larger sheet fitting
+  both parts.
+- **Visual feedback:** Reviewed before/after sheet images across ordinary
+  panels, strips, banding, grain-locked and imperial projects, plus examples
+  of prototypes, reclaimed offcuts and the large job. A with-oversize sheet
+  grouped three panels and reduced inferred cuts 16 to 14 and leftover
+  rectangles 6 to 4, but its largest rectangle changed from 383.6 x 1200 to
+  732.2 x 402.2 mm. Neither shape is universally preferable: the latter is
+  squarer, but has less area. These are geometric proxies, not verified
+  workshop operations.
+
+## P-28 — Objective and free-cut budget corrections
+
+- **Tried:** Select PackingSolver's variable-sized-bin objective for different
+  stock sizes, giving fresh sheets equal weight for sheet minimization while
+  retaining prices for cost minimization and the existing offcut preference.
+  With an automatic budget, retry a free-cut material group that placed no
+  parts once at the ten-second cap. Positive explicit budgets and partially
+  placed groups are not retried.
+- **Material isolation:** The initial retry operated on the whole project; a
+  focused multi-material test showed that it missed an empty material when
+  another material had succeeded. Changed the retry to operate per material.
+  A failed retry logs the error and retains successfully placed materials.
+- **Result:** On the mixed-size fixture, sheet minimization now uses one large
+  sheet costing 50; cost minimization uses two small sheets costing 20. Both
+  guillotine and free-cut objectives have focused tests. The complete 248-case
+  matrix passed after the objective and budget changes; after isolating the
+  retry per material, all 18 free-cut cases were rerun successfully. The large
+  job placed all 1,200 parts on 95 sheets in 11.19 s, with an explicit retry
+  warning, rather than returning an empty plan.
+- **Paired guillotine results:** All 230 fixed-input guillotine layouts kept
+  the same parts, sheets, material, cost and yield; inferred job-wide
+  dimensions and cuts never increased. Dimensions fell in 64 cases and cuts
+  in 81. Raw leftover counts fell in 81 cases and were unchanged in 149.
+  The largest inferred rectangle increased in 30 cases, decreased in six and
+  was unchanged in 194; fewer rectangles does not guarantee a larger offcut.
+  For example, a many-strips sheet changed its largest rectangle from
+  2440 x 1011 to 1840 x 1220 mm while inferred dimensions fell from four to
+  two and inferred cuts stayed at 17.
+- **Known option limitation:** The kitchen benchmark uses 16-17 sheets with
+  guillotine prototype filling but 18 with free cutting. The free-cut prototype
+  path currently keeps the front sheets prototype-only even when filling is
+  selected; a material group with mixed stock-grain directions and grained
+  parts also triggers this fallback. The options are therefore not equivalent,
+  and the limitation is now documented. No physical cutting trial or
+  global-optimum proof was performed.
+
+## P-29 — Final verification
+
+- **Additional option coverage:** Ran free-cut cost optimization on all five
+  priced benchmarks; all passed. Together with the 230 guillotine cases and
+  the rerun of 18 free-cut sheet cases, this covers 253 distinct combinations.
+  The mixed-size project used one sheet at cost 50 for the sheet objective,
+  versus two at cost 20 for the cost objective; the other four priced projects
+  had the same sheet counts and costs under both free-cut objectives.
+- **Representative outcomes:** Across the 12 guillotine grid settings,
+  kitchen-v2 consistently placed 102 parts on ten sheets at 74.6945% yield and
+  cost 17,238; inferred dimensions ranged from 37 to 54 and cuts from 121 to
+  132. Multi-stock consistently placed 30 parts on six sheets at 69.8737%
+  yield, with 5-10 inferred dimensions and 36 inferred cuts.
+- **Real mixed-material retry:** Forced the first large-material result to be
+  empty, then used the actual free-cut binary for the retry and a second
+  material. Both groups validated with all 1,202 parts placed on 95 sheets
+  in 10.20 s; only the empty group received the longer budget.
+- **Release checks:** `uv run pytest` passed all 450 tests in 352.11 s.
+  `uv run cutnest-bench --no-pdf` passed all 18 projects with no unplaced
+  parts. Against the stored benchmark baselines, the largest reported offcut
+  was smaller for bookshelf-simple (-79%, while using one fewer sheet),
+  cutlistevo-comparison (-66%), kitchen-v2 (-9.6%), many-strips (-9.0%),
+  with-oversize (-20.2%) and workshop (-40%); these are descriptive trade-offs,
+  not verified physical scrap. The modified Python files passed Ruff lint and
+  formatting, the solver passed Pyright, and whitespace checks passed.
+  Benchmark input hashes remained unchanged.

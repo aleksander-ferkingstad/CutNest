@@ -32,6 +32,10 @@ Options:
   --help                  Show this message and exit.
 ```
 
+For free cutting, or a material group containing grained parts and stock with
+differing grain directions, prototype sheets currently remain prototype-only
+even when `--prototype-fill` is selected.
+
 [click]: https://click.palletsprojects.com/
 
 ## Common invocations

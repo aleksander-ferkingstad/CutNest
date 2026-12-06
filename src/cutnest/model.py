@@ -215,8 +215,9 @@ class Options(BaseModel):
     # as sheet material rather than tracked as scrap (None = no upper bound).
     min_reusable_side: NonNegativeFloat = 100.0
     max_reusable_side: PositiveFloat | None = None
-    # PackingSolver time budget in seconds. 0 uses the 1 s default; positive
-    # values override it up to the 10 s hard cap (see resolve_time_limit).
+    # PackingSolver time budget in seconds. 0 starts at 1 s; an empty free-cut
+    # material group retries at the 10 s cap. Positive values override the
+    # default up to that cap (see resolve_time_limit).
     deep_budget: NonNegativeFloat = 0.0
 
     @model_validator(mode="before")

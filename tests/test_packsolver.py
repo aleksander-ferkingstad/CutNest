@@ -134,6 +134,25 @@ def test_cost_objective_picks_cheapest_stock() -> None:
     assert {s.stock_id for s in sol_b.sheets} == {"b"}
 
 
+@pytest.mark.parametrize(
+    ("objective", "stock_id", "count", "cost"),
+    [("sheets", "large", 1, 50.0), ("cost", "small", 2, 20.0)],
+)
+def test_mixed_stock_sizes_respect_the_selected_objective(
+    objective: str, stock_id: str, count: int, cost: float
+) -> None:
+    project = load_project(PROJECTS / "cost-objective.toml")
+    plan = expand(project)
+    options = project.options.model_copy(update={"objective": objective})
+
+    solution = PackSolverStrategy().solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert not solution.unplaced
+    assert solution.sheets_per_stock() == {stock_id: count}
+    assert solution.total_cost(project.stock) == cost
+
+
 @pytest.mark.parametrize("first_cut", ["any", "horizontal", "vertical"])
 def test_packsolver_honours_first_cut(first_cut: str) -> None:
     # Forcing the first guillotine cut direction must still place everything; an

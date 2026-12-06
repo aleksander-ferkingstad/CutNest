@@ -9,6 +9,7 @@ run on a bare machine stays green. The degrade-path tests need no binary.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from cutnest.expand import expand
 from cutnest.loader import load_project
 from cutnest.model import Project
 from cutnest.pack import packsolver
+from cutnest.pack.base import Placement, Sheet
 from cutnest.pack.packsolver import PackSolverFreeStrategy
 from cutnest.pack.registry import pool_for
 from cutnest.pack.validate import validate_solution
@@ -92,6 +94,123 @@ def test_free_is_feasible_and_places_everything(stem: str) -> None:
     assert not validate_solution(sol, plan, opts)
     assert sol.parts_placed == len(plan)
     assert sol.unplaced == ()
+
+
+@needs_free
+@pytest.mark.parametrize(
+    ("objective", "stock_id", "count", "cost"),
+    [("sheets", "large", 1, 50.0), ("cost", "small", 2, 20.0)],
+)
+def test_free_mixed_stock_sizes_respect_the_selected_objective(
+    objective: str, stock_id: str, count: int, cost: float
+) -> None:
+    project = load_project(PROJECTS / "cost-objective.toml")
+    plan = expand(project)
+    options = project.options.model_copy(update={"cut_method": "free", "objective": objective})
+
+    solution = PackSolverFreeStrategy().solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert not solution.unplaced
+    assert solution.sheets_per_stock() == {stock_id: count}
+    assert solution.total_cost(project.stock) == cost
+
+
+@pytest.mark.parametrize(
+    ("budget", "initial_partial", "retry_succeeds", "expected_budgets", "placed"),
+    [
+        (0.0, False, True, [1.0, 10.0], 2),
+        (0.0, False, False, [1.0, 10.0], 0),
+        (3.0, False, True, [3.0], 0),
+        (0.0, True, True, [1.0], 1),
+    ],
+)
+def test_free_automatic_budget_retries_only_an_empty_solve(
+    monkeypatch, budget, initial_partial, retry_succeeds, expected_budgets, placed
+) -> None:
+    project = load_project(PROJECTS / "cost-objective.toml")
+    plan = expand(project)
+    options = project.options.model_copy(
+        update={"cut_method": "free", "objective": "sheets", "deep_budget": budget}
+    )
+    budgets = []
+    monkeypatch.setattr(packsolver, "_binary", lambda *args: "test-binary")
+
+    def fake_solve(self, binary, instances, stocks, options, time_limit, **kwargs):
+        budgets.append(time_limit)
+        stock = next(stock for stock in stocks if stock.id == "small")
+        selected = (
+            instances
+            if time_limit == 10.0 and retry_succeeds
+            else instances[: 1 if initial_partial else 0]
+        )
+        return [
+            Sheet(
+                stock.id,
+                index,
+                stock.length,
+                stock.width,
+                (Placement(instance, 0, 0, instance.length, instance.width, False),),
+            )
+            for index, instance in enumerate(selected)
+        ]
+
+    monkeypatch.setattr(PackSolverFreeStrategy, "_solve_material", fake_solve)
+    solution = PackSolverFreeStrategy().solve(plan, options)
+
+    assert budgets == expected_budgets
+    assert solution.parts_placed == placed
+    assert len(solution.unplaced) == len(plan.instances) - placed
+    assert not validate_solution(solution, plan, options)
+
+
+@pytest.mark.parametrize(("retry_fails", "placed"), [(False, 3), (True, 1)])
+def test_free_retries_an_empty_material_without_discarding_other_materials(
+    monkeypatch, caplog, retry_fails, placed
+) -> None:
+    project = load_project(PROJECTS / "cost-objective.toml")
+    plan = expand(project)
+    other_part = replace(plan.instances[0], material="other")
+    other_stock = plan.stocks["small"].model_copy(update={"id": "other-small", "material": "other"})
+    plan = replace(
+        plan,
+        instances=(*plan.instances, other_part),
+        stocks={**plan.stocks, other_stock.id: other_stock},
+        by_material={**plan.by_material, "other": (other_part,)},
+        stocks_by_material={**plan.stocks_by_material, "other": [other_stock]},
+    )
+    options = project.options.model_copy(update={"cut_method": "free", "objective": "sheets"})
+    calls = []
+    monkeypatch.setattr(packsolver, "_binary", lambda *args: "test-binary")
+
+    def fake_solve(self, binary, instances, stocks, options, time_limit, **kwargs):
+        material = instances[0].material
+        calls.append((material, time_limit))
+        if material == "plywood" and time_limit == 1.0:
+            return []
+        if material == "plywood" and retry_fails:
+            raise OSError("test retry failure")
+        stock = stocks[0]
+        return [
+            Sheet(
+                stock.id,
+                index,
+                stock.length,
+                stock.width,
+                (Placement(instance, 0, 0, instance.length, instance.width, False),),
+            )
+            for index, instance in enumerate(instances)
+        ]
+
+    monkeypatch.setattr(PackSolverFreeStrategy, "_solve_material", fake_solve)
+    solution = PackSolverFreeStrategy().solve(plan, options)
+
+    assert calls == [("plywood", 1.0), ("plywood", 10.0), ("other", 1.0)]
+    assert solution.parts_placed == placed
+    assert len(solution.unplaced) == len(plan.instances) - placed
+    assert not validate_solution(solution, plan, options)
+    if retry_fails:
+        assert "test retry failure" in caplog.text
 
 
 @needs_free

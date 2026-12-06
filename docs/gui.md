@@ -65,10 +65,14 @@ cutnest-gui --online             # browser-based file handling for remote use
   stock cost includes all sheets used, including those on hand.
 - Marking an assembly as a prototype automatically packs one copy on the front
   sheets. *First sheets* chooses whether those sheets are topped up with other
-  parts or hold prototype parts only.
+  parts or hold prototype parts only. Free cutting and material groups with
+  grained parts and differing stock-grain directions currently keep front
+  sheets prototype-only even when filling is selected.
 - Parts without grain may rotate; a part with grain follows its stock's grain.
-  The solver uses an automatic time budget unless the project specifies
-  `deep_budget`. Repeatable settings are optional and off by default.
+  The solver uses an automatic time budget unless the project specifies a
+  positive `deep_budget`. If a free-cut material group places no parts with the
+  automatic budget, it retries once with a longer, capped budget; explicit
+  budgets are not raised. Repeatable settings are optional and off by default.
 - The **Optimize** button runs the same pack pipeline as the CLI. The **Results**
   tab shows the headline stats (sheets, yield, cost, cuts, reusable scrap),
   including a card for sheets used by each stock and thickness, with sheet

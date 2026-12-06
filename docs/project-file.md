@@ -44,7 +44,9 @@ See [`cutlist.toml`](../cutlist.toml) for a full annotated example.
 
 Stock and reclaimed offcuts with the same exact `material` form a group from
 which parts with that material can be cut. All entries in a group must have the
-same thickness; use distinct material names for different thicknesses.
+same thickness; use distinct material names for different thicknesses. For
+different full-sheet sizes, the sheets objective favors fewer sheets, while
+the cost objective can choose more sheets when they cost less.
 
 When inventory is insufficient, the plan includes additional full sheets and
 reports the shortage by stock type. Mark at most one full-stock entry per
@@ -62,6 +64,10 @@ see [Parametric dimensions](plan-parametric-dimensions.md).
 mode. Solver dimensions use a 0.1 mm grid: parts and clearance are rounded up
 and usable stock down. This conservative rounding can make a near-exact fit
 unavailable, but avoids plans with insufficient clearance.
+
+When `deep_budget` is omitted or `0`, a free-cut material group that places no
+parts retries once with a longer, capped budget. A positive explicit budget is
+not increased.
 
 Set `prefer_fewer_cuts = true` to compare several guillotine layouts and prefer
 the one with the fewest distinct repeat-stop settings, then the fewest saw

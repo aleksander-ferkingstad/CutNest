@@ -111,7 +111,9 @@ Each solves **per material**: it buckets instances by shape (`_bucket`, which
 groups identical `(length, width)` parts and tracks copies), writes
 PackingSolver `items.csv` / `bins.csv`, shells out to the binary with a
 certificate path, and parses the certificate back into validated `Sheet`
-geometry.
+geometry. Pools with different sheet sizes use variable-sized bin packing even
+for the sheets objective, with equal weights for full sheets. The cost
+objective uses prices, and offcuts retain their preference in either objective.
 
 ### 3.2 Shared solution model
 
@@ -147,7 +149,9 @@ near-exact fractional-millimetre fits.
 
 PackingSolver uses the requested guillotine stage limit (default three) and a per-call
 time limit from `resolve_time_limit(options)` (`deep_budget`, default 1.0 s,
-clamped to a 10.0 s hard max).
+clamped to a 10.0 s hard max). With an automatic budget, a free-cut material
+group that places no parts retries once at the 10.0 s cap; an explicit budget is
+not raised.
 Initial orientation is always passed explicitly, including `any`; omitting it
 would inherit the engine's vertical default. NonExact staging permits final
 isolated-part trims beyond the main alternating subdivisions.

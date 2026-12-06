@@ -39,11 +39,8 @@ _SCALE = 10
 # Default stage count. 3-stage is the fair headline (it reaches the deepest
 # layouts CutNest's pool wants); the binary also accepts more.
 _DEFAULT_STAGES = 3
-# Per-material time budget when the project leaves ``[options].deep_budget``
-# at the default of 0. PackingSolver reaches its best in <0.1 s even on the
-# 1200-part bench job, so 1 s of headroom is plenty and keeps the default
-# CLI run snappy (otherwise we burn the full ``_MAX_TIME_S`` cap per
-# material on every invocation, ~10 s extra wall-clock for nothing).
+# Initial per-material budget when ``[options].deep_budget`` is automatic.
+# A free-cut material group that places nothing retries once with the larger cap.
 _DEFAULT_TIME_S = 1.0
 # Hard cap on the anytime budget. Users who explicitly set a larger
 # ``deep_budget`` (or pass ``--time-budget``) get clamped to this so a
@@ -147,16 +144,18 @@ def _to_cost(cost: float) -> int:
     return round(cost * 100)
 
 
-# Uniform fresh-sheet cost used when offcuts are present but the objective is
-# sheet count: free offcuts (cost 0) get consumed first, then the solver
-# minimizes the number of fresh sheets (all equal cost).
+# Uniform fresh-sheet weight for sheet-count optimization with mixed sizes or
+# offcuts. Offcuts have a smaller weight so existing scrap is preferred.
 _FRESH_SHEET_COST = 1000
 
 
-def _use_variable_bins(stocks, options: Options) -> bool:
-    """Whether to minimize bin cost (vs count): explicit cost mode, or any free
-    offcut bin to prefer before fresh stock."""
-    return options.objective == "cost" or any(s.is_offcut for s in stocks)
+def _use_variable_bins(stocks: list[Stock], options: Options) -> bool:
+    """Use variable-sized packing for priced, reclaimed, or differently sized stock."""
+    return (
+        options.objective == "cost"
+        or any(stock.is_offcut for stock in stocks)
+        or len({(stock.length, stock.width) for stock in stocks}) > 1
+    )
 
 
 def _bin_cost(stk, options: Options) -> int:
@@ -591,28 +590,53 @@ class PackSolverFreeStrategy:
             for material, instances in plan.by_material.items():
                 stocks = plan.stocks_by_material[material]
                 parts = list(instances)
-                if _mixed_grain(stocks, parts, options):
-                    sheets = _solve_mixed_grain(
-                        self._solve_material,
-                        binary,
-                        parts,
-                        stocks,
-                        options,
-                        time_limit,
-                        additional_stock_ids=plan.additional_stock_ids,
-                    )
-                elif any(stock.id in plan.additional_stock_ids for stock in stocks):
-                    sheets = _solve_available_first(
-                        self._solve_material,
-                        binary,
-                        parts,
-                        stocks,
-                        options,
-                        time_limit,
-                        plan.additional_stock_ids,
-                    )
-                else:
-                    sheets = self._solve_material(binary, parts, stocks, options, time_limit)
+                budgets = [time_limit]
+                if options.deep_budget == 0 and time_limit < _MAX_TIME_S:
+                    budgets.append(_MAX_TIME_S)
+                sheets: list[Sheet] = []
+                for attempt, budget in enumerate(budgets):
+                    if attempt:
+                        logger.warning(
+                            "packsolver-free: no %s parts placed within the automatic %.1f s "
+                            "budget; retrying with up to %.1f s",
+                            material,
+                            time_limit,
+                            budget,
+                        )
+                    try:
+                        if _mixed_grain(stocks, parts, options):
+                            sheets = _solve_mixed_grain(
+                                self._solve_material,
+                                binary,
+                                parts,
+                                stocks,
+                                options,
+                                budget,
+                                additional_stock_ids=plan.additional_stock_ids,
+                            )
+                        elif any(stock.id in plan.additional_stock_ids for stock in stocks):
+                            sheets = _solve_available_first(
+                                self._solve_material,
+                                binary,
+                                parts,
+                                stocks,
+                                options,
+                                budget,
+                                plan.additional_stock_ids,
+                            )
+                        else:
+                            sheets = self._solve_material(binary, parts, stocks, options, budget)
+                    except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
+                        if not attempt:
+                            raise
+                        logger.warning(
+                            "packsolver-free: retry for %s failed (%s); leaving it unplaced",
+                            material,
+                            e,
+                        )
+                        break
+                    if sheets or not parts:
+                        break
                 all_sheets.extend(sheets)
         except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
             logger.warning("packsolver-free: external solve failed (%s); degrading", e)
