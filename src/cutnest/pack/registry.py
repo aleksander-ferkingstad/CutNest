@@ -8,6 +8,7 @@ from cutnest.model import CutMethod, Options, Project
 from cutnest.pack.base import Strategy
 from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
 from cutnest.pack.prototype import PrototypeFirstStrategy
+from cutnest.pack.refine import ConsolidationStrategy
 from cutnest.pack.shortage import ShortageStrategy
 from cutnest.pack.workshop import WorkshopStrategy
 
@@ -52,21 +53,28 @@ def prepare_strategy(
     *,
     prototype_first: bool,
     prototype_fill: bool = True,
+    compare_settings: bool = True,
 ) -> Strategy:
     """Wrap ``strategy`` for prototype-first packing and repeatable settings.
 
     ``prototype_fill=False`` keeps the prototype front sheets free of bulk parts.
     To prototype every assembly, pass a project from ``with_all_prototypes``.
+    An outer settings search can disable duplicate comparisons while retaining
+    the repeat-first candidates.
     """
     has_prototype = False
     if prototype_first:
-        prototype_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
+        prototype_ids = frozenset(
+            aid for aid, asm in project.assembly.items() if asm.enabled and asm.prototype
+        )
         if prototype_ids:
             strategy = PrototypeFirstStrategy(strategy, prototype_ids, fill_gaps=prototype_fill)
             has_prototype = True
     if options.prefer_fewer_cuts and options.cut_method == "guillotine":
-        strategy = WorkshopStrategy(strategy, include_human_strip=not has_prototype)
-    return ShortageStrategy(strategy)
+        strategy = WorkshopStrategy(
+            strategy, include_human_strip=not has_prototype, compare_settings=compare_settings
+        )
+    return ConsolidationStrategy(ShortageStrategy(strategy))
 
 
 def benchmark_strategies() -> tuple[str, ...]:

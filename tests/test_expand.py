@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 from cutnest.expand import expand
 from cutnest.loader import load_project
+from cutnest.model import Project
 
 FULL_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "full_sample.toml"
 
@@ -44,3 +48,17 @@ def test_oversize_is_applied_to_dimensions() -> None:
     for d in doors:
         assert d.length == 724.0
         assert d.width == 400.0
+
+
+def test_excluded_assemblies_are_kept_but_not_expanded_or_validated_for_fitting() -> None:
+    project = _project()
+    raw = project.model_dump()
+    excluded = raw["assembly"]["60cm-cabinet"]
+    excluded["enabled"] = False
+    excluded["parts"][0]["stock"] = "not-in-stock"
+    project = Project.model_validate(raw)
+    assert project.assembly["60cm-cabinet"].parts[0].stock == "not-in-stock"
+    assert {instance.assembly_id for instance in expand(project).instances} == {"80cm-cabinet"}
+    raw["assembly"]["80cm-cabinet"]["enabled"] = False
+    with pytest.raises(ValidationError, match="include at least one assembly"):
+        Project.model_validate(raw)

@@ -11,6 +11,17 @@ CutNest groups parts into **assemblies** (e.g. one cabinet carcass). You then
 declare how many of each assembly you want to build. This unlocks a few less
 common workflows aimed at prototyping and incremental builds.
 
+## Choosing assemblies for a plan
+
+Each assembly is included by default. In the GUI, **Exclude from plan** keeps
+the assembly and its parts in the project but leaves them out of optimization.
+Use **Include in plan** to restore it, or **Include only this** to plan just
+that assembly. At least one assembly must be included to optimize.
+
+The choice is saved in the project file as `enabled = false` for an excluded
+assembly; the CLI also omits it. Set `enabled = true` or remove the field to
+include it again.
+
 ## Prototyping marked assemblies
 
 Packs one full copy of each `prototype = true` assembly onto the front sheets, so
@@ -33,7 +44,7 @@ parts = [
 
 Two options shape the prototype run:
 
-- `--prototype-all` prototypes every assembly, ignoring the `prototype` flags.
+- `--prototype-all` prototypes every included assembly, ignoring the `prototype` flags.
 - By default the front sheets are topped up with other parts to save material.
   `--no-prototype-fill` keeps them to prototype parts only, so cutting just those
   sheets gives one test build of each prototype assembly and nothing else.

@@ -170,7 +170,9 @@ def _evaluate(
         prototype_first=(
             prototype_first
             if prototype_first is not None
-            else any(assembly.prototype for assembly in project.assembly.values())
+            else any(
+                assembly.enabled and assembly.prototype for assembly in project.assembly.values()
+            )
         ),
         prototype_fill=prototype_fill,
     )

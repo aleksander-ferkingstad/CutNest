@@ -654,3 +654,174 @@ and saw passes**; the central challenge is generating useful alternatives.
 3. E2 and E1 alongside the next real cutting session.
 4. E4 as three fixed choices once a generator gives layouts that actually
    differ. Add a slider only if there is a real range between them.
+
+## P-15 — Settings search and leftover consolidation (2026-12-06), pass 1
+
+- **Feedback:** Equal yield hides whether a plan needs two or three main cut
+  stages, and whether its leftovers are one useful rectangle or several
+  fragments. Reusable-offcut bounds are difficult to choose. The user requested
+  an optimization round with an independent-model review of kitchen-v2 and
+  another project chosen by the reviewer, with each pass recorded here.
+- **Baseline:** Used a session snapshot of the user's current kitchen-v2
+  (102 parts, all assemblies included). Both stage settings place everything on
+  10 sheets, cost 17,238, with 74.6945% usable-area yield. One measured 2-stage
+  run had 50 settings, 133 cuts and 41 leftovers; a 3-stage run had 55 settings,
+  131 cuts and 39 leftovers. Layouts vary between solver invocations; these are
+  observations, not stable guarantees.
+- **Tried:** A bounded comparison of stage limits 2/3 and allowed first-cut
+  directions, retaining the chosen material objective, grain, clearance,
+  inventory, and prototype behavior. The draft initially ranks fewer main
+  stages before settings/cuts at equal material use. Selected settings are
+  applied to the GUI and auto-saved, with a candidate comparison table.
+- **Root-cause correction:** `first_cut = "any"` previously omitted the engine
+  flag, inheriting PackingSolver's vertical default. Both full and prototype
+  solves now explicitly pass `any`, enabling either orientation.
+- **Leftovers:** Added conservative gap compaction within independent rows or
+  columns. It keeps stock, part identities, orientation and sheet order fixed,
+  checks the requested staged non-exact decomposition, and accepts no increase
+  in job-wide settings or saw passes. Squared leftover area breaks otherwise
+  equal ties; it does not redefine yield or assume every piece is reusable.
+- **Screenshot experiment:** Reconstructed six 800×560 sides, two narrow
+  vertical strips and three 764×80 bottom strips. Grouping the bottom strips
+  changes x positions from 0/803/1606 to 0/767/1534. Leftover rectangles drop
+  from 5 to 3 and cuts from 15 to 13, with 6 settings and identical yield.
+  The change is rejected when a fixed vertical-first 2-stage constraint would
+  be violated. Two-stage NonExact mode permits final isolated-part trimming;
+  it is not a promise of exactly two directions for every physical cut.
+- **UI draft:** Yield remains part area / usable area after trim, with explicit
+  help. Largest leftover and leftover count are separate figures excluding
+  blade/spacing-width slivers. Existing reusable-scrap filters are retained
+  under optional accounting rather than treated as packing controls.
+- **Measured draft search:** Across all 18 benchmark projects, selected layouts
+  passed the staged check. Kitchen-v2 selected 2 stages, 49 settings, 131 cuts
+  and 39 leftovers at unchanged material use. However, a 3-stage candidate in
+  the same search had 44 settings, 128 cuts and 36 leftovers. This exposes a
+  real trade-off: stage-first ranking can choose more work despite being called
+  “simplest.” That ranking remains under review, not a claimed improvement.
+  Kitchen-cabinets selected 2 stages, 27 settings, 72 cuts and 22 leftovers on
+  6 sheets (74.3343% yield). Workshop and multi-stock results are available for
+  the reviewer's second-project choice.
+- **Validation so far:** 165 targeted fast tests passed before the focused new
+  tests; 55 GUI/refinement tests then passed. New tests cover screenshot
+  consolidation, a layout requiring 3 stages, fixed first-cut constraints, and
+  saving selected 2-stage settings at equal yield. Independent review pending.
+
+## P-16 — Independent review, pass 2
+
+- **Feedback:** The independent rubber-duck reviewer inspected kitchen-v2 and
+  chose kitchen-cabinets as the second project, including their rendered plans.
+  It was not satisfied: the stage-first draft repeatedly chose 46–49 settings
+  and 131–132 cuts instead of a 3-stage candidate with 44 settings, 128 cuts and
+  36 leftovers at identical material use. It requested effort-first ranking,
+  explicit application instead of silent saving, substantial rather than raw
+  leftover counts, a baseline fallback, composed compaction, and five repeats.
+- **Tried:** Material criteria remain first, then job-wide settings, cuts,
+  squared-leftover concentration, and finally main stage count. Consumed usable
+  sheet area precedes effort to retain yield when sheet sizes differ. At equal
+  material use, settings and cuts cannot increase relative to the verified
+  first baseline. Recommendations show their own solution/options; only
+  **Apply these settings** changes the saved project. All rejected staging
+  checks keep the baseline with a warning and disable Apply.
+- **Reporting:** Substantial leftovers use a 100 mm minimum short side when
+  accounting's minimum is zero, otherwise its explicit positive minimum. The
+  threshold is visible; no claim is made that these pieces fit another job.
+  Parts, substantial rectangles, narrow rectangles and estimated cutting
+  gaps/slivers reconcile to usable sheet area, excluding edge trim. Optional
+  offcut-cost accounting remains separate from geometry optimization.
+- **Same-solution compaction:** Compared each raw solution with single-axis and
+  composed x/y/x or y/x/y passes. Kitchen-v2's measured 2- and 3-stage raw
+  layouts did not improve. Kitchen-cabinets 2-stage cuts/leftovers improved
+  86/36 → 84/34 with 35 settings; 3-stage improved 79/29 → 78/28 with 29
+  settings. Composing passes added no gain in either case. These are genuine
+  same-solution changes, unlike comparisons affected by solver noise or the
+  corrected `any` flag. Ragged tails need rearrangement, not just gap closure.
+- **Repeated results:** With two trials per combination, kitchen-v2 attained
+  44/128/36 in only 2/5 comparisons. The other three selected 47/131/39;
+  median/worst settings were 47/47, cuts 131/131, leftovers 39/39. Every run
+  retained 10 sheets, 102 parts, cost 17,238 and 74.6945% yield and did not
+  increase baseline effort. Kitchen-cabinets attained 27/72/22 in 5/5 runs,
+  retaining 6 sheets and 74.3343% yield. Median search times were 1.76 s and
+  7.02 s respectively (shared-machine load, not guaranteed timings).
+- **Decision:** Not yet satisfactory: best-of-two did not reliably recover the
+  known kitchen-v2 candidate. Also found redundant nested settings comparisons
+  when the existing fewer-cuts preference was enabled. Next pass increases the
+  bounded samples while removing those duplicates, preserving repeat-first
+  candidates and prototype behavior. Cross-sheet redistribution is deferred:
+  no demonstrated improvement yet justifies its extra identity, inventory and
+  cut-stage complexity.
+
+## P-17 — Bounded stability and final review, pass 3
+
+- **Feedback carried forward:** Recover the known kitchen-v2 44-setting,
+  128-cut, 36-leftover candidate in five comparisons, without degrading the
+  baseline; keep kitchen-cabinets at 27 settings or fewer.
+- **Tried:** Four samples per stage/direction instead of two. Avoid nested
+  Workshop settings sweeps when an outer search already compares those
+  combinations; retain repeat-first candidates when enabled, and continue
+  excluding them for prototypes. Normal Optimize keeps its previous Workshop
+  behavior. There are at most 24 outer trials, not an unbounded search, and no
+  claim that the engine's unused seed makes results deterministic.
+- **Measured:** Kitchen-v2 selected 3 stages / any in 5/5 comparisons, with
+  median/worst 44/44 settings, 128/128 cuts and 36/36 raw leftover rectangles.
+  All 102 parts fit on 10 sheets, costing 17,238 at 74.6945% yield. Depending
+  on the equally scored layout, 13–14 rectangles met the default 100 mm
+  substantial threshold. Kitchen-cabinets selected 2 stages / any in 5/5:
+  27/27 settings, 72/72 cuts and 22/22 raw rectangles, 56 parts on 6 sheets at
+  74.3343% yield. Every selected layout passed staged checks; area balances
+  reconciled, and baseline effort did not increase.
+- **Runtime:** Median/worst comparisons took 3.07/3.13 s for kitchen-v2 and
+  11.86/12.32 s for kitchen-cabinets on this machine. Removing duplicate
+  comparisons bounds call counts; it does not justify a speed claim against
+  pass 2, whose measured times were lower. The GUI explicitly warns that this
+  action can take longer than Optimize.
+- **Focused validation:** 62 GUI/refinement tests passed. Added cases for
+  explicit Apply saving, objective preservation, baseline effort protection,
+  rejected-stage fallback, substantial-size thresholds and bounded Workshop
+  calls retaining repeat-first packing. A composed-pass case aligns offset
+  rows before closing their vertical gap; it improves a geometry that a
+  single-axis pass cannot fully consolidate.
+- **Limits:** Four samples are not a guarantee against future solver noise.
+  Same-solution compaction gains remain modest; larger yield improvements need
+  genuinely different layouts or inventory, not renamed “utilization.”
+  Composed passes did not add measured gains here, and cross-sheet moves remain
+  deferred.
+- **Independent acceptance:** The original synchronous reviewer could not
+  receive follow-up messages, so a narrow independent final review checked the
+  corrected ranking and updated results. It inspected final PNGs from both
+  projects and the trial/repeat evidence, then separately read the ranking,
+  Apply/fallback, wrapper and focused-test source. Verdict: **satisfied; no
+  blockers**. It noted that the effort guard requires a verified baseline; if
+  the first sample cannot be stage-verified, it cannot provide that baseline.
+  It did not run additional searches or tests itself; the results above are
+  our measured evidence, not independently reproduced measurements.
+- **Final validation:** All **408 tests** passed, including slow tests, in
+  46.42 s. All **18 normal benchmark projects** passed without regressions.
+  Ruff lint and formatting, modified-source Pyright, and diff whitespace
+  checks passed. No project rewrite or commit was made for this round.
+
+## P-18 — Stage-first ranking correction, pass 4
+
+- **Feedback:** Pass 3 contradicted the user's stated rule: at equal yield,
+  prefer 2 main stages over 3 because they are simpler to cut. Pass 2's
+  reviewer had requested effort-first ranking, so kitchen-v2 selected 3 stages
+  (44 settings / 128 cuts) despite identical material use.
+- **Tried:** The ranking is now material criteria (unplaced, purchased extra
+  stock, cost/sheets objective, sheets used, consumed sheet area), then **main
+  stage count**, then job-wide settings, cuts and leftover concentration. The
+  baseline effort guard applies only between candidates with the same material
+  use and the same stage count, so it cannot veto a 2-stage plan because a
+  3-stage baseline needs fewer settings. GUI help and `docs/gui.md` describe
+  the order. Added a test where a 2-stage plan with more effort beats a
+  3-stage plan at equal yield.
+- **Measured (5 runs each):** Kitchen-v2 selected 2 stages in 5/5 runs (4×
+  any, 1× vertical): 10 sheets, 102 parts, cost 17,238, unchanged yield;
+  settings 42–46 (median 46), cuts 129–134 (median 132), leftovers 37–42.
+  Compared with pass 3's 3-stage 44/128/36, the simpler-staged plan costs a
+  few more cuts in most runs, a trade-off the user explicitly chose. Kitchen-
+  cabinets remained 2 stages / any, 27 settings, 72 cuts, 22 leftovers, 6
+  sheets in 5/5 runs. About 3 s and 12 s per comparison respectively.
+- **Independent review:** Verdict **satisfied; no blockers**. It confirmed the
+  ranking matches the requirement, the guard indexes (`key[:6]`, settings/cuts
+  at 6/7) are correct, and kitchen-v2's effort variance across runs is
+  acceptable for a bounded stochastic search. Non-blocking suggestion: a test
+  that the effort guard still rejects extra cuts when both plans need 3 stages.

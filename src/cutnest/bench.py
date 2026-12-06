@@ -133,7 +133,7 @@ def _run_strategy(
             strategy,
             project,
             project.options,
-            prototype_first=any(asm.prototype for asm in project.assembly.values()),
+            prototype_first=any(asm.enabled and asm.prototype for asm in project.assembly.values()),
         )
         plan = expand(project)
         solution = strategy.solve(plan, project.options)

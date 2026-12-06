@@ -841,6 +841,8 @@ def _draw_setting_batches(project: Project, cut_metrics: ManualCutMetrics) -> li
         "",
     ]
     for assembly_id, assembly in project.assembly.items():
+        if not assembly.enabled:
+            continue
         letter = letter_map.get(assembly_id, "?")
         part_names = []
         for part in assembly.parts:
@@ -911,7 +913,7 @@ def _draw_assembly_legend(
     letter_map: dict[str, str] | None = None,
 ) -> None:
     """Render a gradient-swatch legend: one row per assembly, one swatch per copy."""
-    assemblies = list(project.assembly.items())
+    assemblies = [(aid, asm) for aid, asm in project.assembly.items() if asm.enabled]
     n = len(assemblies)
     row_h = 0.05
     legend_h = min(0.70, max(0.08, n * row_h + 0.08))

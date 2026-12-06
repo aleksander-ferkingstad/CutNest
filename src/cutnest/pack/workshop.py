@@ -17,9 +17,12 @@ logger = logging.getLogger(__name__)
 class WorkshopStrategy:
     """Compare valid layouts without sacrificing the primary objective."""
 
-    def __init__(self, inner: Strategy, *, include_human_strip: bool = True) -> None:
+    def __init__(
+        self, inner: Strategy, *, include_human_strip: bool = True, compare_settings: bool = True
+    ) -> None:
         self._inner = inner
         self._include_human_strip = include_human_strip
+        self._compare_settings = compare_settings
         self.name = inner.name
 
     def available(self) -> bool:
@@ -41,7 +44,7 @@ class WorkshopStrategy:
                 )
 
         candidates = []
-        for alternative in (options, *alternatives):
+        for alternative in (options, *alternatives) if self._compare_settings else (options,):
             solution = self._inner.solve(plan, alternative)
             violations = validate_solution(solution, plan, options)
             if violations:

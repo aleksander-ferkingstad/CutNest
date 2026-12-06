@@ -40,6 +40,7 @@ needs_free = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @needs_binary
 def test_cli_default_flow_writes_pdf(tmp_path: Path) -> None:
     out = tmp_path / "plan.pdf"
@@ -75,6 +76,7 @@ parts = [{name = "panel", stock = "plywood", length = 900, width = 900, quantity
     assert "2 sheet(s) (3/1 used)" in result.output
 
 
+@pytest.mark.slow
 @needs_binary
 def test_cli_reports_packsolver_strategy(tmp_path: Path) -> None:
     # The only engine is PackingSolver; the result block names it.
@@ -85,6 +87,7 @@ def test_cli_reports_packsolver_strategy(tmp_path: Path) -> None:
     assert "strategy:       packsolver" in result.output
 
 
+@pytest.mark.slow
 @needs_binary
 def test_cli_prototype_all_without_fill(tmp_path: Path) -> None:
     out = tmp_path / "proto.pdf"
@@ -125,6 +128,7 @@ parts = [{name = "panel", stock = "plywood", length = 400, width = 400, quantity
     assert "sheets used:    2" in result.output
 
 
+@pytest.mark.slow
 @needs_binary
 def test_cli_guillotine_prints_cut_tree_metrics(tmp_path: Path) -> None:
     # Guillotine layouts get the cut-tree summary lines.
@@ -181,6 +185,7 @@ def test_cli_deep_budget_in_toml_is_respected(tmp_path: Path) -> None:
     assert "parts placed:" in result.output
 
 
+@pytest.mark.slow
 @needs_binary
 def test_cli_surfaces_total_cost_when_priced(tmp_path: Path) -> None:
     project_src = SAMPLE_CUTLIST.read_text()
@@ -208,6 +213,7 @@ def test_cli_surfaces_total_cost_when_priced(tmp_path: Path) -> None:
     assert "stock cost:" in result.output
 
 
+@pytest.mark.slow
 @needs_binary
 def test_cli_omits_total_cost_when_unpriced(tmp_path: Path) -> None:
     runner = CliRunner()
@@ -233,6 +239,7 @@ def test_cli_invalid_project_exits_2(tmp_path: Path) -> None:
     assert "does not fit" in result.output
 
 
+@pytest.mark.slow
 @needs_free
 def test_cli_free_cut_method_solves(tmp_path: Path) -> None:
     # cut_method="free" routes to PackingSolver's rectangle solver and produces

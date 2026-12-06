@@ -502,8 +502,7 @@ class PackSolverStrategy:
                 "--verbosity-level",
                 "0",
             ]
-            if options.first_cut != "any":
-                cmd += ["--first-stage-orientation", options.first_cut]
+            cmd += ["--first-stage-orientation", options.first_cut]
             subprocess.run(cmd, check=True, capture_output=True, text=True)
             return self._parse_certificate(cert_p, members, stocks, trim)
 
@@ -839,8 +838,7 @@ def knapsack_front(
             "--verbosity-level",
             "0",
         ]
-        if options.first_cut != "any":
-            cmd += ["--first-stage-orientation", options.first_cut]
+        cmd += ["--first-stage-orientation", options.first_cut]
         subprocess.run(cmd, check=True, capture_output=True, text=True)
         items_by_plate, _plate_bin, plate_copies = _parse_plates(cert_p)
 

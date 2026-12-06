@@ -10,6 +10,7 @@ inline — the same figures the PDF uses.
 ```sh
 cutnest-gui                      # opens the app in your browser (new project)
 cutnest-gui path/to/project.toml # opens that file and auto-saves edits back to it
+cutnest-gui --online             # browser-based file handling for remote use
 ```
 
 <!--
@@ -23,16 +24,19 @@ cutnest-gui path/to/project.toml # opens that file and auto-saves edits back to 
 
 ## What it does
 
-- **Open** a `.toml` by dropping it on the uploader (or launch with a path).
-  Files round-trip with the `cutnest` CLI.
-- **Auto-save:** when launched with a path, every edit is written straight back
-  to that file — no Save button. Opening a file never rewrites it; only your
-  edits are saved. Projects opened via the browser uploader (whose disk path is
-  unknown) require an explicit save path or offer a download instead. The
-  original path cannot be inferred from a browser upload. Edits preserve
-  unedited project fields and comments. If the file changes externally,
-  auto-save reports a conflict rather than overwriting it. Choosing a different
-  existing file as the save location is refused.
+- **Open:** click **Open project** to select a `.toml` using the native file
+  picker on the machine running CutNest, or launch with a path. The native
+  picker requires Python's Tkinter and a graphical desktop. If unavailable, use
+  the upload fallback and choose a save location or download a copy.
+- **Auto-save:** edits are written back to the selected file. Opening a file
+  never rewrites it; edits preserve unedited fields and comments. If the file
+  changes externally, CutNest reports a conflict instead of overwriting it.
+- **Remote use:** `--online` replaces the server-side picker with a browser
+  picker. In browsers supporting the File System Access API, grant write
+  permission to save back to the chosen file. Otherwise, upload a project and
+  download an edited copy. Browser file access requires a secure context
+  (HTTPS or localhost); the server never receives the client's file path.
+  `--online` does not expose the server on a network or provide authentication.
 - **Units:** a millimetres / inches toggle. Dimensions you type are converted
   for display and normalised to mm for solving, so the underlying project — and
   the saved TOML — stay consistent with the CLI.
@@ -44,6 +48,8 @@ cutnest-gui path/to/project.toml # opens that file and auto-saves edits back to 
 - Each part picks its material from a dropdown of the stock materials (a new row
   copies the previous row's material) and sets its own grain and banding. All
   assemblies have their own visible parts section and **⧉ Duplicate** button.
+  Exclude an assembly from the plan without deleting it, or include only one
+  assembly; the selection is saved with the project.
 - Sheets and offcuts with the same material name and thickness share one pool.
   For each material, choose the full-sheet stock to buy when inventory runs
   short; no universal sheet size is assumed.
@@ -68,6 +74,24 @@ cutnest-gui path/to/project.toml # opens that file and auto-saves edits back to 
   oversize and edge-banding allowances. Download a **Sheet SVG** to zoom
   without pixelation. Download the plan as **PDF**, the cut list as **CSV**, and
   per-sheet **DXF** (zipped).
+- **Find simplest settings** compares two/three main stages and the permitted
+  first-cut directions, with four samples each (at most 24 trials). It retains
+  the selected material objective and never trades away material use. At
+  equal material use it prefers two main stages over three, then fewer
+  repeat-stop settings, cuts and more concentrated leftovers. With the same
+  stage count, a recommendation cannot increase settings or cuts relative to
+  its verified baseline. The
+  comparison table explains the choice. The displayed plan and exports use
+  that recommendation, but **Apply these settings** is required to save its
+  stage limit and first-cut direction. This bounded search can take longer than
+  Optimize and is not a proof of global optimality.
+- Yield always means part area divided by usable sheet area after edge trim.
+  Leftover quality is separate: largest substantial rectangle, substantial
+  piece count and an estimated area balance (parts, substantial leftovers,
+  narrow leftovers, cutting gaps/slivers). “Substantial” uses a visible 100 mm
+  minimum short side when the optional accounting minimum is zero, otherwise
+  that positive minimum. It does not promise future reuse. Optional offcut
+  bounds only filter accounting; they do not drive leftover consolidation.
 
 If available inventory is insufficient, CutNest plans additional full sheets
 and displays a warning with the number needed for each stock. The stock cards

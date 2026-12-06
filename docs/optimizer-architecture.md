@@ -52,7 +52,8 @@ loader.load_project ─▶ expand.expand ─▶ pool_for(cut_method) ─▶ stra
    with a clear error if its binary is unavailable (`strategy.available()`).
 5. Apply prototype-first for marked assemblies, optional fewer-cuts, and
    shortage wrappers.
-6. `strategy.solve(plan, options)` → a `Solution`.
+6. `strategy.solve(plan, options)` → a `Solution`, with conservative
+   within-sheet consolidation for guillotine results.
 7. Render the PDF (+ CSV/DXF if requested) and print the report.
 
 If the inventory-constrained solve leaves parts unplaced, the shortage wrapper
@@ -61,6 +62,23 @@ material (or its first full sheet if none is designated). It prioritizes
 available inventory before purchase sheets and penalizes purchase copies.
 Offcuts are not duplicated. The wrapper maps resulting sheets back to the real
 stock IDs and records the shortfall in `Solution.extra_stock`.
+
+The outer consolidation wrapper closes gaps in independent rows/columns,
+checking composed axis passes. It validates geometry and exact instance
+accounting against the original plan, checks the requested non-exact staged
+decomposition, and rejects increased job-wide settings or cuts. It does not
+move parts between sheets or alter rotations, grain or inventory. Squared
+recovered-leftover area breaks effort ties; utilization remains unchanged.
+
+The GUI's separate settings comparison runs at most 24 trials (four per
+two/three-stage and permitted first-direction combination). It avoids nested
+settings sweeps while retaining opted-in repeat-first candidates and prototype
+constraints. Ranking is unplaced parts, extra stock, selected material
+objective, sheets, consumed usable area, settings, cuts, negative leftover
+concentration, then main stages. Consumed area preserves yield for multi-size
+stock; a baseline guard disallows more settings or cuts at equal material use.
+The recommendation is not silently saved, and rejected staging checks retain
+the baseline with a visible warning.
 
 ## 3. The packing engine
 
@@ -118,9 +136,12 @@ For both binaries, item dimensions and clearance round upward to the grid and
 usable stock dimensions round downward. This favors safe clearance over
 near-exact fractional-millimetre fits.
 
-PackingSolver runs with `_DEFAULT_STAGES = 3` guillotine stages and a per-call
+PackingSolver uses the requested guillotine stage limit (default three) and a per-call
 time limit from `resolve_time_limit(options)` (`deep_budget`, default 1.0 s,
 clamped to a 10.0 s hard max).
+Initial orientation is always passed explicitly, including `any`; omitting it
+would inherit the engine's vertical default. NonExact staging permits final
+isolated-part trims beyond the main alternating subdivisions.
 
 ### 3.3a Rotation and grain (the `ORIENTED` column)
 

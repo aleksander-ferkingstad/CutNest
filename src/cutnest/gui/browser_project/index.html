@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; font: 14px sans-serif; color: var(--text-color, #333); }
+    button {
+      padding: 0.5rem 1rem; border: 1px solid #888; border-radius: 0.5rem;
+      background: transparent; color: inherit; cursor: pointer; font: inherit;
+    }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #status { margin: 0.5rem 0 0; }
+    #error { color: #e85a5a; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <button id="open">Open project</button>
+  <button id="enable" hidden>Enable saving</button>
+  <button id="upload" hidden>Upload instead</button>
+  <input id="file" type="file" accept=".toml" hidden>
+  <p id="status">Open a project to edit it.</p>
+  <p id="error" hidden></p>
+  <script>
+    const openButton = document.getElementById("open");
+    const enableButton = document.getElementById("enable");
+    const uploadButton = document.getElementById("upload");
+    const fileInput = document.getElementById("file");
+    const status = document.getElementById("status");
+    const error = document.getElementById("error");
+    let handle = null;
+    let token = null;
+    let lastSource = null;
+    let desired = null;
+    let saving = false;
+    let blocked = false;
+
+    function send(type, extra = {}) {
+      window.parent.postMessage({isStreamlitMessage: true, type, ...extra}, "*");
+    }
+    function resize() {
+      send("streamlit:setFrameHeight", {height: document.body.scrollHeight + 8});
+    }
+    function message(text, isError = false) {
+      if (isError) {
+        status.textContent = "Changes are not being saved.";
+        error.textContent = text;
+        error.hidden = false;
+      } else {
+        status.textContent = text;
+        error.hidden = true;
+      }
+      resize();
+    }
+    function publish(source, name, fileHandle) {
+      handle = fileHandle;
+      lastSource = source;
+      desired = null;
+      blocked = false;
+      token = `${Date.now()}-${Math.random()}`;
+      enableButton.hidden = true;
+      message(fileHandle
+        ? `Opening ${name}...`
+        : `Opened ${name}. Download a copy to save your changes.`);
+      send("streamlit:setComponentValue", {
+        value: {source, name, token},
+        dataType: "json",
+      });
+    }
+    async function save() {
+      if (saving || blocked || !handle || desired === null || desired === lastSource) return;
+      saving = true;
+      openButton.disabled = true;
+      try {
+        if (await handle.queryPermission({mode: "readwrite"}) !== "granted") {
+          enableButton.hidden = false;
+          message("Saving needs permission. Choose Enable saving, or download a copy.");
+          return;
+        }
+        while (desired !== lastSource) {
+          const disk = await (await handle.getFile()).text();
+          if (disk !== lastSource) {
+            blocked = true;
+            message("The file changed outside CutNest. Reopen it or download a copy; edits were not saved.", true);
+            return;
+          }
+          const next = desired;
+          const writer = await handle.createWritable();
+          await writer.write(next);
+          await writer.close();
+          lastSource = next;
+        }
+        enableButton.hidden = true;
+        message(`Auto-saving edits to ${handle.name}.`);
+      } catch (e) {
+        blocked = true;
+        message(`Could not save the project: ${e.message}. Download a copy to keep your edits.`, true);
+      } finally {
+        saving = false;
+        openButton.disabled = false;
+        resize();
+      }
+    }
+    openButton.addEventListener("click", async () => {
+      if (!window.showOpenFilePicker) {
+        fileInput.click();
+        return;
+      }
+      try {
+        const [selected] = await window.showOpenFilePicker({
+          types: [{description: "TOML projects", accept: {"text/plain": [".toml"]}}],
+          excludeAcceptAllOption: true,
+        });
+        const source = await (await selected.getFile()).text();
+        publish(source, selected.name, selected);
+        let permission;
+        try {
+          permission = await selected.requestPermission({mode: "readwrite"});
+        } catch (e) {
+          enableButton.hidden = false;
+          message(`Could not request saving permission: ${e.message}. Choose Enable saving, or download a copy.`, true);
+          return;
+        }
+        if (permission !== "granted") {
+          enableButton.hidden = false;
+          message("Saving needs permission. Choose Enable saving, or download a copy.");
+        } else {
+          save();
+        }
+      } catch (e) {
+        if (e.name !== "AbortError") {
+          uploadButton.hidden = false;
+          message(`Could not open the file picker: ${e.message}. You can upload instead.`, true);
+        }
+      }
+    });
+    uploadButton.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      try {
+        publish(await file.text(), file.name, null);
+      } catch (e) {
+        message(`Could not read the file: ${e.message}`, true);
+      }
+      fileInput.value = "";
+    });
+    enableButton.addEventListener("click", async () => {
+      try {
+        if (await handle.requestPermission({mode: "readwrite"}) === "granted") {
+          enableButton.hidden = true;
+          message(`Auto-saving edits to ${handle.name}.`);
+          save();
+        } else {
+          message("Permission denied. Download a copy to save your changes.", true);
+        }
+      } catch (e) {
+        message(`Could not enable saving: ${e.message}`, true);
+      }
+    });
+    window.addEventListener("message", (event) => {
+      if (event.source !== window.parent || event.data?.type !== "streamlit:render") return;
+      const args = event.data.args;
+      if (event.data.theme) {
+        document.body.style.setProperty("--text-color", event.data.theme.textColor);
+      }
+      if (args.token === token && token !== null && typeof args.text === "string") {
+        desired = args.text;
+        if (handle && !blocked && desired === lastSource && enableButton.hidden) {
+          message(`Auto-saving edits to ${handle.name}.`);
+        }
+        save();
+      }
+      resize();
+    });
+    if (!window.showOpenFilePicker) {
+      message("Your browser cannot save directly to a file. Open a project, then download a copy.");
+    }
+    send("streamlit:componentReady", {apiVersion: 1});
+    resize();
+  </script>
+</body>
+</html>

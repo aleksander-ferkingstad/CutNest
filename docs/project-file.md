@@ -39,7 +39,7 @@ See [`cutlist.toml`](../cutlist.toml) for a full annotated example.
 | ------------------ | -------------------------------------------------------------------- |
 | `[project]`        | Project name and units (`"mm"` or `"inch"`). |
 | `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, material, optional grain/cost, how many sheets are on hand (`quantity`), and optional `purchase = true`. |
-| `[assembly.<id>]`  | A named group of parts that belong together, plus `quantity` (how many of this assembly to build) and optional `prototype = true` (see [Assemblies](assemblies.md)). Each part has `name`, `length`, `width`, `quantity` (per assembly), `stock` (the *material* it is cut from, e.g. a 6 mm hardboard back on an 18 mm plywood carcass), and optional `id`, `grain`, `banding`, and `oversize`. |
+| `[assembly.<id>]`  | A named group of parts that belong together, plus `quantity` (how many of this assembly to build), optional `prototype = true`, and optional `enabled = false` to exclude it from the plan without deleting it (see [Assemblies](assemblies.md)). Each part has `name`, `length`, `width`, `quantity` (per assembly), `stock` (the *material* it is cut from, e.g. a 6 mm hardboard back on an 18 mm plywood carcass), and optional `id`, `grain`, `banding`, and `oversize`. |
 | `[options]`        | Solver settings: `kerf`, `part_spacing`, `cut_method` (`"guillotine"` or `"free"`), `objective` (`"sheets"` or `"cost"`), `prefer_fewer_cuts`, optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. Cost optimization requires prices for every full stock type. |
 
 Stock and reclaimed offcuts with the same exact `material` form a group from
@@ -72,6 +72,25 @@ strip layouts. Those are limited to three-stage guillotine jobs with one fresh
 stock size per material. Each strip candidate has a two-stage structure: cut
 the sheet into equal-width rows, then crosscut parts within each row. Tail
 filling is not used. This does not create an executable cut sequence.
+
+`cut_stages` selects two or three main alternating subdivisions. PackingSolver's
+non-exact staging may additionally trim an isolated part: two stages is not a
+promise of only two physical cut directions. `first_cut = "any"` explicitly
+permits either initial direction; `"horizontal"` or `"vertical"` restricts it.
+The GUI's settings comparison keeps the selected sheets/cost objective and only
+saves the recommended stage limit/direction when you press **Apply these settings**.
+
+Guillotine results also receive conservative within-sheet gap consolidation.
+It retains part orientation, stock, sheet order, clearances and supported stages,
+and cannot increase job-wide settings or cuts. At otherwise equal effort,
+concentrated rectangular leftovers are preferred. This cannot improve area
+yield: the same parts still consume the same sheets.
+
+`min_reusable_side` and `max_reusable_side` filter optional offcut-cost accounting,
+not the layout optimizer. The GUI separately counts substantial leftovers using
+an explicit positive minimum or a 100 mm short-side default when it is zero.
+Recovered rectangles and cutting-gap estimates are descriptive, not a guarantee
+of reusable inventory or precise kerf consumption.
 
 ## Manual cutting metrics
 

@@ -126,6 +126,9 @@ pythonVersion = "3.11"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "slow: comparatively expensive integration tests, excluded from the fast development run",
+]
 
 [dependency-groups]
 dev = [

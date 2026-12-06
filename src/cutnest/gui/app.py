@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -29,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
+import streamlit.components.v1 as components
 from matplotlib import rc_context
 from matplotlib.figure import Figure
 from tomlkit.exceptions import TOMLKitError
@@ -38,6 +41,7 @@ from cutnest.export.dxf import write_dxf
 from cutnest.gui.core import (
     EngineUnavailable,
     coerce_dim,
+    optimize_settings,
     project_from_raw,
     raw_to_toml,
     rows_to_table,
@@ -47,6 +51,7 @@ from cutnest.gui.core import (
 from cutnest.loader import ProjectError
 from cutnest.model import Options, Project, migrate_assembly_stock
 from cutnest.pack.base import Sheet, Solution
+from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
 from cutnest.pack.cut_tree import (
     NonGuillotinableError,
     recoverable_offcuts_per_sheet,
@@ -57,11 +62,13 @@ from cutnest.pack.metrics import (
     total_cuts_count,
     total_reusable_offcut_area,
 )
+from cutnest.pack.refine import leftovers, useful_leftovers
 from cutnest.render.pdf import _assembly_letter_map, part_label, render_figures, render_pdf
 from cutnest.units import (
     MM_PER_INCH,
     fmt_area,
     fmt_dims,
+    fmt_length,
     fmt_run_meters,
     from_mm,
     length_suffix,
@@ -203,11 +210,14 @@ def _init_state() -> None:
     ss.setdefault("g_offcut", [])
     ss.setdefault("g_param", [])
     if "g_asm" not in ss:
-        ss["g_asm"] = _with_uids([{"id": "cabinet", "quantity": 1, "prototype": False}])
+        ss["g_asm"] = _with_uids(
+            [{"id": "cabinet", "quantity": 1, "prototype": False, "enabled": True}]
+        )
         ss["g_parts__cabinet"] = _with_uids(_blank_parts())
     for field, val in _default_options().items():
         ss.setdefault(f"opt_{field}", val)
     ss.setdefault("run_prototype_fill", True)
+    ss.setdefault("run_optimize_settings", False)
     ss.setdefault("view", SETUP_VIEW)
     ss.setdefault("pending_solve", False)
 
@@ -339,6 +349,7 @@ def _load_raw_into_state(raw: dict[str, Any]) -> None:
                 "id": aid,
                 "quantity": asm.get("quantity", 1),
                 "prototype": asm.get("prototype", False),
+                "enabled": asm.get("enabled", True),
             }
             for aid, asm in assemblies.items()
         ]
@@ -484,6 +495,7 @@ def _assemble_raw() -> dict[str, Any]:
             aid: {
                 "quantity": meta.get("quantity", 1),
                 "prototype": meta.get("prototype", False),
+                "enabled": meta.get("enabled", True),
                 "parts": _parts_from_rows(ss.get(f"g_parts__{aid}", []), band_id),
             }
             for meta in ss.g_asm
@@ -675,6 +687,27 @@ def _render_setup() -> None:
     for notice in ss.get("load_notices", []):
         st.info(notice)
     ss.pname = st.text_input("Project name", value=ss.pname)
+    _render_banding(suf)
+
+    with st.expander("Tunable dimensions / params (optional)"):
+        st.caption(
+            "Reference these from a part's length/width as `param.<id>`; "
+            "`cutnest --optimize-params` searches them."
+        )
+        custom_grid(
+            "g_param",
+            [
+                _txt("id", "ID", 1.2),
+                _numc("value", f"Nominal ({suf})"),
+                _numc("min", f"Min ({suf})"),
+                _numc("max", f"Max ({suf})"),
+                _numc("step", f"Step ({suf})"),
+            ],
+            add_label="+ Add param",
+        )
+
+    save_status = st.container()
+
     _render_options(suf)
 
     st.subheader("Stock")
@@ -725,24 +758,12 @@ def _render_setup() -> None:
         )
 
     _render_assemblies(suf, materials)
-    _render_banding(suf)
 
-    with st.expander("Tunable dimensions / params (optional)"):
-        st.caption(
-            "Reference these from a part's length/width as `param.<id>`; "
-            "`cutnest --optimize-params` searches them."
-        )
-        custom_grid(
-            "g_param",
-            [
-                _txt("id", "ID", 1.2),
-                _numc("value", f"Nominal ({suf})"),
-                _numc("min", f"Min ({suf})"),
-                _numc("max", f"Max ({suf})"),
-                _numc("step", f"Step ({suf})"),
-            ],
-            add_label="+ Add param",
-        )
+    with save_status:
+        try:
+            _auto_save(raw_to_toml(_assemble_raw()))
+        except (TypeError, ValueError, TOMLKitError) as e:
+            st.error(f"Auto-save unavailable: {e}")
 
 
 def _render_purchase_sheets(materials: dict[str, str], suf: str) -> None:
@@ -777,7 +798,7 @@ def _render_purchase_sheets(materials: dict[str, str], suf: str) -> None:
             f"Purchase sheet for {label}",
             ids,
             key=key,
-            format_func=labels.get,
+            format_func=lambda stock_id, labels=labels: labels[stock_id],
             help="Additional sheets will use this stock's size, grain and price.",
         )
         for row in rows:
@@ -799,12 +820,21 @@ def _duplicate_assembly(aid: str) -> None:
     ]
 
 
+def _set_assembly_inclusion(uid: int, *, only: bool = False) -> None:
+    for row in st.session_state.g_asm:
+        if only:
+            row["enabled"] = row["_uid"] == uid
+        elif row["_uid"] == uid:
+            row["enabled"] = not row.get("enabled", True)
+
+
 def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
     ss = st.session_state
     st.subheader("Assemblies & parts")
     st.caption(
         "An assembly is a group of parts (e.g. one cabinet). Set its quantity and "
-        "prototype flag below, then edit its parts in the matching section."
+        "prototype flag below, then edit its parts in the matching section. "
+        "Exclude assemblies to leave them out of the plan without deleting them."
     )
     old_ids = {row["_uid"]: (row.get("id") or "").strip() for row in ss.g_asm}
     asm = _assembly_grid()
@@ -826,18 +856,39 @@ def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
         "Length/width accept a number, a fraction (e.g. `23 1/2` in inch mode) "
         "or a `param.<id>` reference. Grain locks a part to the sheet grain; "
         "leave it at 'any' to let it rotate. 'Banded edges' adds edge banding "
-        "on the selected sides (set the thickness below)."
+        "on the selected sides (set the thickness above)."
     )
     for aid in dict.fromkeys(asm_ids):
+        meta = next(row for row in asm if row["id"] == aid)
+        enabled = meta.get("enabled", True)
         with st.container(border=True):
-            st.markdown(f"#### Assembly: {aid}")
-            st.button(
-                "⧉ Duplicate",
-                key=f"asm_duplicate__{aid}",
-                on_click=_duplicate_assembly,
-                args=(aid,),
-                help="Copy this assembly and its parts under a new id.",
-            )
+            st.markdown(f"#### Assembly: {aid}" + (" — excluded" if not enabled else ""))
+            toggle, only, duplicate = st.columns(3)
+            with toggle:
+                st.button(
+                    "Exclude from plan" if enabled else "Include in plan",
+                    key=f"asm_toggle__{meta['_uid']}",
+                    on_click=_set_assembly_inclusion,
+                    args=(meta["_uid"],),
+                    help="Keep this assembly and its parts, but toggle whether they are optimized.",
+                )
+            with only:
+                st.button(
+                    "Include only this",
+                    key=f"asm_only__{meta['_uid']}",
+                    on_click=_set_assembly_inclusion,
+                    args=(meta["_uid"],),
+                    kwargs={"only": True},
+                    help="Include this assembly and exclude all others.",
+                )
+            with duplicate:
+                st.button(
+                    "⧉ Duplicate",
+                    key=f"asm_duplicate__{aid}",
+                    on_click=_duplicate_assembly,
+                    args=(aid,),
+                    help="Copy this assembly and its parts under a new id.",
+                )
             custom_grid(
                 f"g_parts__{aid}",
                 [
@@ -955,27 +1006,36 @@ def _render_options(suf: str) -> None:
                 key="opt_trim_edge",
                 help="Amount trimmed from each edge of a sheet before parts are cut.",
             )
-            st.number_input(
-                f"Min reusable offcut side ({suf})",
-                min_value=0.0,
-                key="opt_min_reusable_side",
-                help="Minimum short side for leftover pieces to count as reusable; 0 disables "
-                "the minimum.",
+            st.caption(
+                "Layouts consolidate gaps where possible. Yield measures part area; "
+                "leftover size and piece count describe the remainder separately."
             )
-            st.number_input(
-                f"Max reusable offcut side ({suf}, 0 = no cap)",
-                min_value=0.0,
-                key="opt_max_reusable_side",
-                help="Maximum short side for a leftover piece to count as reusable. "
-                "Set 0 for no upper limit.",
-            )
+            with st.expander("Offcut accounting (optional)"):
+                st.caption(
+                    "These filters only affect reusable-scrap and credit estimates, not packing. "
+                    "Both at 0 counts all scraps. Blade/spacing slivers are excluded "
+                    "from the separate leftover-quality figures."
+                )
+                st.number_input(
+                    f"Min reusable offcut side ({suf})",
+                    min_value=0.0,
+                    key="opt_min_reusable_side",
+                    help="Ignore leftovers narrower than this when estimating reusable scrap.",
+                )
+                st.number_input(
+                    f"Max reusable offcut side ({suf}, 0 = no cap)",
+                    min_value=0.0,
+                    key="opt_max_reusable_side",
+                    help="Optional upper limit for scrap accounting; 0 includes large pieces.",
+                )
         st.divider()
         st.caption(
             "Assemblies marked Prototype are automatically packed onto the first sheets. "
             "Parts without grain can rotate; grained parts follow the sheet grain."
         )
         prototype_off = not any(
-            st.session_state.get(f"g_asm~{row['_uid']}~prototype", row.get("prototype"))
+            row.get("enabled", True)
+            and st.session_state.get(f"g_asm~{row['_uid']}~prototype", row.get("prototype"))
             for row in st.session_state.g_asm
         )
         st.radio(
@@ -1085,7 +1145,44 @@ def _stats_panel(solution, project) -> None:
     cols[0].metric("Sheets used", stats["sheets_used"])
     cols[1].metric("Parts placed", stats["parts_placed"])
     cols[2].metric("Parts unplaced", stats["parts_unplaced"])
-    cols[3].metric("Overall yield", f"{stats['total_yield'] * 100:.1f}%")
+    cols[3].metric(
+        "Overall yield",
+        f"{stats['total_yield'] * 100:.1f}%",
+        help="Part area divided by usable sheet area after edge trim. Consolidating "
+        "leftovers does not inflate this percentage.",
+    )
+    if opts.cut_method == "guillotine":
+        scrap = leftovers(solution.sheets, opts)
+        substantial = useful_leftovers(scrap, opts)
+        quality = st.columns(2)
+        largest = substantial.largest
+        quality[0].metric(
+            "Largest substantial leftover",
+            fmt_dims(largest.length, largest.width, u) if largest else "None",
+            help="Largest rectangle meeting the substantial-size threshold below, from "
+            "the recovered cut tree. Not a guarantee that it fits your next project.",
+        )
+        quality[1].metric(
+            "Substantial leftovers",
+            len(substantial.regions),
+            help=f"Rectangles with short sides at least "
+            f"{fmt_length(opts.min_reusable_side or 100.0, u)} {length_suffix(u)}. "
+            "This is a size estimate, not a guarantee they fit your next project.",
+        )
+        total = sum(sheet.total_area for sheet in solution.sheets)
+        if total:
+            part_area = sum(sheet.used_area for sheet in solution.sheets)
+            substantial_area = sum(region.area for region in substantial.regions)
+            all_leftover_area = sum(region.area for region in scrap.regions)
+            narrow_area = all_leftover_area - substantial_area
+            gaps = max(0.0, total - part_area - all_leftover_area)
+            st.caption(
+                f"Usable-area balance: parts {part_area / total:.1%} · "
+                f"substantial leftovers {substantial_area / total:.1%} · "
+                f"narrow leftovers {narrow_area / total:.1%} · "
+                f"cutting gaps / slivers {gaps / total:.1%}. "
+                "Estimated from the recovered rectangles; edge trim is excluded."
+            )
 
     if solution.extra_stock:
         shortages = ", ".join(
@@ -1245,6 +1342,10 @@ def _initial_toml_path() -> Path | None:
     return None
 
 
+def _online_mode() -> bool:
+    return "--online" in sys.argv[1:]
+
+
 def _auto_save(toml_text: str) -> None:
     """Auto-save the project to its target path whenever the content changes.
 
@@ -1253,21 +1354,41 @@ def _auto_save(toml_text: str) -> None:
     render is adopted as a baseline so opening does not rewrite the file.
     """
     ss = st.session_state
+    if _online_mode():
+        if ss.get("_browser_source") is not None:
+            current = tomllib.loads(toml_text)
+            if ss.get("_browser_state") is None:
+                ss._browser_state = current
+            ss._browser_text = update_project_toml(ss._browser_source, ss._browser_state, current)
+        else:
+            ss._browser_text = toml_text
+        st.download_button(
+            "⬇ Download a copy",
+            ss._browser_text,
+            file_name=ss.get("_browser_name", "cutlist.toml"),
+            mime="text/plain",
+        )
+        return
     path: Path | None = ss.get("toml_path")
     digest = hashlib.sha256(toml_text.encode("utf-8")).hexdigest()
     if path is None:
         if ss.get("_upload_source") is not None and ss.get("_upload_state") is None:
             ss._upload_state = tomllib.loads(toml_text)
-        status = "Not auto-saving — pick a save location below, or download a copy."
+        status = "Not auto-saving — choose a save location or download a copy."
     elif ss.get("_saved_hash") is None:
         try:
             source = path.read_text(encoding="utf-8") if path.exists() else None
-            ss._disk_hash = (
+            disk_hash = (
                 hashlib.sha256(source.encode("utf-8")).hexdigest() if source is not None else None
             )
+            ss._disk_hash = ss.pop("_opened_disk_hash", disk_hash)
             ss._saved_state = tomllib.loads(toml_text)
             ss._saved_hash = digest
-            status = f"✓ Auto-saving edits to `{path}`"
+            status = (
+                f"✓ Auto-saving edits to `{path}`"
+                if disk_hash == ss._disk_hash
+                else f"⚠️ {path} changed outside CutNest; edits were not saved."
+            )
         except (OSError, UnicodeDecodeError) as e:
             status = f"⚠️ Could not read auto-save target {path}: {e}"
     elif ss._saved_hash != digest:
@@ -1362,7 +1483,7 @@ def _open_path_once() -> None:
     ss = st.session_state
     if "toml_path" in ss:
         return
-    p = _initial_toml_path()
+    p = None if _online_mode() else _initial_toml_path()
     ss.toml_path = p
     if p is not None and p.is_file():
         try:
@@ -1371,34 +1492,111 @@ def _open_path_once() -> None:
             st.error(f"Could not read {p}: {e}")
 
 
+def _load_browser_project() -> None:
+    ss = st.session_state
+    event = ss.pop("_browser_pending", None)
+    if event is None:
+        return
+    try:
+        source = event["source"]
+        raw = tomllib.loads(source)
+        _load_raw_into_state(raw)
+        ss._browser_source = source
+        ss._browser_state = None
+        ss._browser_name = event["name"]
+        ss._browser_token = event["token"]
+        ss.view = SETUP_VIEW
+        ss.result = None
+        ss.result_error = None
+        ss.pending_solve = False
+    except (KeyError, TypeError, tomllib.TOMLDecodeError) as e:
+        st.error(f"Could not read project: {e}")
+
+
+def _render_browser_picker() -> None:
+    ss = st.session_state
+    picker = components.declare_component(
+        "browser_project", path=str(Path(__file__).with_name("browser_project"))
+    )
+    event = picker(
+        token=ss.get("_browser_token"),
+        text=ss.get("_browser_text"),
+        key="browser_project",
+        default=None,
+    )
+    if isinstance(event, dict) and event.get("token") != ss.get("_browser_seen"):
+        ss._browser_seen = event.get("token")
+        ss._browser_pending = event
+        st.rerun()
+
+
 def _handle_upload() -> None:
     ss = st.session_state
-    uploaded = st.file_uploader(
-        "Open a project — drag & drop a .toml here, or click Browse",
-        type=["toml"],
-        help="Drop a cutlist.toml onto this box, or browse for one. It loads automatically.",
-    )
+    uploaded = st.file_uploader("Upload a TOML project", type=["toml"])
     if uploaded is None or ss.get("_loaded_file_id") == uploaded.file_id:
         return
     try:
         source = uploaded.getvalue().decode("utf-8")
         _load_raw_into_state(tomllib.loads(source))
         ss._loaded_file_id = uploaded.file_id
-        # A browser upload does not reveal the original path.
         ss.toml_path = None
         ss.pop("_saved_hash", None)
+        ss.pop("_opened_disk_hash", None)
         ss._upload_source = source
         ss._upload_state = None
-        st.info(f"Loaded {uploaded.name}. Choose a save location to enable auto-save.")
+        ss.view = SETUP_VIEW
+        ss.result = None
+        ss.result_error = None
+        ss.pending_solve = False
+        st.info("Uploaded projects need a save location, or can be downloaded as a copy.")
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         st.error(f"Could not read TOML: {e}")
+
+
+def _open_local_project() -> None:
+    """Choose a project on the machine running CutNest and save edits in place."""
+    ss = st.session_state
+    if not st.button("Open project", help="Choose a local TOML file to edit and auto-save."):
+        return
+    initial = ss.toml_path.parent if ss.toml_path else Path.cwd()
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "cutnest.gui.file_picker", str(initial)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        selected = json.loads(result.stdout)
+        if not selected:
+            return
+        path = Path(selected).resolve()
+        source = path.read_text(encoding="utf-8")
+        raw = tomllib.loads(source)
+        _load_raw_into_state(raw)
+        ss.toml_path = path
+        ss.pop("_saved_hash", None)
+        ss.pop("_upload_source", None)
+        ss.pop("_upload_state", None)
+        ss._opened_disk_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        ss.view = SETUP_VIEW
+        ss.result = None
+        ss.result_error = None
+        ss.pending_solve = False
+        st.rerun()
+    except subprocess.CalledProcessError as e:
+        st.error(f"Could not open the native file picker: {e.stderr.strip()}")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, json.JSONDecodeError) as e:
+        st.error(f"Could not open project: {e}")
 
 
 def _toolbar() -> bool:
     """Render the upload row + a units / optimize row; return True if Optimize clicked."""
     ss = st.session_state
-    _handle_upload()  # full-width dropzone so drag & drop is obvious
-    units_col, _, run_col = st.columns([2, 2, 1.4], vertical_alignment="bottom")
+    if not _online_mode():
+        _open_local_project()
+        with st.expander("Can't use the native file picker?"):
+            _handle_upload()
+    units_col, run_col = st.columns([2, 3], vertical_alignment="bottom")
     with units_col:
         chosen = st.radio(
             "Units",
@@ -1411,7 +1609,22 @@ def _toolbar() -> bool:
             _switch_units(ss.units, chosen)
             st.rerun()
     with run_col:
-        return st.button("⚙ Optimize", type="primary", width="stretch")
+        normal, settings = st.columns(2)
+        if normal.button("⚙ Optimize", type="primary", width="stretch"):
+            ss.run_optimize_settings = False
+            return True
+        if settings.button(
+            "Find simplest settings",
+            width="stretch",
+            disabled=ss.opt_cut_method != "guillotine",
+            help="Compare 2/3 stages and allowed first-cut directions. Preserve the selected "
+            "sheets/cost objective and yield, then prefer 2 main stages over 3, then fewer "
+            "settings and cuts and better leftovers. "
+            "Kerf, grain, trim, inventory and prototypes are unchanged.",
+        ):
+            ss.run_optimize_settings = True
+            return True
+    return False
 
 
 def _run_solve() -> None:
@@ -1419,12 +1632,25 @@ def _run_solve() -> None:
     ss = st.session_state
     try:
         project = project_from_raw(_assemble_raw())
-        solution = solve(
-            project,
-            project.options,
-            prototype_first=any(asm.prototype for asm in project.assembly.values()),
-            prototype_fill=ss.run_prototype_fill,
-        )
+        ss.settings_result = None
+        if ss.run_optimize_settings:
+            comparison = optimize_settings(
+                project, project.options, prototype_fill=ss.run_prototype_fill
+            )
+            solution = comparison.selected.solution
+            options = comparison.selected.options
+            project = project.model_copy(update={"options": options})
+            ss.settings_result = comparison
+            ss.settings_applied = False
+        else:
+            solution = solve(
+                project,
+                project.options,
+                prototype_first=any(
+                    asm.enabled and asm.prototype for asm in project.assembly.values()
+                ),
+                prototype_fill=ss.run_prototype_fill,
+            )
     except (ProjectError, EngineUnavailable) as e:
         ss.result, ss.result_error = None, str(e)
     else:
@@ -1456,17 +1682,76 @@ def _solve_with_status() -> None:
 
 def _render_results() -> None:
     ss = st.session_state
+    save_status = st.container()
     if ss.get("pending_solve"):
         _solve_with_status()
     if ss.get("result_error"):
         st.error(ss.result_error)
     elif ss.get("result"):
         solution, project = ss.result
+        if ss.get("settings_result"):
+            comparison = ss.settings_result
+            selected = comparison.selected.options
+            for warning in comparison.warnings:
+                st.warning(warning)
+            st.success(
+                f"Compared {len(comparison.trials)} layouts: recommend {selected.cut_stages} "
+                f"main stages, first cut {selected.first_cut}. Material objective unchanged."
+            )
+            st.button(
+                "Apply these settings",
+                on_click=_apply_settings,
+                disabled=ss.get("settings_applied", False) or bool(comparison.warnings),
+                help="Save the recommended stage limit and first-cut direction to the project.",
+            )
+            st.caption(
+                "Recommended layout shown below. Project settings are unchanged until you apply."
+                if not ss.get("settings_applied")
+                else "Recommended settings applied to the project."
+            )
+            with st.expander("Compared layouts"):
+                rows = []
+                for trial in comparison.trials:
+                    candidate = trial.solution
+                    work = estimate_manual_cut_metrics(candidate.sheets, kerf=selected.kerf)
+                    scrap = leftovers(candidate.sheets, selected)
+                    rows.append(
+                        {
+                            "Search stages": trial.searched_stages,
+                            "Sufficient stages": trial.options.cut_stages,
+                            "First cut": trial.options.first_cut,
+                            "Sheets": candidate.sheets_used,
+                            "Unplaced": len(candidate.unplaced),
+                            "Yield (%)": round(candidate.stats()["total_yield"] * 100, 2),
+                            "Cost": candidate.total_cost(project.stock),
+                            "Settings": work.job_settings,
+                            "Cuts": work.cuts,
+                            "Substantial leftovers": len(useful_leftovers(scrap, selected).regions),
+                        }
+                    )
+                st.dataframe(rows, hide_index=True, width="stretch")
+                st.caption(
+                    "Stages are the main alternating directions; an isolated part may "
+                    "still need a final trim. Results are the best of these bounded searches, "
+                    "not a proof of global optimality."
+                )
         _stats_panel(solution, project)
         _exports(solution, project)
         _plan_grid(solution, project)
     else:
         st.info("Set up your project, then press **⚙ Optimize** — the plan appears here.")
+    with save_status:
+        try:
+            _auto_save(raw_to_toml(_assemble_raw()))
+        except (TypeError, ValueError, TOMLKitError) as e:
+            st.error(f"Auto-save unavailable: {e}")
+
+
+def _apply_settings() -> None:
+    ss = st.session_state
+    options = ss.settings_result.selected.options
+    ss.opt_cut_stages, ss.opt_first_cut = options.cut_stages, options.first_cut
+    ss.settings_applied = True
 
 
 def main() -> None:
@@ -1479,10 +1764,13 @@ def main() -> None:
     _persist_settings()
     _open_path_once()
     ss = st.session_state
+    if _online_mode():
+        _load_browser_project()
 
     st.title("CutNest")
     st.caption("Sheet cut-list optimizer — describe your stock and parts, get a cutting plan.")
 
+    browser_picker = st.container() if _online_mode() else None
     if _toolbar():  # Optimize pressed -> jump to Results and solve there
         ss.pending_solve = True
         ss.view = "📊 Results"
@@ -1502,10 +1790,9 @@ def main() -> None:
         _render_results()
     else:
         _render_setup()
-        try:
-            _auto_save(raw_to_toml(_assemble_raw()))
-        except (TypeError, ValueError) as e:
-            st.error(f"Auto-save unavailable: {e}")
+    if browser_picker is not None:
+        with browser_picker:
+            _render_browser_picker()
 
 
 if __name__ == "__main__":

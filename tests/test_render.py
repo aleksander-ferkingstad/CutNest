@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from cutnest.expand import expand
 from cutnest.loader import load_project
 from cutnest.model import Project
@@ -23,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_CUTLIST = REPO_ROOT / "tests" / "fixtures" / "sample_cutlist.toml"
 
 
+@pytest.mark.slow
 def test_render_pdf_produces_valid_file(tmp_path: Path) -> None:
     project = load_project(SAMPLE_CUTLIST)
     solution = NaiveStrategy().solve(expand(project), project.options)
@@ -36,6 +39,7 @@ def test_render_pdf_produces_valid_file(tmp_path: Path) -> None:
     assert 1024 < len(data) < 5 * 1024 * 1024
 
 
+@pytest.mark.slow
 def test_render_pdf_includes_cut_sequence(tmp_path: Path) -> None:
     """Smoke test: a many-part solution still renders without raising
     (exercises the cut-tree walk inside `_draw_sheet`)."""
@@ -47,6 +51,7 @@ def test_render_pdf_includes_cut_sequence(tmp_path: Path) -> None:
     assert out.read_bytes().startswith(b"%PDF")
 
 
+@pytest.mark.slow
 def test_free_layout_draws_no_guillotine_cuts(tmp_path: Path, monkeypatch) -> None:
     """A free (CNC) layout must never render guillotine cut strips, even when the
     packing happens to be guillotine-decomposable. The cut-tree build is gated on
@@ -180,6 +185,24 @@ def test_assembly_color_map_is_stable_across_calls() -> None:
     """Same project in → same colours out (no random ordering)."""
     project = load_project(SAMPLE_CUTLIST)
     assert _assembly_color_map(project) == _assembly_color_map(project)
+
+
+def test_excluded_assembly_is_not_in_report_legends() -> None:
+    project = load_project(SAMPLE_CUTLIST)
+    assemblies = dict(project.assembly)
+    excluded = "60cm-cabinet"
+    assemblies[excluded] = assemblies[excluded].model_copy(update={"enabled": False})
+    project = project.model_copy(update={"assembly": assemblies})
+    solution = NaiveStrategy().solve(expand(project), project.options)
+
+    summary = render_figures(solution, project)[len(solution.sheets)]
+    legend_text = [text.get_text() for axis in summary.axes for text in axis.texts]
+    key_text = "\n".join(
+        text.get_text() for text in _draw_setting_batches(project, ManualCutMetrics())[0].texts
+    )
+    assert not any(excluded in text for text in legend_text)
+    assert excluded not in key_text
+    assert "80cm-cabinet" in key_text
 
 
 def test_draw_sheet_title_shows_sheet_n_of_m(tmp_path: Path) -> None:

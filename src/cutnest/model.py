@@ -165,6 +165,7 @@ class Assembly(BaseModel):
     parts: list[Part]
     quantity: PositiveInt = 1
     prototype: bool = False
+    enabled: bool = True
 
     @field_validator("parts")
     @classmethod
@@ -414,6 +415,8 @@ class Project(BaseModel):
             raise ValueError("project must define at least one [stock.<id>] block")
         if not self.assembly:
             raise ValueError("project must define at least one [assembly.<id>] block")
+        if not any(asm.enabled for asm in self.assembly.values()):
+            raise ValueError("include at least one assembly in the plan")
         trim = self.options.trim_edge
         for sid, stk in self.stock.items():
             if 2 * trim >= stk.length or 2 * trim >= stk.width:
@@ -443,6 +446,8 @@ class Project(BaseModel):
             if any(s.purchase and s.is_offcut for s in stocks):
                 raise ValueError(f"material {material!r}: an offcut cannot be a purchase sheet")
         for aid, asm in self.assembly.items():
+            if not asm.enabled:
+                continue
             for p in asm.parts:
                 primary = p.primary_material
                 if not primary:
@@ -491,4 +496,8 @@ class Project(BaseModel):
     @property
     def targets(self) -> list[Target]:
         """Assembly quantities as Target objects (used by expand and tests)."""
-        return [Target(assembly=aid, quantity=asm.quantity) for aid, asm in self.assembly.items()]
+        return [
+            Target(assembly=aid, quantity=asm.quantity)
+            for aid, asm in self.assembly.items()
+            if asm.enabled
+        ]

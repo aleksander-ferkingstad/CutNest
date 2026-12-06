@@ -280,7 +280,7 @@ def main(
     if prototype_all:
         prototype_first = True
         project = with_all_prototypes(project)
-    elif any(asm.prototype for asm in project.assembly.values()):
+    elif any(asm.enabled and asm.prototype for asm in project.assembly.values()):
         prototype_first = True
 
     if optimize_params_flag:
@@ -324,7 +324,9 @@ def main(
         sys.exit(2)
 
     if prototype_first:
-        proto_ids = frozenset(aid for aid, asm in project.assembly.items() if asm.prototype)
+        proto_ids = frozenset(
+            aid for aid, asm in project.assembly.items() if asm.enabled and asm.prototype
+        )
         if not proto_ids:
             click.echo(
                 "warning: --prototype has no effect: no assemblies have 'prototype = true'",

@@ -285,6 +285,7 @@ def test_write_dxf_handles_sheet_with_no_placements(tmp_path: Path) -> None:
     assert len(_entities_on_layer(files[0], "TRIM")) == 1
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not packsolver.available(),
     reason="CLI solve path needs the PackingSolver binary",

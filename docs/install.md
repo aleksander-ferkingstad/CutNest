@@ -50,8 +50,15 @@ cd CutNest
 uv sync                       # install runtime + dev deps
 
 uv run cutnest -p demo.toml   # run from the checkout
-uv run pytest                 # tests (incl. hypothesis property tests)
+uv run pytest -m "not slow"   # fast development suite
+uv run pytest                 # full suite, including slow integration tests
+uv run pytest -m slow         # slow tests only
+uv run cutnest-bench --no-pdf # benchmark regression check
 uv run ruff check             # lint
 uv run ruff format            # format
 uv run pyright                # static type check
 ```
+
+Run the full suite and benchmarks before committing or pushing; CI also runs
+the full suite. For changes affecting a slow test, run that test explicitly
+during development as well.

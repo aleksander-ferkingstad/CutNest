@@ -60,6 +60,8 @@ def _unique_templates(project: Project) -> list[_Template]:
     seen: set[_Template] = set()
     out: list[_Template] = []
     for asm in project.assembly.values():
+        if not asm.enabled:
+            continue
         for part in asm.parts:
             ol = part.oversize.length if part.oversize else 0.0
             ow = part.oversize.width if part.oversize else 0.0

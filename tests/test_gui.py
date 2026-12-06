@@ -246,6 +246,7 @@ def test_optimize_navigates_to_results_and_solves():
     assert any("Horizontal (mm)" in table.value.columns for table in at.dataframe)
 
 
+@pytest.mark.slow
 def test_results_show_sheets_used_by_stock():
     project_file = REPO_ROOT / "benchmarks" / "projects" / "kitchen-v2.toml"
     at = AppTest.from_file(APP, default_timeout=120).run()
@@ -424,6 +425,97 @@ def test_auto_save_opens_without_rewrite_then_saves_edits(tmp_path):
         assert not at.exception
     finally:
         sys.argv = saved
+
+
+def test_open_project_auto_saves_each_edit_to_selected_file(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "project.toml"
+    original = _MM_PROJECT + "\n# keep this comment\n"
+    target.write_text(original)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps(str(target))),
+    )
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    next(button for button in at.button if button.label == "Open project").click().run()
+
+    assert at.session_state["toml_path"] == target
+    assert target.read_text() == original
+    _set_cell(at, "g_stock", 0, "length", 2500.0)
+    assert tomllib.loads(target.read_text())["stock"]["ply"]["length"] == 2500
+    _set_cell(at, "g_parts__a", 0, "length", "650")
+    assert tomllib.loads(target.read_text())["assembly"]["a"]["parts"][0]["length"] == 650
+    at.number_input(key="opt_trim_edge").set_value(8.0).run()
+    assert tomllib.loads(target.read_text())["options"]["trim_edge"] == 8
+    assert "# keep this comment" in target.read_text()
+    assert not at.exception
+
+
+def test_open_project_from_results_starts_editing_selected_file(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "project.toml"
+    target.write_text(_MM_PROJECT)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps(str(target))),
+    )
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    at.session_state["view"] = "📊 Results"
+    at.run()
+    next(button for button in at.button if button.label == "Open project").click().run()
+    assert at.session_state["view"] == "📐 Setup"
+    _set_cell(at, "g_stock", 0, "length", 2500.0)
+    assert tomllib.loads(target.read_text())["stock"]["ply"]["length"] == 2500
+    assert not at.exception
+
+
+def test_open_project_switches_save_target_and_detects_external_edits(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+    monkeypatch.chdir(tmp_path)
+    first = tmp_path / "first.toml"
+    second = tmp_path / "second.toml"
+    first.write_text(_MM_PROJECT)
+    second.write_text(_MM_PROJECT.replace('name = "t"', 'name = "second"'))
+    selections = iter([first, second])
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 0, json.dumps(str(next(selections)))
+        ),
+    )
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    next(button for button in at.button if button.label == "Open project").click().run()
+    _set_cell(at, "g_stock", 0, "length", 2500.0)
+    first_saved = first.read_text()
+
+    next(button for button in at.button if button.label == "Open project").click().run()
+    _set_cell(at, "g_stock", 0, "length", 2600.0)
+    assert first.read_text() == first_saved
+    assert tomllib.loads(second.read_text())["stock"]["ply"]["length"] == 2600
+
+    external = second.read_text() + "\n# edited elsewhere\n"
+    second.write_text(external)
+    _set_cell(at, "g_stock", 0, "length", 2700.0)
+    assert second.read_text() == external
+    assert any("changed outside CutNest" in error.value for error in at.error)
+    assert not at.exception
 
 
 def test_auto_save_trim_preserves_kitchen_parts(tmp_path, monkeypatch):
@@ -709,6 +801,45 @@ def test_renaming_assembly_keeps_its_parts():
     assert not at.exception
 
 
+def test_assembly_inclusion_is_saved_and_controls_the_plan(tmp_path, monkeypatch):
+    import sys
+
+    text = (
+        _MM_PROJECT
+        + """
+[assembly.tray]
+prototype = true
+parts = [{ id = 4, name = "tray", length = 200, width = 100, quantity = 1, stock = "p" }]
+"""
+    )
+    target = tmp_path / "project.toml"
+    target.write_text(text)
+    monkeypatch.setattr(sys, "argv", ["app.py", str(target)])
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    tray_uid = at.session_state["g_asm"][1]["_uid"]
+
+    _click(at, f"asm_toggle__{tray_uid}")
+    saved = tomllib.loads(target.read_text())
+    assert saved["assembly"]["tray"]["enabled"] is False
+    assert saved["assembly"]["tray"]["parts"][0]["id"] == 4
+    assert any("Assembly: tray — excluded" in item.value for item in at.markdown)
+
+    _click(at, f"asm_only__{tray_uid}")
+    saved = tomllib.loads(target.read_text())
+    assert not saved["assembly"]["a"]["enabled"]
+    assert saved["assembly"]["tray"]["enabled"]
+    reopened = AppTest.from_file(APP, default_timeout=120).run()
+    assert [row["enabled"] for row in reopened.session_state["g_asm"]] == [False, True]
+    next(button for button in reopened.button if "Optimize" in button.label).click().run()
+    solution, project = reopened.session_state["result"]
+    assert project.assembly["tray"].prototype
+    assert solution.parts_placed == 1
+    assert {p.instance.assembly_id for sheet in solution.sheets for p in sheet.placements} == {
+        "tray"
+    }
+    assert not reopened.exception
+
+
 @pytest.mark.parametrize("available,short", [(0, 2), (1, 1)])
 def test_shortage_is_visible_in_results(available, short):
     at = AppTest.from_file(APP, default_timeout=120).run()
@@ -742,6 +873,163 @@ def test_marked_assembly_is_prototyped_without_a_global_toggle():
     assert all(asm.prototype for asm in project.assembly.values())
     assert solution.parts_placed == 4
     assert all(p.instance.assembly_index == 0 for p in solution.sheets[0].placements)
+
+
+def test_settings_comparison_selects_and_saves_two_stages_at_equal_yield(tmp_path, monkeypatch):
+    import sys
+
+    target = tmp_path / "project.toml"
+    target.write_text(_MM_PROJECT + "\n[options]\ncut_stages = 3\nfirst_cut = 'horizontal'\n")
+    monkeypatch.setattr(sys, "argv", ["app.py", str(target)])
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    next(button for button in at.button if button.label == "Find simplest settings").click().run()
+    assert not at.exception
+    comparison = at.session_state["settings_result"]
+    assert comparison.selected.options.cut_stages == 2
+    assert comparison.selected.options.first_cut == "horizontal"
+    assert all(trial.options.first_cut == "horizontal" for trial in comparison.trials)
+    assert comparison.selected.solution.parts_placed == 2
+    assert tomllib.loads(target.read_text())["options"]["cut_stages"] == 3
+    next(button for button in at.button if button.label == "Apply these settings").click().run()
+    assert tomllib.loads(target.read_text())["options"]["cut_stages"] == 2
+    assert (
+        tomllib.loads(target.read_text())["assembly"]["a"]["parts"]
+        == tomllib.loads(_MM_PROJECT)["assembly"]["a"]["parts"]
+    )
+
+
+@pytest.mark.parametrize("objective,expected_stock", [("cost", "large"), ("sheets", "small")])
+def test_settings_comparison_preserves_the_selected_material_objective(
+    monkeypatch, objective, expected_stock
+):
+    raw = tomllib.loads(_MM_PROJECT)
+    raw["stock"]["ply"]["cost"] = 10
+    raw["stock"]["ply"]["length"] = 500
+    raw["stock"]["ply"]["width"] = 500
+    raw["stock"]["small"] = raw["stock"].pop("ply")
+    raw["stock"]["large"] = {**raw["stock"]["small"], "length": 1000, "width": 1000, "cost": 1}
+    raw["assembly"]["a"]["parts"] = [
+        {"name": "p", "length": 100, "width": 100, "quantity": 1, "stock": "p"}
+    ]
+    raw["options"] = {"objective": objective}
+    project = core.project_from_raw(raw)
+
+    class Solver:
+        name = "test"
+
+        def available(self):
+            return True
+
+        def solve(self, plan, options):
+            stock_id = "large" if options.first_cut == "horizontal" else "small"
+            stock = plan.stocks[stock_id]
+            placement = Placement(plan.instances[0], 0, 0, 100, 100, False)
+            return Solution(
+                self.name, (Sheet(stock_id, 0, stock.length, stock.width, (placement,)),), ()
+            )
+
+    monkeypatch.setattr(core, "pool_for", lambda method: (Solver(),))
+    monkeypatch.setattr(core, "prepare_strategy", lambda strategy, *args, **kwargs: strategy)
+    result = core.optimize_settings(project, project.options)
+    assert result.selected.options.objective == objective
+    assert result.selected.solution.sheets[0].stock_id == expected_stock
+
+
+def test_settings_comparison_keeps_current_plan_if_staging_cannot_be_verified(monkeypatch):
+    project = core.project_from_raw(tomllib.loads(_MM_PROJECT))
+
+    class Solver:
+        name = "test"
+
+        def available(self):
+            return True
+
+        def solve(self, plan, options):
+            placements = tuple(
+                Placement(part, index * 600, 0, 600, 300, False)
+                for index, part in enumerate(plan.instances)
+            )
+            return Solution(self.name, (Sheet("ply", 0, 2440, 1220, placements),), ())
+
+    monkeypatch.setattr(core, "pool_for", lambda method: (Solver(),))
+    monkeypatch.setattr(core, "prepare_strategy", lambda strategy, *args, **kwargs: strategy)
+    monkeypatch.setattr(core, "supports_stages", lambda sheet, options: False)
+    result = core.optimize_settings(project, project.options)
+    assert result.warnings
+    assert result.selected.options == project.options
+    assert result.selected.solution.parts_placed == 2
+
+
+def test_settings_comparison_does_not_trade_baseline_settings_for_more_cuts(monkeypatch):
+    from types import SimpleNamespace
+
+    project = core.project_from_raw(tomllib.loads(_MM_PROJECT))
+    effort = [(3, 3), (2, 4), (4, 2)]
+
+    class Solver:
+        name = "test"
+
+        def available(self):
+            return True
+
+        def solve(self, plan, options):
+            index = ("any", "horizontal", "vertical").index(options.first_cut)
+            placements = tuple(
+                Placement(part, offset * 603, 0, 600, 300, False)
+                for offset, part in enumerate(plan.instances)
+            )
+            return Solution(self.name, (Sheet("ply", index, 2440, 1220, placements),), ())
+
+    def metrics(sheets, **kwargs):
+        settings, cuts = effort[sheets[0].index]
+        return SimpleNamespace(job_settings=settings, cuts=cuts)
+
+    monkeypatch.setattr(core, "pool_for", lambda method: (Solver(),))
+    monkeypatch.setattr(core, "prepare_strategy", lambda strategy, *args, **kwargs: strategy)
+    monkeypatch.setattr(core, "estimate_manual_cut_metrics", metrics)
+    result = core.optimize_settings(project, project.options)
+    assert result.selected.options.first_cut == "any"
+    assert result.selected.options.cut_stages == 2
+    assert len(result.trials) == 24
+
+
+def test_settings_comparison_prefers_fewer_stages_over_less_effort_at_equal_yield(monkeypatch):
+    from types import SimpleNamespace
+
+    raw = tomllib.loads(_MM_PROJECT)
+    raw["options"] = {"cut_stages": 3}
+    project = core.project_from_raw(raw)
+
+    class Solver:
+        name = "test"
+
+        def available(self):
+            return True
+
+        def solve(self, plan, options):
+            placements = tuple(
+                Placement(part, offset * 603, 0, 600, 300, False)
+                for offset, part in enumerate(plan.instances)
+            )
+            return Solution(
+                self.name, (Sheet("ply", options.cut_stages, 2440, 1220, placements),), ()
+            )
+
+    def supports(sheet, options):
+        return options.cut_stages >= sheet.index
+
+    def metrics(sheets, **kwargs):
+        return SimpleNamespace(
+            job_settings=5 if sheets[0].index == 2 else 3,
+            cuts=9 if sheets[0].index == 2 else 6,
+        )
+
+    monkeypatch.setattr(core, "pool_for", lambda method: (Solver(),))
+    monkeypatch.setattr(core, "prepare_strategy", lambda strategy, *args, **kwargs: strategy)
+    monkeypatch.setattr(core, "supports_stages", supports)
+    monkeypatch.setattr(core, "estimate_manual_cut_metrics", metrics)
+    result = core.optimize_settings(project, project.options)
+    assert result.selected.options.cut_stages == 2
 
 
 def test_solver_settings_survive_switch_to_results():
