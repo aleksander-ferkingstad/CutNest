@@ -559,7 +559,7 @@ def _init_cell(col: dict, row: dict) -> Any:
     return "" if v is None else str(v)
 
 
-def _cell_widget(col: dict, wk: str) -> None:
+def _cell_widget(col: dict, wk: str, uid: int) -> None:
     kind = col["kind"]
     label = col["label"]
     if kind == "num":
@@ -575,7 +575,14 @@ def _cell_widget(col: dict, wk: str) -> None:
             label, min_value=col.get("min", 1), step=1, key=wk, label_visibility="collapsed"
         )
     elif kind == "check":
-        st.checkbox(label, key=wk, label_visibility="collapsed")
+        st.checkbox(
+            label,
+            key=wk,
+            help=col.get("help"),
+            on_change=col.get("on_change"),
+            args=(uid,) if col.get("on_change") else None,
+            label_visibility="collapsed",
+        )
     elif kind == "select":
         st.selectbox(
             label,
@@ -611,7 +618,7 @@ def custom_grid(state_key: str, columns: list[dict], *, add_label: str) -> list[
     with st.container(border=True):
         head = st.columns(widths, vertical_alignment="bottom")
         for col, hc in zip(columns, head, strict=False):
-            hc.caption(col["label"])
+            hc.caption(col["label"], help=col.get("help"))
         for row in rows:
             uid = row["_uid"]
             cells = st.columns(widths, vertical_alignment="center")
@@ -620,7 +627,7 @@ def custom_grid(state_key: str, columns: list[dict], *, add_label: str) -> list[
                 if wk not in ss:
                     ss[wk] = _init_cell(col, row)
                 with cc:
-                    _cell_widget(col, wk)
+                    _cell_widget(col, wk, uid)
                 row[col["key"]] = ss[wk]
             if cells[-1].button("🗑", key=f"{state_key}~del~{uid}", help="Delete this row"):
                 ss[state_key] = [r for r in rows if r["_uid"] != uid]
@@ -820,7 +827,7 @@ def _duplicate_assembly(aid: str) -> None:
 def _set_assembly_exclusion(uid: int) -> None:
     for row in st.session_state.g_asm:
         if row["_uid"] == uid:
-            row["enabled"] = not st.session_state[f"asm_exclude__{uid}"]
+            row["enabled"] = not st.session_state[f"g_asm~{uid}~exclude"]
 
 
 def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
@@ -829,7 +836,7 @@ def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
     st.caption(
         "An assembly is a group of parts (e.g. one cabinet). Set its quantity and "
         "prototype flag below, then edit its parts in the matching section. "
-        "Exclude assemblies to leave them out of the plan without deleting them."
+        "Check Exclude in the overview to leave an assembly out of the plan without deleting it."
     )
     old_ids = {row["_uid"]: (row.get("id") or "").strip() for row in ss.g_asm}
     asm = _assembly_grid()
@@ -856,28 +863,15 @@ def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
     for aid in dict.fromkeys(asm_ids):
         meta = next(row for row in asm if row["id"] == aid)
         enabled = meta.get("enabled", True)
-        exclude_key = f"asm_exclude__{meta['_uid']}"
-        ss.setdefault(exclude_key, not enabled)
         with st.container(border=True):
             st.markdown(f"#### Assembly: {aid}" + (" — excluded" if not enabled else ""))
-            exclude, duplicate = st.columns(2)
-            with exclude:
-                st.checkbox(
-                    "Exclude",
-                    key=exclude_key,
-                    on_change=_set_assembly_exclusion,
-                    args=(meta["_uid"],),
-                    help="Leave this assembly out of the cutting plan. Its parts and settings "
-                    "stay saved and editable. Uncheck to include it again.",
-                )
-            with duplicate:
-                st.button(
-                    "⧉ Duplicate",
-                    key=f"asm_duplicate__{aid}",
-                    on_click=_duplicate_assembly,
-                    args=(aid,),
-                    help="Copy this assembly and its parts under a new id.",
-                )
+            st.button(
+                "⧉ Duplicate",
+                key=f"asm_duplicate__{aid}",
+                on_click=_duplicate_assembly,
+                args=(aid,),
+                help="Copy this assembly and its parts under a new id.",
+            )
             custom_grid(
                 f"g_parts__{aid}",
                 [
@@ -907,15 +901,29 @@ def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
 
 
 def _assembly_grid() -> list[dict]:
-    return custom_grid(
+    for row in st.session_state.g_asm:
+        row["exclude"] = not row.get("enabled", True)
+    rows = custom_grid(
         "g_asm",
         [
             _txt("id", "ID", 1.3),
             {"key": "quantity", "label": "Qty to build", "kind": "int", "w": 1.0},
             {"key": "prototype", "label": "Prototype?", "kind": "check", "w": 0.9},
+            {
+                "key": "exclude",
+                "label": "Exclude",
+                "kind": "check",
+                "w": 0.8,
+                "on_change": _set_assembly_exclusion,
+                "help": "Leave this assembly out of the cutting plan. Its parts and settings "
+                "stay saved and editable. Uncheck to include it again.",
+            },
         ],
         add_label="+ Add assembly",
     )
+    for row in rows:
+        row["enabled"] = not row.pop("exclude")
+    return rows
 
 
 def _render_banding(suf: str) -> None:

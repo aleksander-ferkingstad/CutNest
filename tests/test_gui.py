@@ -850,28 +850,60 @@ parts = [{ id = 4, name = "tray", length = 200, width = 100, quantity = 1, stock
     at = AppTest.from_file(APP, default_timeout=120).run()
     tray_uid = at.session_state["g_asm"][1]["_uid"]
     assembly_uid = at.session_state["g_asm"][0]["_uid"]
-    assert not at.checkbox(key=f"asm_exclude__{tray_uid}").value
+    tray_exclude = f"g_asm~{tray_uid}~exclude"
+    assembly_exclude = f"g_asm~{assembly_uid}~exclude"
+    assert not at.checkbox(key=tray_exclude).value
+    elements = list(at)
+    overview = next(
+        i
+        for i, element in enumerate(elements)
+        if element.type == "caption" and element.value == "Exclude"
+    )
+    first_details = next(
+        i
+        for i, element in enumerate(elements)
+        if element.type == "markdown" and "Assembly:" in element.value
+    )
+    for uid in (assembly_uid, tray_uid):
+        id_index = next(
+            i
+            for i, element in enumerate(elements)
+            if getattr(element, "key", None) == f"g_asm~{uid}~id"
+        )
+        check_index = next(
+            i
+            for i, element in enumerate(elements)
+            if getattr(element, "key", None) == f"g_asm~{uid}~exclude"
+        )
+        assert overview < id_index < check_index < first_details
+    assert [checkbox.key for checkbox in at.checkbox if checkbox.label == "Exclude"] == [
+        assembly_exclude,
+        tray_exclude,
+    ]
     assert not any(
         button.label in {"Exclude from plan", "Include in plan", "Include only this"}
         for button in at.button
     )
+    assert not at.radio(key="run_prototype_fill").disabled
 
-    at.checkbox(key=f"asm_exclude__{tray_uid}").check().run()
+    at.checkbox(key=tray_exclude).check().run()
     saved = tomllib.loads(target.read_text())
     assert saved["assembly"]["tray"]["enabled"] is False
     assert saved["assembly"]["tray"]["parts"][0]["id"] == 4
     assert any("Assembly: tray — excluded" in item.value for item in at.markdown)
+    assert at.radio(key="run_prototype_fill").disabled
 
-    at.checkbox(key=f"asm_exclude__{tray_uid}").uncheck().run()
+    at.checkbox(key=tray_exclude).uncheck().run()
     assert tomllib.loads(target.read_text())["assembly"]["tray"]["enabled"]
-    at.checkbox(key=f"asm_exclude__{assembly_uid}").check().run()
+    assert not at.radio(key="run_prototype_fill").disabled
+    at.checkbox(key=assembly_exclude).check().run()
     saved = tomllib.loads(target.read_text())
     assert not saved["assembly"]["a"]["enabled"]
     assert saved["assembly"]["tray"]["enabled"]
     reopened = AppTest.from_file(APP, default_timeout=120).run()
     assert [row["enabled"] for row in reopened.session_state["g_asm"]] == [False, True]
     assert [
-        reopened.checkbox(key=f"asm_exclude__{row['_uid']}").value
+        reopened.checkbox(key=f"g_asm~{row['_uid']}~exclude").value
         for row in reopened.session_state["g_asm"]
     ] == [True, False]
     next(button for button in reopened.button if "Optimize" in button.label).click().run()
@@ -881,7 +913,44 @@ parts = [{ id = 4, name = "tray", length = 200, width = 100, quantity = 1, stock
     assert {p.instance.assembly_id for sheet in solution.sheets for p in sheet.placements} == {
         "tray"
     }
+    reopened.session_state["view"] = "📐 Setup"
+    reopened.run()
+    assert [
+        reopened.checkbox(key=f"g_asm~{row['_uid']}~exclude").value
+        for row in reopened.session_state["g_asm"]
+    ] == [True, False]
     assert not reopened.exception
+
+
+def test_assembly_overview_exclusion_follows_edited_rows():
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    _upload(
+        at,
+        _MM_PROJECT
+        + """
+[assembly.tray]
+parts = [{ name = "tray", length = 200, width = 100, quantity = 1, stock = "p" }]
+""",
+    )
+    first_uid = at.session_state["g_asm"][0]["_uid"]
+    tray_uid = at.session_state["g_asm"][1]["_uid"]
+    at.checkbox(key=f"g_asm~{tray_uid}~exclude").check().run()
+    _set_cell(at, "g_asm", 1, "id", "tray-renamed")
+    assert at.checkbox(key=f"g_asm~{tray_uid}~exclude").value
+
+    _click(at, "asm_duplicate__tray-renamed")
+    copy = at.session_state["g_asm"][2]
+    assert copy["id"] == "tray-renamed-copy"
+    assert at.checkbox(key=f"g_asm~{copy['_uid']}~exclude").value
+    _click(at, f"g_asm~del~{first_uid}")
+    assert at.checkbox(key=f"g_asm~{tray_uid}~exclude").value
+    assert at.checkbox(key=f"g_asm~{copy['_uid']}~exclude").value
+
+    _click(at, "g_asm~add")
+    new_row = at.session_state["g_asm"][-1]
+    assert new_row["enabled"]
+    assert not at.checkbox(key=f"g_asm~{new_row['_uid']}~exclude").value
+    assert not at.exception
 
 
 @pytest.mark.parametrize("available,short", [(0, 2), (1, 1)])

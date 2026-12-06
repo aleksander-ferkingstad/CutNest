@@ -53,9 +53,9 @@ cutnest-gui --online             # browser-based file handling for remote use
 - Each part picks its material from a dropdown of the stock materials (a new row
   copies the previous row's material) and sets its own grain and banding. All
   assemblies have their own visible parts section and **⧉ Duplicate** button.
-  Check **Exclude** to leave an assembly out of the plan without deleting it;
-  uncheck to include it again. The checkbox has explanatory help, and its
-  selection is saved with the project.
+  Check **Exclude** in the assembly overview to leave an assembly out of the
+  plan without deleting it; uncheck to include it again. The column has
+  explanatory help, and its selection is saved with the project.
 - Sheets and offcuts with the same material name and thickness share one pool.
   For each material, choose the full-sheet stock to buy when inventory runs
   short; no universal sheet size is assumed.
