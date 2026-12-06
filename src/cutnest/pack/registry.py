@@ -8,6 +8,7 @@ from cutnest.model import CutMethod, Options, Project
 from cutnest.pack.base import Strategy
 from cutnest.pack.packsolver import PackSolverFreeStrategy, PackSolverStrategy
 from cutnest.pack.prototype import PrototypeFirstStrategy
+from cutnest.pack.shortage import ShortageStrategy
 from cutnest.pack.workshop import WorkshopStrategy
 
 _IMPLEMENTED: dict[str, Callable[[], Strategy]] = {
@@ -65,7 +66,7 @@ def prepare_strategy(
             has_prototype = True
     if options.prefer_fewer_cuts and options.cut_method == "guillotine":
         strategy = WorkshopStrategy(strategy, include_human_strip=not has_prototype)
-    return strategy
+    return ShortageStrategy(strategy)
 
 
 def benchmark_strategies() -> tuple[str, ...]:

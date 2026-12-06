@@ -24,12 +24,14 @@ import tomllib
 import warnings
 import zipfile
 from collections import Counter
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 from matplotlib import rc_context
 from matplotlib.figure import Figure
+from tomlkit.exceptions import TOMLKitError
 
 from cutnest.export.csv import write_csv
 from cutnest.export.dxf import write_dxf
@@ -40,6 +42,7 @@ from cutnest.gui.core import (
     raw_to_toml,
     rows_to_table,
     solve,
+    update_project_toml,
 )
 from cutnest.loader import ProjectError
 from cutnest.model import Options, Project, migrate_assembly_stock
@@ -54,7 +57,6 @@ from cutnest.pack.metrics import (
     total_cuts_count,
     total_reusable_offcut_area,
 )
-from cutnest.pack.prototype import with_all_prototypes
 from cutnest.render.pdf import _assembly_letter_map, part_label, render_figures, render_pdf
 from cutnest.units import (
     MM_PER_INCH,
@@ -63,6 +65,7 @@ from cutnest.units import (
     fmt_run_meters,
     from_mm,
     length_suffix,
+    parse_measure,
 )
 
 GRAIN_CHOICES = ["", "length", "width"]
@@ -98,8 +101,8 @@ _OPT_DIM_KEYS = (
     "opt_kerf",
     "opt_part_spacing",
     "opt_trim_edge",
-    "opt_min_reusable",
-    "opt_max_reusable",
+    "opt_min_reusable_side",
+    "opt_max_reusable_side",
 )
 _GRID_KEYS = ("g_stock", "g_offcut", "g_param", "g_asm")  # + g_parts__<aid>
 
@@ -118,14 +121,14 @@ def _fmt_num(value: float) -> str:
 
 
 def _conv_text_cell(s: Any, old: str, new: str) -> Any:
-    """Convert a part length/width text cell, leaving param refs / fractions."""
+    """Convert a dimension text cell, leaving parameter references unchanged."""
     text = str(s).strip()
     if not text or text.startswith("param."):
         return s
     try:
-        return _fmt_num(_conv_num(float(text), old, new))
-    except ValueError:
-        return s  # fractional like "23 1/2" — leave for the inch parser
+        return _fmt_num(_conv_num(parse_measure(text), old, new))
+    except (ValueError, ZeroDivisionError):
+        return s
 
 
 def _num_or_none(value: Any) -> float | None:
@@ -194,18 +197,16 @@ def _init_state() -> None:
     ss.setdefault("pname", "My project")
     ss.setdefault("units", "mm")
     ss.setdefault("band_thickness", 0.0)
+    ss.setdefault("source_banding", {})
     if "g_stock" not in ss:
         ss["g_stock"] = _with_uids(_blank_stock())
     ss.setdefault("g_offcut", [])
     ss.setdefault("g_param", [])
     if "g_asm" not in ss:
         ss["g_asm"] = _with_uids([{"id": "cabinet", "quantity": 1, "prototype": False}])
-    if "g_parts__cabinet" not in ss:
         ss["g_parts__cabinet"] = _with_uids(_blank_parts())
     for field, val in _default_options().items():
         ss.setdefault(f"opt_{field}", val)
-    ss.setdefault("run_prototype", False)
-    ss.setdefault("run_prototype_all", False)
     ss.setdefault("run_prototype_fill", True)
     ss.setdefault("view", SETUP_VIEW)
     ss.setdefault("pending_solve", False)
@@ -238,6 +239,7 @@ def _prune_widget_keys() -> None:
 
 def _stock_row(sid: str, s: dict) -> dict:
     return {
+        "_original": deepcopy(s),
         "id": sid,
         "material": s.get("material", "unknown"),
         "length": s.get("length"),
@@ -246,11 +248,13 @@ def _stock_row(sid: str, s: dict) -> dict:
         "quantity": s.get("quantity"),
         "grain": s.get("grain") or "",
         "cost": s.get("cost"),
+        "purchase": s.get("purchase", False),
     }
 
 
 def _offcut_row(oid: str, o: dict) -> dict:
     return {
+        "_original": deepcopy(o),
         "id": oid,
         "material": o.get("material", "unknown"),
         "length": o.get("length"),
@@ -273,6 +277,7 @@ def _param_row(pid: str, p: dict) -> dict:
 
 def _part_row(p: dict) -> dict:
     return {
+        "_original": deepcopy(p),
         "name": p.get("name"),
         "length": str(p.get("length")),
         "width": str(p.get("width")),
@@ -298,6 +303,9 @@ def _load_options_into_state(raw: dict[str, Any]) -> None:
 def _load_raw_into_state(raw: dict[str, Any]) -> None:
     """Populate editable state from a parsed TOML dict (in its own units)."""
     ss = st.session_state
+    for key in list(ss):
+        if isinstance(key, str) and key.startswith("purchase_sheet__"):
+            del ss[key]
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         migrate_assembly_stock(raw)
@@ -307,10 +315,15 @@ def _load_raw_into_state(raw: dict[str, Any]) -> None:
             "[options].respect_grain is obsolete and ignored: each part's Grain setting "
             "now decides whether it may rotate."
         )
+    if raw.get("options", {}).get("allow_rotation") is False:
+        notices.append(
+            "[options].allow_rotation is obsolete and ignored: ungrained parts can rotate."
+        )
     ss.load_notices = notices
     ss.pname = raw.get("project", {}).get("name", "Imported project")
     ss.units = raw.get("project", {}).get("units", "mm")
     bands = raw.get("banding", {})
+    ss.source_banding = deepcopy(bands)
     ss.band_thickness = next((b.get("thickness", 0.0) for b in bands.values()), 0.0) or 0.0
 
     ss.g_stock = _with_uids([_stock_row(sid, s) for sid, s in raw.get("stock", {}).items()])
@@ -351,6 +364,17 @@ def _switch_units(old: str, new: str) -> None:
         for row in ss.get(k, []):
             for c in _PART_DIMS:
                 row[c] = _conv_text_cell(row.get(c, ""), old, new)
+            oversize = row.get("_original", {}).get("oversize")
+            if isinstance(oversize, dict):
+                for axis in ("length", "width"):
+                    if isinstance(oversize.get(axis), (int, float)):
+                        oversize[axis] = _conv_num(oversize[axis], old, new)
+                    elif isinstance(oversize.get(axis), str):
+                        oversize[axis] = _conv_text_cell(oversize[axis], old, new)
+            elif isinstance(oversize, (int, float)):
+                row["_original"]["oversize"] = _conv_num(oversize, old, new)
+            elif isinstance(oversize, str):
+                row["_original"]["oversize"] = _conv_text_cell(oversize, old, new)
     for ok in _OPT_DIM_KEYS:
         if isinstance(ss.get(ok), (int, float)):
             ss[ok] = _conv_num(ss[ok], old, new)
@@ -378,6 +402,9 @@ def _switch_units(old: str, new: str) -> None:
         ss["opt_work"] = converted
     if isinstance(ss.get("band_thickness"), (int, float)) and ss["band_thickness"]:
         ss["band_thickness"] = _conv_num(ss["band_thickness"], old, new)
+    for band in ss.source_banding.values():
+        if isinstance(band.get("thickness"), (int, float)):
+            band["thickness"] = _conv_num(band["thickness"], old, new)
     ss.units = new
     _prune_widget_keys()
 
@@ -395,7 +422,9 @@ def _parts_from_rows(rows: list[dict[str, Any]], band_id: str | None) -> list[di
         name = (p.get("name") or "").strip()
         if not name:
             continue
+        original = p.get("_original") or {}
         part = {
+            **original,
             "name": name,
             "length": coerce_dim(p.get("length")),
             "width": coerce_dim(p.get("width")),
@@ -405,7 +434,10 @@ def _parts_from_rows(rows: list[dict[str, Any]], band_id: str | None) -> list[di
         }
         edges = p.get("banding") or []
         if band_id and edges:
-            part["banding"] = dict.fromkeys(edges, band_id)
+            original_edges = original.get("banding") or {}
+            part["banding"] = {edge: original_edges.get(edge, band_id) for edge in edges}
+        else:
+            part.pop("banding", None)
         parts.append(part)
     return parts
 
@@ -413,7 +445,7 @@ def _parts_from_rows(rows: list[dict[str, Any]], band_id: str | None) -> list[di
 def _options_from_state() -> dict[str, Any]:
     ss = st.session_state
     out = {f: ss.get(f"opt_{f}") for f in _default_options() if f != "max_reusable_side"}
-    cap = ss.get("opt_max_reusable") or 0.0
+    cap = ss.get("opt_max_reusable_side") or 0.0
     out["max_reusable_side"] = cap if cap > 0 else None
     if ss.get("opt_work"):
         out["work"] = ss["opt_work"]
@@ -423,7 +455,13 @@ def _options_from_state() -> dict[str, Any]:
 def _assemble_raw() -> dict[str, Any]:
     ss = st.session_state
     band_thickness = ss.get("band_thickness", 0.0) or 0.0
-    band_id = "edgeband" if band_thickness > 0 else None
+    bands = deepcopy(ss.source_banding)
+    band_id = next(iter(bands), "edgeband") if band_thickness > 0 else None
+    if band_id and not bands:
+        bands[band_id] = {"thickness": band_thickness, "name": "edge band"}
+    elif band_id and bands[band_id].get("thickness") != band_thickness:
+        for band in bands.values():
+            band["thickness"] = band_thickness
 
     raw: dict[str, Any] = {
         "project": {"name": ss.pname, "units": ss.units},
@@ -431,6 +469,7 @@ def _assemble_raw() -> dict[str, Any]:
         "stock": rows_to_table(
             ss.g_stock,
             lambda r: {
+                **r.get("_original", {}),
                 "material": r.get("material") or "unknown",
                 "length": r.get("length"),
                 "width": r.get("width"),
@@ -438,6 +477,7 @@ def _assemble_raw() -> dict[str, Any]:
                 "quantity": r.get("quantity"),
                 "grain": _opt(r.get("grain")),
                 "cost": _num_or_none(r.get("cost")),
+                "purchase": bool(r.get("purchase")),
             },
         ),
         "assembly": {
@@ -453,6 +493,7 @@ def _assemble_raw() -> dict[str, Any]:
     offcut = rows_to_table(
         ss.g_offcut,
         lambda r: {
+            **r.get("_original", {}),
             "material": r.get("material") or "unknown",
             "length": r.get("length"),
             "width": r.get("width"),
@@ -475,8 +516,8 @@ def _assemble_raw() -> dict[str, Any]:
     if param:
         raw["param"] = param
     # A single global band, applied to whichever edges each part selected.
-    if band_id and any(p.get("banding") for k in _part_store_keys() for p in ss.get(k, [])):
-        raw["banding"] = {band_id: {"thickness": band_thickness, "name": "edge band"}}
+    if band_id and bands:
+        raw["banding"] = bands
     return raw
 
 
@@ -594,7 +635,7 @@ def _stock_materials() -> dict[str, str]:
     thicknesses: dict[str, list[str]] = {}
     for row in ss.get("g_stock", []):
         mat = (row.get("material") or "").strip()
-        if not mat:
+        if not mat or row.get("_original", {}).get("is_offcut"):
             continue
         found = thicknesses.setdefault(mat, [])
         t = row.get("thickness")
@@ -634,10 +675,13 @@ def _render_setup() -> None:
     for notice in ss.get("load_notices", []):
         st.info(notice)
     ss.pname = st.text_input("Project name", value=ss.pname)
-    materials = _stock_materials()
+    _render_options(suf)
 
     st.subheader("Stock")
-    st.caption("Sheet material the saw draws from. `material` groups the sheets a part may use.")
+    st.caption(
+        "Sheet material the saw draws from. `material` groups the sheets a part may use. "
+        "Qty is the number on hand; enter 0 when sheets must be bought."
+    )
     custom_grid(
         "g_stock",
         [
@@ -646,7 +690,7 @@ def _render_setup() -> None:
             _numc("length", f"Length ({suf})"),
             _numc("width", f"Width ({suf})"),
             _numc("thickness", f"Thick ({suf})"),
-            {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7},
+            {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7, "min": 0},
             {
                 "key": "grain",
                 "label": "Grain",
@@ -658,8 +702,14 @@ def _render_setup() -> None:
         ],
         add_label="+ Add stock",
     )
+    materials = _stock_materials()
+    _render_purchase_sheets(materials, suf)
 
     with st.expander("Reclaimed offcuts (optional) — free scrap fed back as stock"):
+        st.caption(
+            "Choose the same material as the full sheets. The optimizer automatically "
+            "uses matching offcuts and sheets for each part."
+        )
         custom_grid(
             "g_offcut",
             [
@@ -668,7 +718,7 @@ def _render_setup() -> None:
                 _numc("length", f"Length ({suf})"),
                 _numc("width", f"Width ({suf})"),
                 _numc("thickness", f"Thick ({suf})"),
-                {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7},
+                {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7, "min": 0},
                 _txt("cost", "Cost", 1.0, placeholder="—"),
             ],
             add_label="+ Add offcut",
@@ -694,7 +744,44 @@ def _render_setup() -> None:
             add_label="+ Add param",
         )
 
-    _render_options(suf)
+
+def _render_purchase_sheets(materials: dict[str, str], suf: str) -> None:
+    ss = st.session_state
+    st.caption(
+        "For each material, choose the full sheet to buy if the available stock is insufficient. "
+        "Parts can use any matching sheet or offcut."
+    )
+    for material, label in materials.items():
+        rows = [
+            row
+            for row in ss.g_stock
+            if (row.get("material") or "").strip() == material
+            and (row.get("id") or "").strip()
+            and not row.get("_original", {}).get("is_offcut")
+        ]
+        if not rows:
+            continue
+        ids = [row["id"] for row in rows]
+        selected = next((row["id"] for row in rows if row.get("purchase")), ids[0])
+        key = f"purchase_sheet__{material}"
+        if ss.get(key) not in ids:
+            ss[key] = selected
+        labels = {
+            row["id"]: (
+                f"{row['id']} — {_fmt_num(row.get('length') or 0)} x "
+                f"{_fmt_num(row.get('width') or 0)} {suf}"
+            )
+            for row in rows
+        }
+        chosen = st.selectbox(
+            f"Purchase sheet for {label}",
+            ids,
+            key=key,
+            format_func=labels.get,
+            help="Additional sheets will use this stock's size, grain and price.",
+        )
+        for row in rows:
+            row["purchase"] = row["id"] == chosen
 
 
 def _duplicate_assembly(aid: str) -> None:
@@ -707,89 +794,76 @@ def _duplicate_assembly(aid: str) -> None:
     meta = next(m for m in ss.g_asm if (m.get("id") or "").strip() == aid)
     ss.g_asm.append({**meta, "id": new_id, "_uid": _next_uid()})
     ss[f"g_parts__{new_id}"] = [
-        {**row, "banding": list(row.get("banding") or []), "_uid": _next_uid()}
+        {**deepcopy(row), "banding": list(row.get("banding") or []), "_uid": _next_uid()}
         for row in ss.get(f"g_parts__{aid}", [])
     ]
-    ss.asm_pick = new_id
-
-
-def _set_all_part_materials(aid: str) -> None:
-    ss = st.session_state
-    material = ss.get(f"set_material__{aid}")
-    if not material:
-        return
-    state_key = f"g_parts__{aid}"
-    for row in ss.get(state_key, []):
-        row["stock"] = material
-        ss[f"{state_key}~{row['_uid']}~stock"] = material
 
 
 def _render_assemblies(suf: str, materials: dict[str, str]) -> None:
     ss = st.session_state
     st.subheader("Assemblies & parts")
-    st.caption("An assembly is a group of parts (e.g. one cabinet). Pick one to edit its parts.")
-    asm = _assembly_grid()
-    asm_ids = [m["id"] for m in asm if (m.get("id") or "").strip()]
-    if not asm_ids:
-        return
-    if ss.get("asm_pick") not in asm_ids:
-        ss.asm_pick = asm_ids[0]
-    pick_col, dup_col = st.columns([4, 1], vertical_alignment="bottom")
-    chosen = pick_col.selectbox("Edit parts for assembly", asm_ids, key="asm_pick")
-    dup_col.button(
-        "⧉ Duplicate",
-        key="asm_duplicate",
-        on_click=_duplicate_assembly,
-        args=(chosen,),
-        help="Copy this assembly and its parts under a new id.",
-        width="stretch",
-    )
     st.caption(
-        f"Parts in **{chosen}**. Length/width accept a number, a fraction "
-        f"(e.g. `23 1/2` in inch mode) or a `param.<id>` reference. "
-        f"Grain locks a part to the sheet grain; leave it at 'any' to let it rotate. "
-        f"'Banded edges' glue edge-banding on the chosen sides (set the thickness below)."
+        "An assembly is a group of parts (e.g. one cabinet). Set its quantity and "
+        "prototype flag below, then edit its parts in the matching section."
     )
-    if materials:
-        mat_col, apply_col, _ = st.columns([2, 1, 2], vertical_alignment="bottom")
-        mat_col.selectbox(
-            "Set material for all parts in this assembly",
-            list(materials),
-            format_func=materials.get,
-            key=f"set_material__{chosen}",
-        )
-        apply_col.button(
-            "Apply to all parts",
-            key=f"set_material_apply__{chosen}",
-            on_click=_set_all_part_materials,
-            args=(chosen,),
-        )
-    custom_grid(
-        f"g_parts__{chosen}",
-        [
-            _txt("name", "Name", 1.4),
-            _txt("length", f"Length ({suf})", 1.0),
-            _txt("width", f"Width ({suf})", 1.0),
-            {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7},
-            _material_col("stock", "Material", 1.6, materials, inherit=True),
-            {
-                "key": "grain",
-                "label": "Grain",
-                "kind": "select",
-                "options": GRAIN_CHOICES,
-                "fmt": lambda g: g or "any",
-                "w": 0.9,
-            },
-            {
-                "key": "banding",
-                "label": "Banded edges",
-                "kind": "multiselect",
-                "options": EDGE_OPTIONS,
-                "w": 1.8,
-            },
-        ],
-        add_label="+ Add part",
+    old_ids = {row["_uid"]: (row.get("id") or "").strip() for row in ss.g_asm}
+    asm = _assembly_grid()
+    for row in asm:
+        old = old_ids[row["_uid"]]
+        new = (row.get("id") or "").strip()
+        old_key, new_key = f"g_parts__{old}", f"g_parts__{new}"
+        other_ids = {
+            (other.get("id") or "").strip() for other in asm if other["_uid"] != row["_uid"]
+        }
+        if old and new and old != new and old_key in ss and new not in other_ids:
+            for key in list(ss):
+                if isinstance(key, str) and key.startswith((f"{old_key}~", f"{new_key}~")):
+                    del ss[key]
+            ss[new_key] = ss[old_key]
+            del ss[old_key]
+    asm_ids = [m["id"] for m in asm if (m.get("id") or "").strip()]
+    st.caption(
+        "Length/width accept a number, a fraction (e.g. `23 1/2` in inch mode) "
+        "or a `param.<id>` reference. Grain locks a part to the sheet grain; "
+        "leave it at 'any' to let it rotate. 'Banded edges' adds edge banding "
+        "on the selected sides (set the thickness below)."
     )
+    for aid in dict.fromkeys(asm_ids):
+        with st.container(border=True):
+            st.markdown(f"#### Assembly: {aid}")
+            st.button(
+                "⧉ Duplicate",
+                key=f"asm_duplicate__{aid}",
+                on_click=_duplicate_assembly,
+                args=(aid,),
+                help="Copy this assembly and its parts under a new id.",
+            )
+            custom_grid(
+                f"g_parts__{aid}",
+                [
+                    _txt("name", "Name", 1.4),
+                    _txt("length", f"Length ({suf})", 1.0),
+                    _txt("width", f"Width ({suf})", 1.0),
+                    {"key": "quantity", "label": "Qty", "kind": "int", "w": 0.7},
+                    _material_col("stock", "Material", 1.6, materials, inherit=True),
+                    {
+                        "key": "grain",
+                        "label": "Grain",
+                        "kind": "select",
+                        "options": GRAIN_CHOICES,
+                        "fmt": lambda g: g or "any",
+                        "w": 0.9,
+                    },
+                    {
+                        "key": "banding",
+                        "label": "Banded edges",
+                        "kind": "multiselect",
+                        "options": EDGE_OPTIONS,
+                        "w": 1.8,
+                    },
+                ],
+                add_label="+ Add part",
+            )
 
 
 def _assembly_grid() -> list[dict]:
@@ -821,21 +895,30 @@ def _render_banding(suf: str) -> None:
 
 
 def _render_options(suf: str) -> None:
-    with st.expander("Solver options"):
+    with st.expander("Solver options", expanded=True):
         c1, c2 = st.columns(2)
         with c1:
-            st.selectbox("Cut method", ["guillotine", "free"], key="opt_cut_method")
+            st.selectbox(
+                "Cut method",
+                ["guillotine", "free"],
+                key="opt_cut_method",
+                help="Guillotine uses straight cuts across the whole remaining piece; "
+                "free allows shapes to be nested for CNC, laser or similar machines.",
+            )
             st.selectbox(
                 "Guillotine stages",
                 [2, 3],
                 key="opt_cut_stages",
-                help="2 = head saw (rip then crosscut), 3 = panel saw.",
+                help="Number of alternating cut directions: 2 gives a rip-then-crosscut "
+                "layout; 3 allows an extra stage for more flexible layouts. "
+                "Ignored for free cutting.",
             )
             st.selectbox(
                 "First cut direction",
                 ["any", "horizontal", "vertical"],
                 key="opt_first_cut",
-                help="Force the first guillotine cut's orientation (rip vs crosscut first).",
+                help="Choose the direction of the first guillotine cuts, or let the solver "
+                "choose. Ignored for free cutting.",
             )
             st.checkbox(
                 "Prefer repeatable settings",
@@ -849,9 +932,16 @@ def _render_options(suf: str) -> None:
                 "Minimize",
                 ["sheets", "cost"],
                 key="opt_objective",
-                help="'cost' needs every stock priced.",
+                help="Sheets minimizes the number of full sheets. Cost minimizes their "
+                "total price; it can choose more sheets when those are cheaper. "
+                "Cost requires a price for every stock type.",
             )
-            st.number_input(f"Kerf ({suf})", min_value=0.0, key="opt_kerf")
+            st.number_input(
+                f"Kerf ({suf})",
+                min_value=0.0,
+                key="opt_kerf",
+                help="Width of material removed by the saw blade or cutting tool.",
+            )
             st.number_input(
                 f"Part spacing ({suf})",
                 min_value=0.0,
@@ -859,41 +949,34 @@ def _render_options(suf: str) -> None:
                 help="Extra clearance between parts on top of the kerf (CNC tabs / tool radius).",
             )
         with c2:
-            st.checkbox(
-                "Allow rotation",
-                key="opt_allow_rotation",
-                help="Lets parts without a grain rotate 90°. Grained parts always follow "
-                "the sheet grain.",
-            )
-            st.number_input(f"Edge trim ({suf})", min_value=0.0, key="opt_trim_edge")
             st.number_input(
-                f"Min reusable offcut side ({suf})", min_value=0.0, key="opt_min_reusable"
+                f"Edge trim ({suf})",
+                min_value=0.0,
+                key="opt_trim_edge",
+                help="Amount trimmed from each edge of a sheet before parts are cut.",
+            )
+            st.number_input(
+                f"Min reusable offcut side ({suf})",
+                min_value=0.0,
+                key="opt_min_reusable_side",
+                help="Minimum short side for leftover pieces to count as reusable; 0 disables "
+                "the minimum.",
             )
             st.number_input(
                 f"Max reusable offcut side ({suf}, 0 = no cap)",
                 min_value=0.0,
-                key="opt_max_reusable",
-            )
-            st.number_input(
-                "Solver time budget (s)",
-                min_value=0.0,
-                max_value=10.0,
-                key="opt_deep_budget",
-                help="0 uses the 1 s default; higher searches longer (10 s cap).",
+                key="opt_max_reusable_side",
+                help="Maximum short side for a leftover piece to count as reusable. "
+                "Set 0 for no upper limit.",
             )
         st.divider()
-        st.checkbox(
-            "Prototype-first",
-            key="run_prototype",
-            help="Pack one copy of each prototype assembly onto the first sheets, "
-            "so you can build and check it before cutting the rest.",
+        st.caption(
+            "Assemblies marked Prototype are automatically packed onto the first sheets. "
+            "Parts without grain can rotate; grained parts follow the sheet grain."
         )
-        prototype_off = not st.session_state.run_prototype
-        st.checkbox(
-            "Prototype all assemblies",
-            key="run_prototype_all",
-            help="Prototype every assembly, not just those marked 'Prototype?'.",
-            disabled=prototype_off,
+        prototype_off = not any(
+            st.session_state.get(f"g_asm~{row['_uid']}~prototype", row.get("prototype"))
+            for row in st.session_state.g_asm
         )
         st.radio(
             "First sheets",
@@ -901,8 +984,8 @@ def _render_options(suf: str) -> None:
             format_func=PROTOTYPE_FILL_LABELS.get,
             key="run_prototype_fill",
             horizontal=True,
-            help="Filling gaps uses the fewest sheets. 'Prototype parts only' keeps the "
-            "first sheets to one build, so you can cut just those as a test.",
+            help="Filling gaps can save sheets by adding other parts. 'Prototype parts only' "
+            "keeps the first sheets to one build, so you can cut just those as a test.",
             disabled=prototype_off,
         )
 
@@ -984,10 +1067,12 @@ def _sheet_breakdown(solution: Solution, project: Project) -> list[tuple[str, st
         label = stock.material
         if stock.is_offcut:
             label += " · reclaimed offcut"
-        value = f"{counts[stock_id]} x {thickness} {length_suffix(units)}"
+        value = f"{counts[stock_id]}/{stock.quantity} x {thickness} {length_suffix(units)}"
         detail = f"Sheet size: {fmt_dims(stock.length, stock.width, units)}"
         if stock_id != stock.material:
             detail += f" · stock {stock_id}"
+        if stock_id in solution.extra_stock:
+            detail += f" · short {solution.extra_stock[stock_id]}"
         entries.append((label, value, detail))
     return entries
 
@@ -1002,9 +1087,16 @@ def _stats_panel(solution, project) -> None:
     cols[2].metric("Parts unplaced", stats["parts_unplaced"])
     cols[3].metric("Overall yield", f"{stats['total_yield'] * 100:.1f}%")
 
+    if solution.extra_stock:
+        shortages = ", ".join(
+            f"{stock_id}: {count}" for stock_id, count in sorted(solution.extra_stock.items())
+        )
+        st.warning(f"Additional full sheets needed — {shortages}. Counts show used / available.")
+
     breakdown = _sheet_breakdown(solution, project)
     if breakdown:
         st.markdown("#### Sheets by stock")
+        st.caption("Each count shows sheets used / sheets available.")
         for start in range(0, len(breakdown), 3):
             entries = breakdown[start : start + 3]
             cols = st.columns(len(entries))
@@ -1015,13 +1107,17 @@ def _stats_panel(solution, project) -> None:
 
     extra = st.columns(4)
     if stats.get("total_cost") is not None:
-        buy = stats["total_cost"]
-        extra[0].metric("Buy cost", f"{buy:.2f}")
+        stock_cost = stats["total_cost"]
+        extra[0].metric(
+            "Stock cost",
+            f"{stock_cost:.2f}",
+            help="Value of all stock used, including sheets already on hand.",
+        )
         savings = reusable_cost_savings(solution, project.stock, project.options)
         if savings:
             extra[1].metric(
                 "Effective cost",
-                f"{buy - savings:.2f}",
+                f"{stock_cost - savings:.2f}",
                 delta=f"-{savings:.2f}",
                 delta_color="inverse",
                 help="after reusable offcuts",
@@ -1043,7 +1139,8 @@ def _stats_panel(solution, project) -> None:
 
     if solution.unplaced:
         st.error(
-            f"{len(solution.unplaced)} part(s) could not be placed — they don't fit any stock."
+            f"{len(solution.unplaced)} part(s) could not be placed. Check stock dimensions, "
+            "grain, the selected purchase sheet and solver warnings."
         )
     if project.offcut_ids:
         used = sum(1 for s in solution.sheets if s.stock_id in project.offcut_ids)
@@ -1151,25 +1248,49 @@ def _initial_toml_path() -> Path | None:
 def _auto_save(toml_text: str) -> None:
     """Auto-save the project to its target path whenever the content changes.
 
-    A browser upload never reveals the file's real disk location, so dropped
-    files are pointed at ``CWD/<name>`` (see `_handle_upload`); launching with a
-    path saves in place. The first render for any target is adopted as a baseline
-    so merely opening a file never rewrites it — only later edits are written.
+    A browser upload never reveals the file's real disk location; a destination
+    must be chosen explicitly. Launching with a path saves in place. The first
+    render is adopted as a baseline so opening does not rewrite the file.
     """
     ss = st.session_state
     path: Path | None = ss.get("toml_path")
     digest = hashlib.sha256(toml_text.encode("utf-8")).hexdigest()
     if path is None:
+        if ss.get("_upload_source") is not None and ss.get("_upload_state") is None:
+            ss._upload_state = tomllib.loads(toml_text)
         status = "Not auto-saving — pick a save location below, or download a copy."
     elif ss.get("_saved_hash") is None:
-        ss._saved_hash = digest  # baseline: opening must not rewrite the file
-        status = f"✓ Auto-saving edits to `{path}`"
+        try:
+            source = path.read_text(encoding="utf-8") if path.exists() else None
+            ss._disk_hash = (
+                hashlib.sha256(source.encode("utf-8")).hexdigest() if source is not None else None
+            )
+            ss._saved_state = tomllib.loads(toml_text)
+            ss._saved_hash = digest
+            status = f"✓ Auto-saving edits to `{path}`"
+        except (OSError, UnicodeDecodeError) as e:
+            status = f"⚠️ Could not read auto-save target {path}: {e}"
     elif ss._saved_hash != digest:
         try:
-            path.write_text(toml_text, encoding="utf-8")
-            ss._saved_hash = digest
-            status = f"✓ Auto-saved to `{path}`"
-        except OSError as e:
+            source = path.read_text(encoding="utf-8") if path.exists() else None
+            disk_hash = (
+                hashlib.sha256(source.encode("utf-8")).hexdigest() if source is not None else None
+            )
+            if disk_hash != ss.get("_disk_hash"):
+                status = f"⚠️ {path} changed outside CutNest; edits were not saved."
+            else:
+                current = tomllib.loads(toml_text)
+                updated = (
+                    update_project_toml(source, ss._saved_state, current)
+                    if source is not None
+                    else toml_text
+                )
+                path.write_text(updated, encoding="utf-8")
+                ss._saved_hash = digest
+                ss._saved_state = current
+                ss._disk_hash = hashlib.sha256(updated.encode("utf-8")).hexdigest()
+                status = f"✓ Auto-saved to `{path}`"
+        except (OSError, UnicodeDecodeError, TOMLKitError) as e:
             status = f"⚠️ Could not auto-save to {path}: {e}"
     else:
         status = f"✓ Auto-saving edits to `{path}`"
@@ -1179,7 +1300,10 @@ def _auto_save(toml_text: str) -> None:
 def _save_controls(toml_text: str, *, status: str) -> None:
     """Status line plus an expander to retarget the save location / download."""
     ss = st.session_state
-    st.caption(status)
+    if status.startswith("⚠️"):
+        st.error(status)
+    else:
+        st.caption(status)
     with st.expander("Change save location · download a copy"):
         current = str(ss.get("toml_path") or "")
         new = st.text_input(
@@ -1190,16 +1314,43 @@ def _save_controls(toml_text: str, *, status: str) -> None:
         )
         if st.button("Set save location") and new.strip():
             p = Path(new).expanduser()
-            if not p.is_absolute() or not p.parent.is_dir():
-                st.error("Enter an absolute path inside an existing folder.")
+            if not p.is_absolute() or not p.parent.is_dir() or p.suffix.lower() != ".toml":
+                st.error("Enter an absolute .toml path inside an existing folder.")
             else:
                 try:
-                    p.write_text(toml_text, encoding="utf-8")
+                    source = p.read_text(encoding="utf-8") if p.exists() else None
+                    upload = ss.get("_upload_source")
+                    current_path = ss.get("toml_path")
+                    same_file = current_path is not None and p.resolve() == current_path.resolve()
+                    same_file_unchanged = (
+                        same_file
+                        and source is not None
+                        and (
+                            hashlib.sha256(source.encode("utf-8")).hexdigest()
+                            == ss.get("_disk_hash")
+                        )
+                    )
+                    if source is not None and not (
+                        same_file_unchanged or (not same_file and source == upload)
+                    ):
+                        st.error("That file already exists and differs from the opened project.")
+                        return
+                    if source is None and upload is not None:
+                        source = upload
+                    baseline = ss.get("_saved_state") if same_file else ss.get("_upload_state")
+                    updated = (
+                        update_project_toml(source, baseline, tomllib.loads(toml_text))
+                        if source is not None and baseline is not None
+                        else toml_text
+                    )
+                    p.write_text(updated, encoding="utf-8")
                     ss.toml_path = p
                     ss._saved_hash = hashlib.sha256(toml_text.encode("utf-8")).hexdigest()
+                    ss._disk_hash = hashlib.sha256(updated.encode("utf-8")).hexdigest()
+                    ss._saved_state = tomllib.loads(toml_text)
                     st.toast(f"Saved to {p}", icon="✅")
                     st.rerun()
-                except OSError as e:
+                except (OSError, UnicodeDecodeError, TOMLKitError) as e:
                     st.error(f"Could not save to {p}: {e}")
         fname = ss.toml_path.name if ss.get("toml_path") else "cutlist.toml"
         st.download_button("⬇ Download a copy", toml_text, file_name=fname, mime="text/plain")
@@ -1230,13 +1381,15 @@ def _handle_upload() -> None:
     if uploaded is None or ss.get("_loaded_file_id") == uploaded.file_id:
         return
     try:
-        _load_raw_into_state(tomllib.loads(uploaded.getvalue().decode("utf-8")))
+        source = uploaded.getvalue().decode("utf-8")
+        _load_raw_into_state(tomllib.loads(source))
         ss._loaded_file_id = uploaded.file_id
-        # The browser hides the upload's real path, so target the working dir
-        # under the same name; the user can retarget under "Change save location".
-        ss.toml_path = (Path.cwd() / uploaded.name).resolve()
+        # A browser upload does not reveal the original path.
+        ss.toml_path = None
         ss.pop("_saved_hash", None)
-        st.success(f"Loaded {uploaded.name} — auto-saving to {ss.toml_path}")
+        ss._upload_source = source
+        ss._upload_state = None
+        st.info(f"Loaded {uploaded.name}. Choose a save location to enable auto-save.")
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         st.error(f"Could not read TOML: {e}")
 
@@ -1266,12 +1419,10 @@ def _run_solve() -> None:
     ss = st.session_state
     try:
         project = project_from_raw(_assemble_raw())
-        if ss.run_prototype and ss.run_prototype_all:
-            project = with_all_prototypes(project)
         solution = solve(
             project,
             project.options,
-            prototype_first=ss.run_prototype,
+            prototype_first=any(asm.prototype for asm in project.assembly.values()),
             prototype_fill=ss.run_prototype_fill,
         )
     except (ProjectError, EngineUnavailable) as e:
@@ -1353,8 +1504,8 @@ def main() -> None:
         _render_setup()
         try:
             _auto_save(raw_to_toml(_assemble_raw()))
-        except Exception as e:  # serialization must never crash the page
-            st.caption(f"(auto-save unavailable: {e})")
+        except (TypeError, ValueError) as e:
+            st.error(f"Auto-save unavailable: {e}")
 
 
 if __name__ == "__main__":

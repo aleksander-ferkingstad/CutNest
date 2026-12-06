@@ -65,7 +65,7 @@ def human_strip_candidates(plan: Plan, options: Options) -> tuple[Solution, ...]
 
     candidates: list[Solution] = []
     seen: set[tuple[object, ...]] = set()
-    rotations = (False, True) if options.allow_rotation else (False,)
+    rotations = (False, True)
     orientation_modes: list[tuple[float | None, bool]] = [(None, rotated) for rotated in rotations]
     for dimension in _target_dimensions(plan):
         orientation_modes.extend((dimension, rotated) for rotated in rotations)
@@ -222,7 +222,7 @@ def _choose_rotation(
 ) -> bool:
     if required is not None:
         return required
-    rotations = (False, True) if options.allow_rotation else (False,)
+    rotations = (False, True)
     if target_dimension is not None:
         for rotated in rotations:
             width = instance.length if rotated else instance.width

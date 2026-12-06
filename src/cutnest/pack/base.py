@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from cutnest.expand import PartInstance, Plan
@@ -85,6 +85,7 @@ class Solution:
     unplaced: tuple[PartInstance, ...]
     # Always None: PackingSolver is an anytime tree search with no LP lower bound.
     lower_bound: int | None = None
+    extra_stock: dict[str, int] = field(default_factory=dict)
 
     @property
     def sheets_used(self) -> int:

@@ -31,43 +31,51 @@ thickness = 12
 quantity = 20
 cost = 1398
 
-# Bays 1, 2, 4 and 6.
 [assembly.60cm-cabinet]
 quantity = 4
 parts = [
     { id = 1, name = "side panel", length = 800, width = 560, quantity = 2, stock = "plywood-18mm" },
     { id = 2, name = "bottom panel", length = 564, width = 560, quantity = 1, stock = "plywood-18mm" },
-    { id = 3, name = "front stretcher", length = 564, width = 80, quantity = 1, stock = "plywood-18mm" },
-    { id = 4, name = "rear stretcher", length = 564, width = 80, quantity = 1, stock = "plywood-18mm" },
-    { id = 6, name = "rebated back", length = 579, width = 779, quantity = 1, stock = "plywood-12mm" },
+    { id = 3, name = "stretcher", length = 564, width = 80, quantity = 2, stock = "plywood-18mm" },
+    { id = 4, name = "rebated back", length = 579, width = 779, quantity = 1, stock = "plywood-12mm" },
 ]
 
-# Bay 5.
 [assembly.80cm-storage-cabinet]
-quantity = 1
+quantity = 3
 parts = [
     { id = 1, name = "side panel", length = 800, width = 560, quantity = 2, stock = "plywood-18mm" },
     { id = 2, name = "bottom panel", length = 764, width = 560, quantity = 1, stock = "plywood-18mm" },
-    { id = 3, name = "front stretcher", length = 764, width = 80, quantity = 1, stock = "plywood-18mm" },
-    { id = 4, name = "rear stretcher", length = 764, width = 80, quantity = 1, stock = "plywood-18mm" },
+    { id = 3, name = "stretcher", length = 764, width = 80, quantity = 2, stock = "plywood-18mm" },
     { id = 6, name = "rebated back", length = 779, width = 779, quantity = 1, stock = "plywood-12mm" },
 ]
 
-# Hob and basin, bays 3 and 7.
-[assembly.80cm-appliance-cabinet]
-quantity = 2
-parts = [
-    { id = 1, name = "side panel", length = 800, width = 560, quantity = 2, stock = "plywood-18mm" },
-    { id = 2, name = "bottom blank", length = 764, width = 560, quantity = 1, stock = "plywood-18mm" },
-]
-
-[assembly.60cm-deep-main-drawer]
+# a normal cabinet will have two of these
+[assembly.60cm-drawer]
 quantity = 6
 parts = [
     { id = 1, name = "drawer side", length = 510, width = 290, quantity = 2, stock = "plywood-15mm" },
     { id = 2, name = "drawer structural front", length = 521, width = 290, quantity = 1, stock = "plywood-15mm" },
     { id = 3, name = "drawer back", length = 521, width = 290, quantity = 1, stock = "plywood-15mm" },
     { id = 4, name = "drawer bottom", length = 530, width = 489, quantity = 1, stock = "plywood-12mm" },
+]
+
+# when we have a hidden drawer we need this instead
+[assembly.60cm-upper-drawer]
+quantity = 2
+parts = [
+    { id = 1, name = "drawer side", length = 510, width = 240, quantity = 2, stock = "plywood-15mm" },
+    { id = 2, name = "drawer structural front", length = 521, width = 240, quantity = 1, stock = "plywood-15mm" },
+    { id = 3, name = "drawer back", length = 521, width = 240, quantity = 1, stock = "plywood-15mm" },
+    { id = 4, name = "drawer bottom", length = 530, width = 489, quantity = 1, stock = "plywood-12mm" },
+]
+
+[assembly.60cm-hidden-drawer]
+quantity = 2
+parts = [
+    { id = 1, name = "drawer side", length = 490, width = 80, quantity = 2, stock = "plywood-15mm" },
+    { id = 2, name = "drawer structural front", length = 521, width = 80, quantity = 1, stock = "plywood-15mm" },
+    { id = 3, name = "drawer back", length = 521, width = 80, quantity = 1, stock = "plywood-15mm" },
+    { id = 4, name = "drawer bottom", length = 530, width = 469, quantity = 1, stock = "plywood-12mm" },
 ]
 
 [assembly.80cm-deep-main-drawer]
@@ -79,23 +87,6 @@ parts = [
     { id = 4, name = "drawer bottom", length = 730, width = 489, quantity = 1, stock = "plywood-12mm" },
 ]
 
-[assembly.60cm-upper-main-drawer]
-quantity = 2
-parts = [
-    { id = 1, name = "drawer side", length = 510, width = 240, quantity = 2, stock = "plywood-15mm" },
-    { id = 2, name = "drawer structural front", length = 521, width = 240, quantity = 1, stock = "plywood-15mm" },
-    { id = 3, name = "drawer back", length = 521, width = 240, quantity = 1, stock = "plywood-15mm" },
-    { id = 4, name = "drawer bottom", length = 530, width = 489, quantity = 1, stock = "plywood-12mm" },
-]
-
-[assembly.60cm-hidden-tray]
-quantity = 2
-parts = [
-    { id = 1, name = "drawer side", length = 490, width = 80, quantity = 2, stock = "plywood-15mm" },
-    { id = 2, name = "drawer structural front", length = 521, width = 80, quantity = 1, stock = "plywood-15mm" },
-    { id = 3, name = "drawer back", length = 521, width = 80, quantity = 1, stock = "plywood-15mm" },
-    { id = 4, name = "drawer bottom", length = 530, width = 469, quantity = 1, stock = "plywood-12mm" },
-]
 
 [options]
 kerf = 3

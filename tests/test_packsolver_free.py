@@ -152,14 +152,25 @@ def test_part_spacing_reserves_clearance() -> None:
 
 
 @needs_free
-def test_free_honours_no_rotation() -> None:
-    # allow_rotation=False forwards --no-item-rotation; every placement keeps
-    # the part's declared orientation.
-    project = load_project(PROJECTS / "multi-stock.toml")
+def test_free_rotates_ungrained_part_when_needed() -> None:
+    project = Project.model_validate(
+        {
+            "project": {"name": "rotation"},
+            "stock": {
+                "s": {"material": "m", "length": 100, "width": 200, "thickness": 18, "quantity": 1}
+            },
+            "assembly": {
+                "a": {
+                    "parts": [
+                        {"stock": "m", "name": "p", "length": 150, "width": 90, "quantity": 1}
+                    ]
+                }
+            },
+            "options": {"cut_method": "free"},
+        }
+    )
     plan = expand(project)
-    opts = project.options.model_copy(update={"cut_method": "free", "allow_rotation": False})
-
-    sol = PackSolverFreeStrategy().solve(plan, opts)
-
-    assert not validate_solution(sol, plan, opts)
-    assert all(not p.rotated for s in sol.sheets for p in s.placements)
+    sol = PackSolverFreeStrategy().solve(plan, project.options)
+    assert not validate_solution(sol, plan, project.options)
+    assert sol.parts_placed == 1
+    assert sol.sheets[0].placements[0].rotated

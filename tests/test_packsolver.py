@@ -113,7 +113,7 @@ def _priced_project(cost_a: float, cost_b: float) -> Project:
                     ],
                 }
             },
-            "options": {"objective": "cost", "allow_rotation": False},
+            "options": {"objective": "cost"},
         }
     )
 

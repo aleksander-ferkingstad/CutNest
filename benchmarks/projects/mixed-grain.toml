@@ -27,4 +27,3 @@ parts = [
 
 [options]
 cut_method = "guillotine"
-allow_rotation = false

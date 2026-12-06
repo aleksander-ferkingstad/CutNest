@@ -11,12 +11,12 @@ CutNest groups parts into **assemblies** (e.g. one cabinet carcass). You then
 declare how many of each assembly you want to build. This unlocks a few less
 common workflows aimed at prototyping and incremental builds.
 
-## `--prototype`
+## Prototyping marked assemblies
 
 Packs one full copy of each `prototype = true` assembly onto the front sheets, so
 the shop can cut and assemble a single unit before committing the full run, then
-packs the rest of the job after it. Mark an assembly as a prototype in the
-project file:
+packs the rest of the job after it. This happens automatically when an
+assembly is marked as a prototype in the project file or GUI:
 
 ```toml
 [assembly.60cm-cabinet]
@@ -38,9 +38,10 @@ Two options shape the prototype run:
   `--no-prototype-fill` keeps them to prototype parts only, so cutting just those
   sheets gives one test build of each prototype assembly and nothing else.
 
-`--prototype --prototype-all --no-prototype-fill` therefore lays out one of each
-assembly on its own sheets, followed by the rest of the job. The GUI has the same
-choices under **Solver options**.
+`--prototype-all --no-prototype-fill` therefore lays out one of each assembly
+on its own sheets, followed by the rest of the job. The GUI's **First sheets**
+setting controls filling; mark each desired assembly individually. The older
+`--prototype` flag remains accepted but is no longer needed.
 
 See [Project file](project-file.md) for the full schema and [CLI](cli.md) for the
 flags.

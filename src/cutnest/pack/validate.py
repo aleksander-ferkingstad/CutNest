@@ -1,7 +1,7 @@
 """Feasibility oracle for a packed :class:`~cutnest.pack.base.Solution`.
 
 Checks that a solution is physically buildable: parts inside sheets, no overlaps,
-all instances accounted for, stock not exceeded, and (for guillotine) a valid
+all instances accounted for, additional sheets recorded, and (for guillotine) a valid
 cut tree. Strategies run this on their own result and degrade to all-unplaced on
 any violation — a bad layout never reaches the user.
 
@@ -158,18 +158,23 @@ def _check_accounting(solution: Solution, plan: Plan) -> list[Violation]:
 
 
 def _check_inventory(solution: Solution, plan: Plan) -> list[Violation]:
-    """No stock used more times than its ``quantity``; no unknown stock id."""
+    """Extra full sheets must be explicitly recorded; offcuts remain limited."""
     out: list[Violation] = []
-    for stock_id, n in Counter(s.stock_id for s in solution.sheets).items():
+    counts = Counter(s.stock_id for s in solution.sheets)
+    for stock_id in counts.keys() | solution.extra_stock.keys():
+        n = counts[stock_id]
         stock = plan.stocks.get(stock_id)
         if stock is None:
             out.append(Violation("inventory", None, f"sheet uses unknown stock id {stock_id!r}"))
-        elif n > stock.quantity:
+        elif solution.extra_stock.get(stock_id, 0) != max(0, n - stock.quantity) or (
+            stock.is_offcut and n > stock.quantity
+        ):
             out.append(
                 Violation(
                     "inventory",
                     None,
-                    f"stock {stock_id!r} used {n} times but only {stock.quantity} available",
+                    f"stock {stock_id!r} used {n} times with {stock.quantity} available "
+                    f"and {solution.extra_stock.get(stock_id, 0)} extra recorded",
                 )
             )
     return out
@@ -246,7 +251,7 @@ def validate_solution(solution: Solution, plan: Plan, options: Options) -> list[
     * **kerf** -- parts are separated by at least kerf plus part spacing;
     * **accounting** -- placed and unplaced instances partition the plan's
       instances exactly (none missing, duplicated, or invented), by identity;
-    * **inventory** -- no stock is used more times than its ``quantity``;
+    * **inventory** -- any additional full sheets are recorded; offcuts stay within quantity;
     * **guillotine** -- for ``cut_method="guillotine"``, every sheet decomposes
       into a guillotine cut tree;
     * **grain** -- every grained part sits in the

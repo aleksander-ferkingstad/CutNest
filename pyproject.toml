@@ -38,6 +38,7 @@ dependencies = [
     "rectpack>=0.2.2",
     "streamlit>=1.43",
     "tomli-w>=1.0",
+    "tomlkit>=0.13",
     "tqdm>=4.66",
 ]
 

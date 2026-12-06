@@ -53,6 +53,29 @@ def test_cli_default_flow_writes_pdf(tmp_path: Path) -> None:
 
 
 @needs_binary
+def test_cli_reports_additional_sheets(tmp_path: Path) -> None:
+    project = tmp_path / "short.toml"
+    project.write_text(
+        """
+[project]
+name = "short"
+[stock.ply]
+material = "plywood"
+length = 1000
+width = 1000
+thickness = 18
+quantity = 1
+[assembly.a]
+parts = [{name = "panel", stock = "plywood", length = 900, width = 900, quantity = 3}]
+"""
+    )
+    result = CliRunner().invoke(main, ["-p", str(project), "-o", str(tmp_path / "plan.pdf")])
+    assert result.exit_code == 0, result.output
+    assert "short ply:" in result.output
+    assert "2 sheet(s) (3/1 used)" in result.output
+
+
+@needs_binary
 def test_cli_reports_packsolver_strategy(tmp_path: Path) -> None:
     # The only engine is PackingSolver; the result block names it.
     runner = CliRunner()
@@ -74,6 +97,32 @@ def test_cli_prototype_all_without_fill(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "no assemblies have 'prototype = true'" not in result.output
     assert "parts placed:   67" in result.output
+
+
+@needs_binary
+def test_cli_automatically_packs_marked_prototype_first(tmp_path: Path) -> None:
+    project = tmp_path / "proto.toml"
+    project.write_text(
+        """
+[project]
+name = "prototype"
+[stock.ply]
+material = "plywood"
+length = 1000
+width = 1000
+thickness = 18
+quantity = 4
+[assembly.a]
+quantity = 2
+prototype = true
+parts = [{name = "panel", stock = "plywood", length = 400, width = 400, quantity = 1}]
+"""
+    )
+    result = CliRunner().invoke(
+        main, ["-p", str(project), "-o", str(tmp_path / "plan.pdf"), "--no-prototype-fill"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "sheets used:    2" in result.output
 
 
 @needs_binary
@@ -156,7 +205,7 @@ def test_cli_surfaces_total_cost_when_priced(tmp_path: Path) -> None:
     result = runner.invoke(main, ["-p", str(proj), "-o", str(tmp_path / "x.pdf")])
 
     assert result.exit_code == 0, result.output
-    assert "buy cost:" in result.output
+    assert "stock cost:" in result.output
 
 
 @needs_binary

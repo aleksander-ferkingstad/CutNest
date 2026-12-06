@@ -16,6 +16,7 @@ length    = 2420
 width     = 1200
 thickness = 18
 quantity  = 10
+purchase  = true        # buy this sheet size when more plywood is needed
 
 [assembly.60cm-cabinet]
 quantity = 5           # how many of this cabinet to build
@@ -28,7 +29,6 @@ parts = [
 [options]
 kerf           = 2.2
 cut_method     = "guillotine"
-allow_rotation = true
 ```
 
 See [`cutlist.toml`](../cutlist.toml) for a full annotated example.
@@ -38,9 +38,22 @@ See [`cutlist.toml`](../cutlist.toml) for a full annotated example.
 | Section            | Purpose                                                              |
 | ------------------ | -------------------------------------------------------------------- |
 | `[project]`        | Project name and units (`"mm"` or `"inch"`). |
-| `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, optional material/grain/cost, and how many sheets are on hand (`quantity`). |
+| `[stock.<id>]`     | One block per kind of sheet stock available. Holds dimensions, material, optional grain/cost, how many sheets are on hand (`quantity`), and optional `purchase = true`. |
 | `[assembly.<id>]`  | A named group of parts that belong together, plus `quantity` (how many of this assembly to build) and optional `prototype = true` (see [Assemblies](assemblies.md)). Each part has `name`, `length`, `width`, `quantity` (per assembly), `stock` (the *material* it is cut from, e.g. a 6 mm hardboard back on an 18 mm plywood carcass), and optional `id`, `grain`, `banding`, and `oversize`. |
-| `[options]`        | Solver settings: `kerf`, `part_spacing`, `cut_method` (`"guillotine"` or `"free"`), `objective` (`"sheets"` or `"cost"`), `allow_rotation`, `prefer_fewer_cuts`, optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. Cost optimization requires prices for every stock. |
+| `[options]`        | Solver settings: `kerf`, `part_spacing`, `cut_method` (`"guillotine"` or `"free"`), `objective` (`"sheets"` or `"cost"`), `prefer_fewer_cuts`, optional `trim_edge` / `min_reusable_side` / `max_reusable_side` / `deep_budget`. Cost optimization requires prices for every full stock type. |
+
+Stock and reclaimed offcuts with the same exact `material` form a group from
+which parts with that material can be cut. All entries in a group must have the
+same thickness; use distinct material names for different thicknesses.
+
+When inventory is insufficient, the plan includes additional full sheets and
+reports the shortage by stock type. Mark at most one full-stock entry per
+material with `purchase = true` to choose their size. If none is marked, the
+first full-stock entry is used for compatibility; there is no assumed standard
+sheet size. Set its `quantity = 0` if none is on hand. Available inventory is
+preferred before additional sheets; reclaimed offcuts are limited to the
+declared quantity. Parts that cannot fit available stock or the chosen purchase
+sheet may remain unplaced.
 
 You can also declare `[param.*]` blocks to let the solver tune soft dimensions —
 see [Parametric dimensions](plan-parametric-dimensions.md).
@@ -76,7 +89,8 @@ Existing project files may still contain `[options.work]` or
 `[options].respect_grain`. Both are ignored with a warning; remove them when
 convenient. An older assembly-level `stock` default is copied to each of that
 assembly's parts that lack their own `stock`, also with a warning. The GUI saves
-the converted form.
+the converted form. The obsolete `allow_rotation` option is ignored;
+`allow_rotation = false` produces a warning because ungrained parts can now rotate.
 
 ## A note on `length`, `width`, and `grain`
 
@@ -84,15 +98,14 @@ the converted form.
 `length` to be the longer side. By convention `length` is the long edge of a
 sheet or part, but the solver does not enforce it.
 
-Grain is set per part. A part without `grain` may be rotated freely (when
-`allow_rotation = true`) for the best yield, so its two dimensions are
-interchangeable.
+Grain is set per part. A part without `grain` may be rotated freely for the
+best yield, so its two dimensions are interchangeable.
 
 A part with `grain = "length"` / `"width"` is locked to the sheet grain. The
 value names the axis the grain runs along — for both stock and parts. A stock
 with no declared grain defaults to grain along its `length` axis. A grained part
-is rotated 90° exactly when its grain axis differs from the stock's, even if
-`allow_rotation = false`. So if you mis-author dimensions (e.g. put the long edge
+is rotated 90° exactly when its grain axis differs from the stock's.
+So if you mis-author dimensions (e.g. put the long edge
 in `width`), the grain ends up running along the wrong physical edge — the model
 trusts you to keep `length` = long edge.
 
@@ -103,10 +116,11 @@ any of the following hold:
 
 - A part has no `stock`, or names a material that no `[stock.<id>]` block
   provides.
-- A part's `length` or `width` exceeds the usable area of its chosen stock (after
-  `kerf` and `trim_edge` are accounted for) and either `allow_rotation = false`
-  or both axes still don't fit.
-- `quantity` on a stock, assembly, or part is zero or negative.
+- A part cannot fit any full sheet of its material, accounting for grain,
+  banding, oversize and edge trim.
+- Stock or offcuts in a material group have different thicknesses, or more than
+  one full sheet in a group is marked for purchase.
+- A stock `quantity` is negative, or an assembly or part `quantity` is zero or negative.
 
 ## Precedence
 
@@ -114,5 +128,5 @@ When a value can be set in more than one place, the most specific value wins:
 
 - **Oversize for a part**: per-part `oversize` > any future project-level default.
   Specifying `oversize = N` is equivalent to `oversize = { length = N, width = N }`.
-- **Prototype assemblies**: `--prototype-all` (or the GUI's *Prototype all
-  assemblies*) overrides each assembly's `prototype` flag for that run.
+- **Prototype assemblies**: marked assemblies are automatically prototyped;
+  CLI `--prototype-all` overrides each assembly's `prototype` flag for that run.

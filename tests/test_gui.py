@@ -69,6 +69,31 @@ def test_raw_to_toml_round_trips():
     assert list(core.project_from_raw(reparsed).stock) == list(core.project_from_raw(raw).stock)
 
 
+def test_update_toml_preserves_unchanged_part_comments_when_rows_change():
+    source = """[assembly.a]
+parts = [
+  { name = "first", length = 10 }, # keep this
+  { name = "second", length = 20 }, # remove this
+]
+"""
+    previous = tomllib.loads(source)
+    current = {
+        "assembly": {
+            "a": {
+                "parts": [
+                    {"name": "first", "length": 10},
+                    {"name": "third", "length": 30},
+                    {"name": "fourth", "length": 40},
+                ]
+            }
+        }
+    }
+    updated = core.update_project_toml(source, previous, current)
+    assert tomllib.loads(updated) == current
+    assert "# keep this" in updated
+    assert "# remove this" not in updated
+
+
 def test_invalid_project_raises_project_error():
     with pytest.raises(ProjectError):
         core.project_from_raw({"project": {"name": "x", "units": "mm"}})  # no stock/assembly
@@ -99,7 +124,7 @@ def test_conv_num_round_trip_is_stable():
     [
         ("600", "mm", "inch", "23.622"),
         ("param.h", "mm", "inch", "param.h"),
-        ("23 1/2", "inch", "mm", "23 1/2"),
+        ("23 1/2", "inch", "mm", "596.9"),
         ("", "mm", "inch", ""),
     ],
 )
@@ -231,11 +256,13 @@ def test_results_show_sheets_used_by_stock():
             button.click()
     at.run()
     assert not at.exception
-    solution, _ = at.session_state["result"]
+    solution, project = at.session_state["result"]
     sheets_per_stock = solution.sheets_per_stock()
     metrics = {m.label: m.value for m in at.metric}
     for stock, thickness in {"plywood-18mm": 18, "plywood-15mm": 15, "plywood-12mm": 12}.items():
-        assert metrics[stock] == f"{sheets_per_stock[stock]} x {thickness} mm"
+        assert metrics[stock] == (
+            f"{sheets_per_stock[stock]}/{project.stock[stock].quantity} x {thickness} mm"
+        )
 
 
 @pytest.mark.parametrize(
@@ -287,14 +314,14 @@ def test_sheet_breakdown_distinguishes_stocks_and_offcuts(units, thickness, expe
     assert _sheet_breakdown(solution, project) == [
         (
             "p",
-            f"2 x {expected}",
+            f"2/3 x {expected}",
             "Sheet size: 96.000 x 48.000 in · stock ply"
             if units == "inch"
             else "Sheet size: 96 x 48 mm · stock ply",
         ),
         (
             "p · reclaimed offcut",
-            f"1 x {expected}",
+            f"1/1 x {expected}",
             "Sheet size: 48.000 x 24.000 in · stock scrap"
             if units == "inch"
             else "Sheet size: 48 x 24 mm · stock scrap",
@@ -326,6 +353,21 @@ def test_units_toggle_converts_and_round_trips():
     at.radio[0].set_value("mm").run()
     # round-trips cleanly back to the original (no drift)
     assert at.session_state["g_stock"][0]["length"] == pytest.approx(2440.0, abs=1e-6)
+    assert not at.exception
+
+
+def test_units_toggle_converts_fractional_part_and_hidden_oversize():
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    text = _MM_PROJECT.replace('units = "mm"', 'units = "inch"').replace(
+        'name = "s", length = 600, width = 300',
+        'name = "s", length = "23 1/2", width = 12, oversize = { length = "1/2", width = "1/4" }',
+    )
+    _upload(at, text)
+    at.radio[0].set_value("mm").run()
+    row = at.session_state["g_parts__a"][0]
+    assert float(row["length"]) == pytest.approx(596.9)
+    assert float(row["_original"]["oversize"]["length"]) == pytest.approx(12.7)
+    assert float(row["_original"]["oversize"]["width"]) == pytest.approx(6.35)
     assert not at.exception
 
 
@@ -384,20 +426,159 @@ def test_auto_save_opens_without_rewrite_then_saves_edits(tmp_path):
         sys.argv = saved
 
 
-def test_dropped_file_auto_saves_to_working_dir(tmp_path, monkeypatch):
-    """A browser-dropped file has no disk path, so it auto-saves to CWD/<name>:
-    opening doesn't write, but an edit does."""
+def test_auto_save_trim_preserves_kitchen_parts(tmp_path, monkeypatch):
+    import sys
+
+    source = REPO_ROOT / "benchmarks" / "projects" / "kitchen-v2.toml"
+    target = tmp_path / "kitchen-v2.toml"
+    target.write_text("# preserved kitchen comment\n" + source.read_text())
+    original = tomllib.loads(target.read_text())
+    monkeypatch.setattr(sys, "argv", ["app.py", str(target)])
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    assert at.number_input(key="opt_trim_edge").value == 10
+    at.number_input(key="opt_trim_edge").set_value(8.0).run()
+    saved = tomllib.loads(target.read_text())
+    assert saved["options"]["trim_edge"] == 8
+    assert (
+        saved["assembly"]["60cm-cabinet"]["parts"] == original["assembly"]["60cm-cabinet"]["parts"]
+    )
+    assert "# preserved kitchen comment" in target.read_text()
+    _set_cell(at, "g_parts__60cm-cabinet", 0, "length", "790")
+    saved = tomllib.loads(target.read_text())
+    assert saved["assembly"]["60cm-cabinet"]["parts"][0]["id"] == 1
+    assert saved["assembly"]["60cm-cabinet"]["parts"][0]["length"] == 790
+    assert "# preserved kitchen comment" in target.read_text()
+
+
+def test_auto_save_does_not_overwrite_external_edits(tmp_path, monkeypatch):
+    import sys
+
+    target = tmp_path / "p.toml"
+    target.write_text(_MM_PROJECT)
+    monkeypatch.setattr(sys, "argv", ["app.py", str(target)])
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    external = _MM_PROJECT + "\n# edited elsewhere\n"
+    target.write_text(external)
+    at.number_input(key="opt_trim_edge").set_value(8.0).run()
+    assert target.read_text() == external
+    assert any("changed outside CutNest" in error.value for error in at.error)
+
+
+def test_auto_save_preserves_unedited_part_details_and_bands(tmp_path, monkeypatch):
+    import sys
+
+    text = (
+        _MM_PROJECT.replace(
+            '{ name = "s", length = 600, width = 300, quantity = 2, stock = "p" }',
+            '{ id = 4, name = "s", length = 600, width = 300, quantity = 2, '
+            'stock = "p", oversize = { length = 3, width = 5 }, '
+            'banding = { top = "thin", left = "thick" } }',
+        )
+        + """
+[banding.thin]
+thickness = 1
+cost = 10
+[banding.thick]
+thickness = 2
+cost = 20
+[offcut.scrap]
+material = "p"
+length = 1000
+width = 500
+thickness = 18
+grain = "width"
+[options]
+trim_edge = 10
+min_reusable_side = 75
+max_reusable_side = 700
+"""
+    )
+    target = tmp_path / "detailed.toml"
+    target.write_text(text)
+    original = tomllib.loads(text)
+    monkeypatch.setattr(sys, "argv", ["app.py", str(target)])
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.number_input(key="opt_trim_edge").set_value(8.0).run()
+    saved = tomllib.loads(target.read_text())
+    assert saved["assembly"]["a"]["parts"] == original["assembly"]["a"]["parts"]
+    assert saved["banding"] == original["banding"]
+    assert saved["offcut"]["scrap"]["grain"] == "width"
+    assert saved["options"]["min_reusable_side"] == 75
+    assert saved["options"]["max_reusable_side"] == 700
+
+
+def test_purchase_sheet_choice_is_saved_in_project():
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    text = (
+        _MM_PROJECT
+        + """
+[stock.large]
+material = "p"
+length = 3000
+width = 1500
+thickness = 18
+quantity = 0
+"""
+    )
+    _upload(at, text)
+    at.selectbox(key="purchase_sheet__p").set_value("large").run()
+    for button in at.button:
+        if "Optimize" in button.label:
+            button.click()
+    at.run()
+    _, project = at.session_state["result"]
+    assert project.stock["large"].purchase
+    assert not project.stock["ply"].purchase
+
+
+def test_dropped_file_requires_explicit_save_location(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     at = AppTest.from_file(APP, default_timeout=90).run()
     at.file_uploader[0].upload("dropped.toml", _MM_PROJECT.encode(), "application/toml")
     at.run()
     target = (tmp_path / "dropped.toml").resolve()
-    assert at.session_state["toml_path"] == target
-    assert not target.exists()  # opening must not write
+    assert at.session_state["toml_path"] is None
     _set_cell(at, "g_stock", 0, "length", 2500.0)
+    assert not target.exists()
+    next(widget for widget in at.text_input if widget.label == "Save to (absolute path)").set_value(
+        str(target)
+    ).run()
+    next(button for button in at.button if button.label == "Set save location").click().run()
     assert target.exists()
     assert "2500" in target.read_text()
     assert not at.exception
+
+
+def test_upload_can_save_to_original_without_losing_comments(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = _MM_PROJECT.replace('name = "s"', 'id = 7, name = "s"') + "\n# original comment\n"
+    target = tmp_path / "source.toml"
+    target.write_text(source)
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    _upload(at, source, "source.toml")
+    at.number_input(key="opt_trim_edge").set_value(8.0).run()
+    next(widget for widget in at.text_input if widget.label == "Save to (absolute path)").set_value(
+        str(target)
+    ).run()
+    next(button for button in at.button if button.label == "Set save location").click().run()
+    assert "# original comment" in target.read_text()
+    assert tomllib.loads(target.read_text())["options"]["trim_edge"] == 8
+    assert tomllib.loads(target.read_text())["assembly"]["a"]["parts"][0]["id"] == 7
+    assert not at.exception
+
+
+def test_upload_does_not_overwrite_different_existing_project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "other.toml"
+    target.write_text("# another project\n")
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    _upload(at, _MM_PROJECT)
+    next(widget for widget in at.text_input if widget.label == "Save to (absolute path)").set_value(
+        str(target)
+    ).run()
+    next(button for button in at.button if button.label == "Set save location").click().run()
+    assert target.read_text() == "# another project\n"
+    assert any("already exists and differs" in error.value for error in at.error)
 
 
 # --- first-cut + edge-banding ----------------------------------------------
@@ -495,29 +676,61 @@ def test_legacy_assembly_material_moves_to_part_dropdowns(tmp_path, monkeypatch)
     assert missing.options[-1] == "⚠ oak (not in stock)"
 
 
-def test_set_material_for_all_parts_and_duplicate_assembly(tmp_path, monkeypatch):
+def test_all_assemblies_are_visible_and_can_be_duplicated(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     at = AppTest.from_file(APP, default_timeout=90).run()
     _upload(at, _LEGACY_PROJECT)
-    at.session_state["set_material__cab"] = "hardboard"
-    _click(at, "set_material_apply__cab")
-    assert {r["stock"] for r in at.session_state["g_parts__cab"]} == {"hardboard"}
-
-    _click(at, "asm_duplicate")
+    _click(at, "asm_duplicate__cab")
     assert [m["id"] for m in at.session_state["g_asm"]] == ["cab", "cab-copy"]
     assert at.session_state["g_asm"][1]["quantity"] == 2
-    assert at.session_state["asm_pick"] == "cab-copy"
     original = at.session_state["g_parts__cab"]
     copy = at.session_state["g_parts__cab-copy"]
     assert [r["name"] for r in copy] == [r["name"] for r in original]
     assert {r["_uid"] for r in copy}.isdisjoint(r["_uid"] for r in original)
+    assert any("Assembly: cab-copy" in m.value for m in at.markdown)
+    for aid, rows in (("cab", original), ("cab-copy", copy)):
+        assert any(s.key == f"g_parts__{aid}~{rows[0]['_uid']}~stock" for s in at.selectbox)
+    assert not any(s.label == "Edit parts for assembly" for s in at.selectbox)
+    assert not any("Set material for all" in s.label for s in at.selectbox)
+    _set_cell(at, "g_parts__cab-copy", 0, "stock", "hardboard")
+    assert at.session_state["g_parts__cab-copy"][0]["stock"] == "hardboard"
+    assert at.session_state["g_parts__cab"][0]["stock"] == "plywood"
     assert not at.exception
 
 
-def test_prototype_all_without_fill_marks_every_assembly():
+def test_renaming_assembly_keeps_its_parts():
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    _set_cell(at, "g_asm", 0, "id", "new-name")
+    assert at.session_state["g_parts__new-name"][0]["name"] == "side"
+    assert any("Assembly: new-name" in m.value for m in at.markdown)
+    _set_cell(at, "g_parts__new-name", 0, "name", "edited side")
+    _set_cell(at, "g_asm", 0, "id", "cabinet")
+    assert at.session_state["g_parts__cabinet"][0]["name"] == "edited side"
+    assert not at.exception
+
+
+@pytest.mark.parametrize("available,short", [(0, 2), (1, 1)])
+def test_shortage_is_visible_in_results(available, short):
     at = AppTest.from_file(APP, default_timeout=120).run()
-    at.session_state["run_prototype"] = True
-    at.session_state["run_prototype_all"] = True
+    _set_cell(at, "g_stock", 0, "quantity", available)
+    _set_cell(at, "g_parts__cabinet", 0, "length", "2000")
+    _set_cell(at, "g_parts__cabinet", 0, "width", "1000")
+    for button in at.button:
+        if "Optimize" in button.label:
+            button.click()
+    at.run()
+    solution, _ = at.session_state["result"]
+    assert solution.parts_placed == 2
+    assert solution.extra_stock == {"ply18": short}
+    assert any("Additional full sheets needed" in w.value for w in at.warning)
+    assert any(f"2/{available}" in m.value for m in at.metric)
+    assert not at.exception
+
+
+def test_marked_assembly_is_prototyped_without_a_global_toggle():
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    _set_cell(at, "g_asm", 0, "quantity", 2)
+    _set_cell(at, "g_asm", 0, "prototype", True)
     at.session_state["run_prototype_fill"] = False
     at.run()
     for b in at.button:
@@ -527,7 +740,8 @@ def test_prototype_all_without_fill_marks_every_assembly():
     assert not at.exception
     solution, project = at.session_state["result"]
     assert all(asm.prototype for asm in project.assembly.values())
-    assert solution.parts_placed == 2
+    assert solution.parts_placed == 4
+    assert all(p.instance.assembly_index == 0 for p in solution.sheets[0].placements)
 
 
 def test_solver_settings_survive_switch_to_results():

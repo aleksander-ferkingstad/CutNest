@@ -122,13 +122,20 @@ class Trial:
     objective: Literal["sheets", "cost"]
 
     @property
-    def sort_key(self) -> tuple[int, float, int, float]:
+    def sort_key(self) -> tuple[int, int, float, int, float]:
+        shortage = sum(self.solution.extra_stock.values())
         if self.objective == "cost":
             cost = self.solution.total_cost(self.project.stock)
             if cost is None and self.sheets:
                 raise ParamError("cannot rank a param trial with unpriced or unknown stock")
-            return (self.unplaced, cost if cost is not None else 0.0, self.sheets, self.waste_area)
-        return (self.unplaced, float(self.sheets), self.sheets, self.waste_area)
+            return (
+                self.unplaced,
+                shortage,
+                cost if cost is not None else 0.0,
+                self.sheets,
+                self.waste_area,
+            )
+        return (self.unplaced, shortage, float(self.sheets), self.sheets, self.waste_area)
 
 
 def _evaluate(
@@ -136,7 +143,7 @@ def _evaluate(
     values: dict[str, float],
     options: Options,
     *,
-    prototype_first: bool,
+    prototype_first: bool | None,
     prototype_all: bool,
     prototype_fill: bool,
 ) -> Trial | None:
@@ -160,7 +167,11 @@ def _evaluate(
         pool[0],
         project,
         options,
-        prototype_first=prototype_first,
+        prototype_first=(
+            prototype_first
+            if prototype_first is not None
+            else any(assembly.prototype for assembly in project.assembly.values())
+        ),
         prototype_fill=prototype_fill,
     )
     best = strategy.solve(plan, options)
@@ -199,7 +210,7 @@ def optimize_params(
     *,
     max_trials: int,
     on_trial: Callable[[int, int], None] | None = None,
-    prototype_first: bool = False,
+    prototype_first: bool | None = None,
     prototype_all: bool = False,
     prototype_fill: bool = True,
 ) -> OptimizeResult:

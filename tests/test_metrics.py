@@ -110,15 +110,13 @@ def test_part_fit_count_one_template_fits_one_offcut_upright() -> None:
     assert part_fit_count(_solution(sheet), project, project.options) == 1
 
 
-def test_part_fit_count_rotation_disabled_blocks_perpendicular_fit() -> None:
-    # Template 500x400 only fits a 400x500 offcut when rotated. With
-    # allow_rotation=False the metric must refuse the fit even though
-    # the rectangle would tile rotated.
+def test_part_fit_count_grain_blocks_perpendicular_fit() -> None:
+    # Grain keeps this template upright even though it would fit rotated.
     project = _project(
-        [{"name": "p", "length": 500.0, "width": 400.0, "quantity": 1}],
+        [{"name": "p", "length": 500.0, "width": 400.0, "quantity": 1, "grain": "length"}],
         stock_length=1000.0,
         stock_width=500.0,
-        options={"min_reusable_side": 50.0, "allow_rotation": False},
+        options={"min_reusable_side": 50.0},
     )
     # 600x500 part at origin on 1000x500 sheet -> 400x500 offcut.
     sheet = _sheet([_placement(0.0, 0.0, 600.0, 500.0)], length=1000.0, width=500.0)
@@ -126,13 +124,12 @@ def test_part_fit_count_rotation_disabled_blocks_perpendicular_fit() -> None:
 
 
 def test_part_fit_count_rotation_enabled_picks_up_perpendicular_fit() -> None:
-    # Same project + sheet as above, but allow_rotation=True -> the
-    # template fits rotated and the count flips to 1.
+    # The ungrained template fits rotated and the count flips to 1.
     project = _project(
         [{"name": "p", "length": 500.0, "width": 400.0, "quantity": 1}],
         stock_length=1000.0,
         stock_width=500.0,
-        options={"min_reusable_side": 50.0, "allow_rotation": True},
+        options={"min_reusable_side": 50.0},
     )
     sheet = _sheet([_placement(0.0, 0.0, 600.0, 500.0)], length=1000.0, width=500.0)
     assert part_fit_count(_solution(sheet), project, project.options) == 1
@@ -172,30 +169,7 @@ def test_part_fit_count_grain_locks_orientation() -> None:
         stock_width=500.0,
         options={
             "min_reusable_side": 50.0,
-            "allow_rotation": True,
         },
-    )
-    sheet = _sheet([_placement(0.0, 0.0, 600.0, 500.0)], length=1000.0, width=500.0)
-    assert part_fit_count(_solution(sheet), project, project.options) == 2
-
-
-def test_part_fit_count_grain_lock_overrides_allow_rotation() -> None:
-    # Same as above but allow_rotation=False. A grain lock rotates the part
-    # regardless of allow_rotation (base.lock_rotation / cuts._orientations
-    # rotate unconditionally to honour grain), so the fit check must too: the
-    # width-grained "wide" template still fits rotated (+1) and the
-    # length-grained "narrow" fits upright (+1) -> 2. (Regression: the metric
-    # used to return False for the rotated case when allow_rotation was off,
-    # undercounting offcuts the packer would actually use.)
-    project = _project(
-        [
-            {"name": "wide", "length": 500.0, "width": 400.0, "quantity": 1, "grain": "width"},
-            {"name": "narrow", "length": 200.0, "width": 100.0, "quantity": 1, "grain": "length"},
-        ],
-        stock_grain="length",
-        stock_length=1000.0,
-        stock_width=500.0,
-        options={"min_reusable_side": 50.0, "allow_rotation": False},
     )
     sheet = _sheet([_placement(0.0, 0.0, 600.0, 500.0)], length=1000.0, width=500.0)
     assert part_fit_count(_solution(sheet), project, project.options) == 2

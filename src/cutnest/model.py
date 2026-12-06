@@ -17,6 +17,7 @@ _LENGTH_EDGES = frozenset({"left", "right"})
 PositiveFloat = Annotated[float, Field(gt=0)]
 NonNegativeFloat = Annotated[float, Field(ge=0)]
 PositiveInt = Annotated[int, Field(gt=0)]
+NonNegativeInt = Annotated[int, Field(ge=0)]
 
 
 class Oversize(BaseModel):
@@ -97,9 +98,10 @@ class Stock(BaseModel):
     length: PositiveFloat
     width: PositiveFloat
     thickness: PositiveFloat
-    quantity: PositiveInt
+    quantity: NonNegativeInt
     grain: Grain | None = None
     cost: NonNegativeFloat | None = None
+    purchase: bool = False
     # True for reclaimed scrap fed back as input (declared in [offcut.<id>],
     # merged into the stock pool): a free, limited bin the solver consumes
     # before opening fresh stock.
@@ -206,7 +208,6 @@ class Options(BaseModel):
     # Opt-in: compare guillotine layouts and prefer fewer distinct repeat-stop
     # settings, then fewer saw passes, after the primary objective.
     prefer_fewer_cuts: bool = False
-    allow_rotation: bool = True
     trim_edge: NonNegativeFloat = 0.0
     # Offcut short-edge bounds (mm) for recoverable-scrap accounting.
     # Pieces below min are too narrow to reuse; pieces above max are re-stocked
@@ -224,6 +225,15 @@ class Options(BaseModel):
         if not isinstance(data, dict):
             return data
         data = dict(data)
+        if "allow_rotation" in data:
+            if not data["allow_rotation"]:
+                warnings.warn(
+                    "[options].allow_rotation is obsolete and ignored; "
+                    "ungrained parts can rotate, while grained parts follow the stock grain",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            data.pop("allow_rotation")
         for old, new in (("min_offcut_to_track", "min_reusable_side"),):
             if old not in data:
                 continue
@@ -297,7 +307,7 @@ def _validate_part_fits(
         if p.grain is not None:
             orientations = (p.grain != (stk.grain or "length"),)
         else:
-            orientations = (False, True) if options.allow_rotation else (False,)
+            orientations = (False, True)
         return any(
             (final_w if rotated else final_l) <= stk.length - 2 * trim
             and (final_l if rotated else final_w) <= stk.width - 2 * trim
@@ -420,7 +430,18 @@ class Project(BaseModel):
                 )
 
         known_materials = {s.material for s in self.stock.values()}
-
+        for material in known_materials:
+            stocks = [s for s in self.stock.values() if s.material == material]
+            if len({s.thickness for s in stocks}) > 1:
+                raise ValueError(
+                    f"material {material!r} contains different thicknesses; "
+                    "give each thickness a distinct material name"
+                )
+            purchase = [s for s in stocks if s.purchase and not s.is_offcut]
+            if len(purchase) > 1:
+                raise ValueError(f"material {material!r} has more than one purchase sheet")
+            if any(s.purchase and s.is_offcut for s in stocks):
+                raise ValueError(f"material {material!r}: an offcut cannot be a purchase sheet")
         for aid, asm in self.assembly.items():
             for p in asm.parts:
                 primary = p.primary_material

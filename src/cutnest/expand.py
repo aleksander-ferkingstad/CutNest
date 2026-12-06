@@ -45,6 +45,7 @@ class Plan:
     stocks: dict[str, Stock]
     by_material: dict[str, tuple[PartInstance, ...]] = field(default_factory=dict)
     stocks_by_material: dict[str, list[Stock]] = field(default_factory=dict)
+    additional_stock_ids: frozenset[str] = frozenset()
 
     def __len__(self) -> int:
         return len(self.instances)

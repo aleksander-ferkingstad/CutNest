@@ -156,18 +156,17 @@ def _mixed_grain_project(method: str, quantity: int = 2) -> Project:
             },
             "options": {
                 "cut_method": method,
-                "allow_rotation": False,
                 "objective": "cost",
             },
         }
     )
 
 
-def test_grain_required_rotation_is_valid_even_when_rotation_disabled() -> None:
+def test_grain_required_rotation_is_valid() -> None:
     data = _mixed_grain_project("free", 1).model_dump()
     del data["stock"]["length"]
     project = Project.model_validate(data)
-    assert not project.options.allow_rotation
+    assert project.assembly["a"].parts[0].grain == "length"
 
 
 @pytest.mark.parametrize("method", ["guillotine", "free"])
@@ -213,14 +212,14 @@ def test_mixed_grain_prioritizes_parts_with_only_one_compatible_group() -> None:
             grain="length",
         ),
         Stock(
-            id="width", material="m", length=100, width=200, thickness=18, quantity=1, grain="width"
+            id="width", material="m", length=160, width=180, thickness=18, quantity=1, grain="width"
         ),
     ]
-    common = [PartInstance("a", i, 0, None, "common", "m", 200, 50, "length") for i in range(2)]
-    only_length = PartInstance("a", 0, 0, None, "length only", "m", 180, 50)
-    only_width = PartInstance("a", 0, 0, None, "width only", "m", 50, 180)
+    common = [PartInstance("a", i, 0, None, "common", "m", 160, 50, "length") for i in range(2)]
+    only_length = PartInstance("a", 0, 0, None, "length only", "m", 200, 50, "length")
+    only_width = PartInstance("a", 0, 0, None, "width only", "m", 105, 160)
     instances = [*common, only_length, only_width]
-    options = Options(allow_rotation=False)
+    options = Options()
 
     def fake_solve(binary, parts, group, options, time_limit, *, partial=False, profits=None):
         stock = group[0]
@@ -339,7 +338,6 @@ def test_fractional_clearance_real_solver(method: str, available: bool) -> None:
                 "cut_method": method,
                 "kerf": 3.14,
                 "part_spacing": 0.03,
-                "allow_rotation": False,
             },
         }
     )
@@ -493,7 +491,6 @@ def _plan_and_options(draw: st.DrawFn) -> tuple[Plan, Options]:
     stock_w = draw(st.integers(min_value=600, max_value=1220))
     quantity = draw(st.integers(min_value=1, max_value=30))
     kerf = float(draw(st.sampled_from([0, 3, 4])))
-    allow_rotation = draw(st.booleans())
 
     n_types = draw(st.integers(min_value=1, max_value=6))
     parts: list[PartInstance] = []
@@ -537,7 +534,7 @@ def _plan_and_options(draw: st.DrawFn) -> tuple[Plan, Options]:
         by_material={"m": tuple(parts)},
         stocks_by_material={"m": [stock]},
     )
-    options = Options(kerf=kerf, allow_rotation=allow_rotation, cut_method="guillotine")
+    options = Options(kerf=kerf, cut_method="guillotine")
     return plan, options
 
 

@@ -183,3 +183,9 @@ def test_respect_grain_option_is_obsolete_and_ignored() -> None:
     with pytest.warns(UserWarning, match=r"respect_grain is obsolete"):
         options = Options.model_validate({"respect_grain": False})
     assert not hasattr(options, "respect_grain")
+
+
+def test_legacy_rotation_disabled_warns_and_is_ignored() -> None:
+    with pytest.warns(UserWarning, match=r"allow_rotation is obsolete"):
+        options = Options.model_validate({"allow_rotation": False})
+    assert not hasattr(options, "allow_rotation")

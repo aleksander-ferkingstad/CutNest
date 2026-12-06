@@ -79,7 +79,7 @@ def _template_fits(
 ) -> bool:
     """True iff ``tmpl`` fits in (offcut_length, offcut_width), honouring rotation and grain."""
     upright_ok = True
-    rotated_ok = options.allow_rotation
+    rotated_ok = True
     if tmpl.grain is not None:
         effective = stock_grain or "length"
         if tmpl.grain == effective:
@@ -90,8 +90,7 @@ def _template_fits(
         else:
             # Template's grain runs along its own width; only a rotated
             # placement aligns it with the stock's length. Grain lock
-            # overrides ``allow_rotation`` here -- the packer always rotates
-            # to honour grain (see ``base.lock_rotation`` / ``cuts._orientations``)
+            # always rotates to honour grain (see ``base.lock_rotation``)
             # -- so the fit check must allow rotation too, else it would
             # under-count offcuts the saw could actually use.
             upright_ok = False

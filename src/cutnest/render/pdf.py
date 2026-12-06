@@ -664,11 +664,11 @@ def _draw_summary(
                 f"Saw passes:      {cut_metrics.cuts}",
             ]
     if stats.get("total_cost") is not None:
-        buy_cost = stats["total_cost"]
-        lines.append(f"Buy cost:        {buy_cost:.2f}")
+        stock_cost = stats["total_cost"]
+        lines.append(f"Stock cost:      {stock_cost:.2f}")
         savings = reusable_cost_savings(solution, project.stock, project.options)
         if savings is not None:
-            lines.append(f"Effective cost:  {buy_cost - savings:.2f}  (after reusable offcuts)")
+            lines.append(f"Effective cost:  {stock_cost - savings:.2f}  (after reusable offcuts)")
     lines += [
         "",
         "By stock:",
@@ -679,6 +679,11 @@ def _draw_summary(
         lines.append(
             f"  {stock_id:<20} sheets {int(agg['sheets'])}/{available}   "
             f"parts {int(agg['parts'])}   yield {yld:.1f}%"
+            + (
+                f"   SHORT {solution.extra_stock[stock_id]}"
+                if stock_id in solution.extra_stock
+                else ""
+            )
         )
 
     # Largest recoverable offcut per sheet — the biggest single piece of

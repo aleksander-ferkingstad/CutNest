@@ -20,7 +20,7 @@ Options:
   --time-budget SECONDS   Solver time budget for PackingSolver (anytime;
                           it reaches its best in well under a second on
                           most jobs). (--deep-budget is a deprecated alias.)
-  --prototype             Pack one copy of each prototype assembly first.
+  --prototype             Compatibility flag; marked assemblies already go first.
   --prototype-all         Prototype every assembly (implies --prototype).
   --prototype-fill / --no-prototype-fill
                           Fill gaps on the prototype sheets with other parts,
@@ -45,14 +45,19 @@ cutnest -p demo.toml --dxf dxf/      # also dump one DXF per sheet for CAM/CNC
 cutnest --help                       # full CLI surface
 ```
 
-`--prototype` and its options are assembly-aware workflows — see
+Marked assemblies automatically go first; the prototype options are
+assembly-aware workflows — see
 [Assemblies](assemblies.md).
 
-Parameter sweeps rank fewer unplaced parts first, then the selected `objective`
-(`sheets` or `cost`), then sheet count and waste as tie-breakers. The search
+If inventory is insufficient, the plan includes additional full sheets and
+prints the shortage per stock type, including used / available counts. Reclaimed
+offcuts are limited to the quantity on hand.
+
+Parameter sweeps rank fewer unplaced parts first, then fewer additional sheets
+needed, then the selected `objective` (`sheets` or `cost`), sheet count and
+waste as tie-breakers. The search
 reports the trial result and solves again at the selected dimensions.
-When combined with `--prototype`, the trials use the same prototype-first
-behavior as the final solve.
+Trials use the same prototype-first behavior as the final solve.
 
 ## Per-part CSV
 

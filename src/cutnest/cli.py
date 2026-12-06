@@ -74,6 +74,8 @@ def _report_param_result(project: Project, result: OptimizeResult) -> None:
             text += f", cost {cost if cost is not None else 0.0:.2f}"
         if trial.unplaced:
             text += f", {trial.unplaced} unplaced"
+        if trial.solution.extra_stock:
+            text += f", {sum(trial.solution.extra_stock.values())} additional sheets needed"
         return text
 
     _stat("baseline:", describe(result.nominal, ny))
@@ -81,6 +83,10 @@ def _report_param_result(project: Project, result: OptimizeResult) -> None:
         saved = result.nominal.sheets - result.best.sheets
         if result.best.unplaced < result.nominal.unplaced:
             note = "  (more parts placed)"
+        elif sum(result.best.solution.extra_stock.values()) < sum(
+            result.nominal.solution.extra_stock.values()
+        ):
+            note = "  (fewer additional sheets needed)"
         elif project.options.objective == "cost":
             note = ""
         elif saved > 0:
@@ -189,11 +195,8 @@ def _optimize_project_params(
     is_flag=True,
     default=False,
     help=(
-        "Prototype-first mode: pack one copy of each assembly that has "
-        "'prototype = true' in the TOML onto the first sheets, then pack "
-        "the rest normally. Lets you assemble and validate one of each "
-        "type before committing to the full cut. No-op if no assemblies "
-        "are marked prototype."
+        "Compatibility flag: assemblies marked 'prototype = true' are "
+        "automatically packed first. Warns if no assemblies are marked."
     ),
 )
 @click.option(
@@ -277,6 +280,8 @@ def main(
     if prototype_all:
         prototype_first = True
         project = with_all_prototypes(project)
+    elif any(asm.prototype for asm in project.assembly.values()):
+        prototype_first = True
 
     if optimize_params_flag:
         if not project.param:
@@ -357,6 +362,10 @@ def main(
         _stat("units:", units)
     _stat("strategy:", str(stats["strategy"]), value_fg="green", bold=True)
     _stat("sheets used:", str(stats["sheets_used"]), bold=True)
+    for stock_id, count in sorted(solution.extra_stock.items()):
+        used = solution.sheets_per_stock()[stock_id]
+        available = project.stock[stock_id].quantity
+        _stat(f"short {stock_id}:", f"{count} sheet(s) ({used}/{available} used)")
     _stat("parts placed:", str(stats["parts_placed"]))
     _stat(
         "parts unplaced:",
@@ -370,13 +379,13 @@ def main(
         available = sum(project.stock[i].quantity for i in offcut_ids)
         _stat("offcuts used:", f"{used} of {available} reclaimed piece(s)")
     if stats.get("total_cost") is not None:
-        buy_cost = stats["total_cost"]
-        _stat("buy cost:", f"{buy_cost:.2f}")
+        stock_cost = stats["total_cost"]
+        _stat("stock cost:", f"{stock_cost:.2f}")
         savings = reusable_cost_savings(solution, project.stock, project.options)
         if savings is not None:
             _stat(
                 "effective cost:",
-                _good(f"{buy_cost - savings:.2f}") + _dim("  (after reusable offcuts)"),
+                _good(f"{stock_cost - savings:.2f}") + _dim("  (after reusable offcuts)"),
             )
 
     # Cut-tree metrics: only for guillotine layouts.

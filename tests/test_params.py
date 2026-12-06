@@ -15,6 +15,7 @@ from cutnest.pack import packsolver
 from cutnest.pack.base import Placement, Sheet, Solution
 from cutnest.params import (
     ParamError,
+    Trial,
     grid_combinations,
     grid_size,
     optimize_params,
@@ -196,6 +197,49 @@ def test_optimize_missing_binary_raises_clear_error(monkeypatch) -> None:
         optimize_params(raw, project.param, options, max_trials=2000)
 
 
+@pytest.mark.parametrize("objective", ["sheets", "cost"])
+def test_trial_prefers_available_inventory_over_extra_sheets(objective):
+    project = Project.model_validate(
+        {
+            "project": {"name": "inventory preference"},
+            "stock": {
+                "on_hand": {
+                    "material": "m",
+                    "length": 1000,
+                    "width": 1000,
+                    "thickness": 18,
+                    "quantity": 2,
+                    "cost": 100,
+                },
+                "buy": {
+                    "material": "m",
+                    "length": 1000,
+                    "width": 1000,
+                    "thickness": 18,
+                    "quantity": 0,
+                    "cost": 1,
+                },
+            },
+            "assembly": {
+                "a": {
+                    "parts": [
+                        {"stock": "m", "name": "p", "length": 100, "width": 100, "quantity": 1}
+                    ]
+                }
+            },
+        }
+    )
+    existing = Solution(
+        "test",
+        (Sheet("on_hand", 0, 1000, 1000, ()), Sheet("on_hand", 1, 1000, 1000, ())),
+        (),
+    )
+    purchased = Solution("test", (Sheet("buy", 0, 1000, 1000, ()),), (), extra_stock={"buy": 1})
+    available_trial = Trial({}, project, existing, 2, 0, 0, objective)
+    purchase_trial = Trial({}, project, purchased, 1, 0, 0, objective)
+    assert available_trial.sort_key < purchase_trial.sort_key
+
+
 @pytest.mark.parametrize(
     ("objective", "incomplete", "expected"),
     [("cost", False, 100), ("sheets", False, 200), ("cost", True, 200)],
@@ -293,7 +337,7 @@ def test_cost_sweep_prefers_cheaper_stock_over_fewer_sheets() -> None:
                 ],
             }
         },
-        "options": {"objective": "cost", "allow_rotation": False},
+        "options": {"objective": "cost"},
     }
     project = Project.model_validate(substitute_params(raw))
     result = optimize_params(raw, project.param, project.options, max_trials=2)
@@ -326,7 +370,7 @@ def test_sweep_prototype_all_marks_every_assembly() -> None:
                 ],
             }
         },
-        "options": {"allow_rotation": False},
+        "options": {},
     }
     project = Project.model_validate(substitute_params(raw))
     result = optimize_params(

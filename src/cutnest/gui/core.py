@@ -7,9 +7,13 @@ validation/solving, and renders whatever comes back.
 
 from __future__ import annotations
 
+import json
+from collections.abc import MutableMapping, MutableSequence
+from difflib import SequenceMatcher
 from typing import Any
 
 import tomli_w
+import tomlkit
 from pydantic import ValidationError
 
 from cutnest.expand import expand
@@ -68,6 +72,59 @@ def raw_to_toml(raw: dict[str, Any]) -> str:
     return tomli_w.dumps(_strip_none(raw))
 
 
+def update_project_toml(source: str, previous: dict[str, Any], current: dict[str, Any]) -> str:
+    """Apply GUI edits to a TOML document without discarding unrelated content."""
+    document = tomlkit.parse(source)
+
+    def update(target: Any, old: Any, new: Any) -> None:
+        if isinstance(target, MutableMapping) and isinstance(old, dict) and isinstance(new, dict):
+            for key in old.keys() - new.keys():
+                if key in target:
+                    del target[key]
+            for key, value in new.items():
+                if key in old and old[key] == value:
+                    continue
+                if key in old and key in target:
+                    existing = target[key]
+                    if (
+                        isinstance(existing, MutableMapping)
+                        and isinstance(old[key], dict)
+                        and isinstance(value, dict)
+                    ) or (
+                        isinstance(existing, MutableSequence)
+                        and isinstance(old[key], list)
+                        and isinstance(value, list)
+                    ):
+                        update(existing, old[key], value)
+                        continue
+                target[key] = value
+        elif (
+            isinstance(target, MutableSequence) and isinstance(old, list) and isinstance(new, list)
+        ):
+            before = [json.dumps(item, sort_keys=True) for item in old]
+            after = [json.dumps(item, sort_keys=True) for item in new]
+            changes = SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+            for tag, i1, i2, j1, j2 in reversed(changes):
+                if tag == "equal":
+                    continue
+                if tag == "replace" and i2 - i1 == j2 - j1:
+                    for index, replacement in zip(range(i1, i2), new[j1:j2], strict=True):
+                        if isinstance(target[index], MutableMapping) and isinstance(
+                            replacement, dict
+                        ):
+                            update(target[index], old[index], replacement)
+                        else:
+                            target[index] = replacement
+                else:
+                    for index in reversed(range(i1, i2)):
+                        del target[index]
+                    for index, item in enumerate(new[j1:j2], start=i1):
+                        target.insert(index, item)
+
+    update(document, previous, current)
+    return tomlkit.dumps(document)
+
+
 def rows_to_table(rows: list[dict[str, Any]], build: Any) -> dict[str, Any]:
     """Turn a list of editor rows into an id-keyed TOML table.
 
@@ -97,7 +154,7 @@ def solve(
     project: Project,
     options: Options,
     *,
-    prototype_first: bool = False,
+    prototype_first: bool | None = None,
     prototype_fill: bool = True,
 ) -> Solution:
     """Run the full pack pipeline (expand -> strategy.solve) and return the
@@ -117,7 +174,11 @@ def solve(
         strategy,
         project,
         options,
-        prototype_first=prototype_first,
+        prototype_first=(
+            prototype_first
+            if prototype_first is not None
+            else any(assembly.prototype for assembly in project.assembly.values())
+        ),
         prototype_fill=prototype_fill,
     )
     return strategy.solve(plan, options)

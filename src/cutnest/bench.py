@@ -129,7 +129,12 @@ def _run_strategy(
         strategy = get_strategy(strategy_name)
         if not strategy.available():
             raise ValueError(f"strategy {strategy_name!r} is unavailable")
-        strategy = prepare_strategy(strategy, project, project.options, prototype_first=False)
+        strategy = prepare_strategy(
+            strategy,
+            project,
+            project.options,
+            prototype_first=any(asm.prototype for asm in project.assembly.values()),
+        )
         plan = expand(project)
         solution = strategy.solve(plan, project.options)
     except (ProjectError, ValueError) as e:

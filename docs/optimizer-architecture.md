@@ -50,9 +50,17 @@ loader.load_project ─▶ expand.expand ─▶ pool_for(cut_method) ─▶ stra
    assembly as a prototype).
 4. `pool_for(options.cut_method)` → the one strategy for that constraint; exit
    with a clear error if its binary is unavailable (`strategy.available()`).
-5. Apply the prototype-first and optional fewer-cuts wrappers.
+5. Apply prototype-first for marked assemblies, optional fewer-cuts, and
+   shortage wrappers.
 6. `strategy.solve(plan, options)` → a `Solution`.
 7. Render the PDF (+ CSV/DXF if requested) and print the report.
+
+If the inventory-constrained solve leaves parts unplaced, the shortage wrapper
+tries again with additional copies of the designated purchase sheet for each
+material (or its first full sheet if none is designated). It prioritizes
+available inventory before purchase sheets and penalizes purchase copies.
+Offcuts are not duplicated. The wrapper maps resulting sheets back to the real
+stock IDs and records the shortfall in `Solution.extra_stock`.
 
 ## 3. The packing engine
 
@@ -88,7 +96,7 @@ and free layouts:
   (dimensions are the placed orientation, never inflated by kerf).
 - `Sheet(stock_id, index, length, width, placements, trim_edge)` — usable area
   is nominal minus `2·trim_edge`; exposes `used_area` / `yield_fraction`.
-- `Solution(strategy, sheets, unplaced, lower_bound=None)`.
+- `Solution(strategy, sheets, unplaced, lower_bound=None, extra_stock={})`.
 - `Strategy` (Protocol): `name`, `solve(plan, options) -> Solution`, and
   `available() -> bool` (whether the strategy's binary resolves).
 
@@ -118,11 +126,9 @@ clamped to a 10.0 s hard max).
 
 Rotation is controlled **per item** via PackingSolver's `ORIENTED` column
 (`ORIENTED = 1` forbids the solver from rotating that item), so a single
-mechanism covers three cases:
+mechanism covers two cases:
 
-- **Free rotation** (`allow_rotation = true`, no grain lock) → `ORIENTED = 0`.
-- **Global no-rotation** (`allow_rotation = false`) → `ORIENTED = 1` on every
-  item, in its natural orientation.
+- **Free rotation** (no grain lock) → `ORIENTED = 0`.
 - **Grain lock** (always on for parts with `grain`) → for each grained part,
   `lock_rotation(inst, stock_grain)` decides the required orientation; the item
   is pre-rotated to it (`_oriented_dims`) and marked `ORIENTED = 1`. Ungrained
@@ -170,7 +176,8 @@ and logs a warning, rather than emit an infeasible plan. The oracle checks:
 - **clearance** — parts have at least `kerf + part_spacing` separation in
   either cutting mode, including diagonally adjacent parts.
 - **accounting** — placements + unplaced reconcile with the plan by identity.
-- **inventory** — no stock is used beyond `quantity`.
+- **inventory** — any full sheets beyond `quantity` are explicitly recorded in
+  `extra_stock`; offcuts cannot exceed the declared quantity.
 - **guillotine decomposability** — the layout is a valid guillotine cut tree
   (gated on `cut_method == "guillotine"`).
 - **grain** — every grained part sits in its required orientation.
@@ -178,7 +185,7 @@ and logs a warning, rather than emit an infeasible plan. The oracle checks:
 
 ## 4. Prototype-first packing
 
-`--prototype` packs one full copy of each assembly marked `prototype = true`
+One full copy of each assembly marked `prototype = true` is packed automatically
 onto the **front** sheets, so the shop can cut and assemble a single unit before
 committing the full run. [`PrototypeFirstStrategy`](../src/cutnest/pack/prototype.py)
 wraps the inner strategy and splits instances into *prototype*
@@ -243,7 +250,7 @@ in the optimizer worklog.
 ## 6. Known limitations
 
 - **Free + prototype is loose.** The dense knapsack-front co-pack is
-  guillotine-only; `cut_method = "free"` with `--prototype` falls back to a
+  guillotine-only; `cut_method = "free"` with prototypes falls back to a
   plain two-phase pack, which leaves more waste on the front sheets.
 - **No proven-optimal certificate.** PackingSolver is an anytime tree search, so
   CutNest reports a sheet count but no LP lower bound / optimality proof

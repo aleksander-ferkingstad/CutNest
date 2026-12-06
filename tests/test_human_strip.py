@@ -47,7 +47,7 @@ def test_human_strip_candidates_are_valid_and_account_for_every_part() -> None:
 
 def test_human_strip_respects_stock_quantity_and_reports_unplaced_parts() -> None:
     plan = _plan(count=3, part_length=300, stock_length=300, stock_width=100)
-    options = Options(allow_rotation=False)
+    options = Options()
 
     candidates = human_strip_candidates(plan, options)
 
@@ -63,7 +63,7 @@ def test_human_strip_candidates_have_separate_constant_width_rows() -> None:
     large = PartInstance("a", 0, 0, None, "large", "m", 400, 100)
     small = PartInstance("a", 0, 0, None, "small", "m", 200, 50)
     plan = Plan((large, small), {"s": stock}, {"m": (large, small)}, {"m": [stock]})
-    options = Options(kerf=3, allow_rotation=False)
+    options = Options(kerf=3)
 
     candidates = human_strip_candidates(plan, options)
 
@@ -128,7 +128,7 @@ def test_workshop_strategy_compares_strip_candidates_with_solver_layouts() -> No
                 (),
             )
 
-    options = Options(prefer_fewer_cuts=True, allow_rotation=False)
+    options = Options(prefer_fewer_cuts=True)
 
     solution = WorkshopStrategy(Solver()).solve(plan, options)
 

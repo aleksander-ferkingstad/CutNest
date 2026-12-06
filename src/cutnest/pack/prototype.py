@@ -33,7 +33,12 @@ def with_all_prototypes(project: Project) -> Project:
     )
 
 
-def _sub_plan(instances: list[PartInstance], stocks: dict, stocks_by_material: dict) -> Plan:
+def _sub_plan(
+    instances: list[PartInstance],
+    stocks: dict,
+    stocks_by_material: dict,
+    additional_stock_ids: frozenset[str],
+) -> Plan:
     by_material: dict[str, list[PartInstance]] = defaultdict(list)
     for inst in instances:
         by_material[inst.material].append(inst)
@@ -42,6 +47,7 @@ def _sub_plan(instances: list[PartInstance], stocks: dict, stocks_by_material: d
         stocks=stocks,
         by_material={mat: tuple(parts) for mat, parts in by_material.items()},
         stocks_by_material=stocks_by_material,
+        additional_stock_ids=additional_stock_ids,
     )
 
 
@@ -131,7 +137,8 @@ class PrototypeFirstStrategy:
             stock = max(stocks, key=lambda s: s.length * s.width)
             # Front-sheet count = sheets the prototype set needs on its own.
             proto_sol = self._inner.solve(
-                _sub_plan(proto_m, plan.stocks, plan.stocks_by_material), options
+                _sub_plan(proto_m, plan.stocks, plan.stocks_by_material, plan.additional_stock_ids),
+                options,
             )
             if proto_sol.unplaced or proto_sol.sheets_used > stock.quantity:
                 fronts, lo_bulk = list(proto_sol.sheets), bulk_m
@@ -159,7 +166,8 @@ class PrototypeFirstStrategy:
     ) -> Solution:
         """Plain two-phase pack: prototype-only front sheets, then the bulk."""
         proto_sol = self._inner.solve(
-            _sub_plan(proto, plan.stocks, plan.stocks_by_material), options
+            _sub_plan(proto, plan.stocks, plan.stocks_by_material, plan.additional_stock_ids),
+            options,
         )
         front_used = Counter(s.stock_id for s in proto_sol.sheets)
         overflow, bulk_unplaced = self._overflow(plan, bulk, front_used, options)
@@ -173,5 +181,7 @@ class PrototypeFirstStrategy:
         if not leftover:
             return [], []
         reduced_stocks, reduced_sbm = _reduced_inventory(plan, front_used)
-        sol = self._inner.solve(_sub_plan(leftover, reduced_stocks, reduced_sbm), options)
+        sol = self._inner.solve(
+            _sub_plan(leftover, reduced_stocks, reduced_sbm, plan.additional_stock_ids), options
+        )
         return list(sol.sheets), list(sol.unplaced)

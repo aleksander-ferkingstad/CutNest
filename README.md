@@ -79,7 +79,7 @@ See the **[project file format](docs/project-file.md)** for the TOML, and the
 | **[Project file](docs/project-file.md)** | The `cutlist.toml` format: stock, assemblies, options, grain, validation. |
 | **[CLI](docs/cli.md)** | Every flag, plus the CSV and DXF exports. |
 | **[GUI](docs/gui.md)** | The point-and-click Streamlit front end. |
-| **[Assemblies & prototypes](docs/assemblies.md)** | The `--prototype` workflow. |
+| **[Assemblies & prototypes](docs/assemblies.md)** | Assembly-aware prototyping. |
 | **[Optimizer architecture](docs/optimizer-architecture.md)** | How the pack pipeline works. |
 | **[Optimizer worklog](docs/optimizer-worklog.md)** | Experiments and decisions for manual-cutting ("less work") optimization. |
 | **[Parametric dimensions](docs/plan-parametric-dimensions.md)** | Tune soft dimensions for fewer sheets. |
