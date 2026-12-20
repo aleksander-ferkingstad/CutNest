@@ -20,7 +20,7 @@ from cutnest.pack import packsolver
 from cutnest.pack.base import Placement, Sheet
 from cutnest.pack.cut_metrics import estimate_manual_cut_metrics
 from cutnest.pack.packsolver import PackSolverStrategy
-from cutnest.pack.prototype import PrototypeFirstStrategy, with_all_prototypes
+from cutnest.pack.prototype import PrototypeFirstStrategy, _front_load, with_all_prototypes
 from cutnest.pack.validate import validate_solution
 from tests.conftest import NaiveStrategy
 
@@ -141,6 +141,49 @@ def test_prototype_fill_compares_the_whole_material_plan(monkeypatch: pytest.Mon
 
 
 @needs_binary
+def test_whole_material_saves_a_sheet_with_a_larger_prototype_front() -> None:
+    # Two 40 strips on a dedicated front strand the two 60 strips on separate
+    # sheets. Two 40+60 pairs fit the actual inventory, alongside one full panel.
+    stock = Stock(id="s", material="m", length=100, width=100, thickness=18, quantity=3)
+    instances = tuple(
+        replace(_inst("box", idx, "panel", length, 100), grain="length")
+        for idx, length in [(1, 100), (0, 40), (0, 40), (1, 60), (1, 60)]
+    )
+    plan = Plan(instances, {"s": stock}, {"m": instances}, {"m": [stock]})
+    options = Options()
+    solution = PrototypeFirstStrategy(PackSolverStrategy(), frozenset({"box"})).solve(plan, options)
+
+    assert not validate_solution(solution, plan, options)
+    assert not solution.unplaced
+    assert [s.index for s in solution.sheets] == [0, 1, 2]
+    assert [p.instance.length for p in solution.sheets[2].placements] == [100]
+    for sheet in solution.sheets[:2]:
+        assert sorted(p.instance.length for p in sheet.placements) == [40, 60]
+
+
+def test_front_load_matches_quantities_and_preserves_instance_identity() -> None:
+    # Two distinct instances compare equal. Neither a grain-locked replacement
+    # nor a single spare is enough to group both prototypes on one sheet.
+    a, b = (_inst("box", 0, "side", 40, 100) for _ in range(2))
+    x, y = (_inst("box", 1, "side", 40, 100) for _ in range(2))
+    locked = replace(x, grain="length")
+
+    def sheet(index: int, *parts: PartInstance) -> Sheet:
+        placements = tuple(Placement(p, 40 * i, 0, 40, 100, False) for i, p in enumerate(parts))
+        return Sheet("s", index, 100, 100, placements)
+
+    sheets = (sheet(0, a, locked), sheet(1, b), sheet(2, x, y))
+    fronts, rest = _front_load(sheets, [a, b])
+
+    assert [s.index for s in fronts] == [2]
+    assert [s.index for s in rest] == [0, 1]
+    assert {id(p.instance) for p in fronts[0].placements} == {id(a), id(b)}
+    assert rest[0].placements[1].instance is locked
+    assert {id(p.instance) for s in rest for p in s.placements} == {id(x), id(y), id(locked)}
+    assert sheets[0].placements[0].instance is a
+
+
+@needs_binary
 def test_prototype_priority_exceeds_total_bulk_profit() -> None:
     stock = Stock(id="sheet", material="m", length=200_000, width=200_000, thickness=18, quantity=2)
     instances = tuple(_inst("box", index, "panel", 100_000, 200_000) for index in (0, 1, 1))
@@ -230,7 +273,8 @@ def test_failed_prototype_fill_trial_keeps_valid_alternatives(
 
     assert not validate_solution(solution, plan, options)
     assert solution.parts_placed == len(instances)
-    assert solution.sheets_used == (2 if len(failed_floors) == 2 else 1)
+    # The whole-material candidate still fits both parts if both fill trials fail.
+    assert solution.sheets_used == 1
     assert caplog.text.count("prototype fill trial failed") == len(failed_floors)
 
 

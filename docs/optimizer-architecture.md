@@ -234,15 +234,24 @@ wraps the inner strategy and splits instances into *prototype*
   without relying solely on an unnecessarily large fixed profit. The search also
   samples the previous higher profit scale when distinct, because its different
   layout can yield a better whole-job result. A failed fill trial is logged and
-  skipped; if no valid fill remains, the prototype-only front is used. Leftover
-  bulk then bin-packs onto reduced
-  inventory. Per material, filled and prototype-only candidates are compared by
-  unplaced parts, the selected material objective, and sheet count. This bounded
-  comparison is not a global optimum. With repeatable settings enabled, material
-  ties are broken by consumed area, then inferred settings and cuts including
-  already-selected materials. With a single stock type, an area lower bound
-  skips overflow solves that cannot improve a complete candidate, retaining
-  equal-sheet alternatives when their estimated effort could differ.
+  skipped. Each candidate packs its remaining bulk onto reduced inventory.
+  The prototype-only front remains a candidate even if all fill trials fail.
+
+  CutNest also tries a normal pack of all instances of the material. It skips
+  this extra solve for a single stock type when a complete candidate meets both
+  area lower bounds (total sheets and prototype sheets) and no cutting effort
+  comparison is requested. Only a complete, validated normal pack competes.
+  `_front_load` looks for a smaller set of sheets covering the prototype
+  quantities. It considers smaller sets first and caps the search at 4,096
+  sheet visits per material. If the budget runs out it retains the original
+  prototype locations. It can swap instance assignments between blanks with
+  identical material, dimensions, grain and edge banding. Geometry stays fixed.
+  All prototype sheets precede bulk sheets, with indices reassigned per stock.
+
+  Candidates rank by missing parts, selected material objective, sheet count
+  and prototype sheet count, in that order. With repeatable settings enabled,
+  ties then use consumed area, inferred settings and cuts across the materials
+  selected so far. The search is bounded and cannot guarantee a global optimum.
   `knapsack_front` honours grain lock via the same per-item `ORIENTED`
   mechanism ([§3.3a](#33a-rotation-and-grain-the-oriented-column)).
 - **Any other inner** (the free strategy, or the test-only `NaiveStrategy`) or

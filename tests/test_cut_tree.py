@@ -285,7 +285,7 @@ def test_cut_tree_recovers_from_naive_strategy(
     stock = _stock_for(quantity=4)
     instances = tuple(_inst(i, length, width) for i, (length, width) in enumerate(parts))
     plan = _build_plan_with(instances, stock)
-    options = Options(allow_rotation=True, kerf=kerf)
+    options = Options(kerf=kerf)
     solution = NaiveStrategy().solve(plan, options)
     for sheet in solution.sheets:
         tree = build_cut_tree(sheet)
