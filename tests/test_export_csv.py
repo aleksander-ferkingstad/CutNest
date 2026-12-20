@@ -240,7 +240,7 @@ def test_multi_stock_plan_numbers_match_drawings_and_setting_references(tmp_path
         assert len(matching) == len(sheet.placements)
         assert all(row["stock"] == sheet.stock_id for row in matching)
         assert all(row["sheet"] == str(sheet.index + 1) for row in matching)
-        assert f"sheet {number} of {len(solution.sheets)}" in figure._suptitle.get_text()
+        assert f"sheet {number} of {len(solution.sheets)}" in figure.get_suptitle()
     work = estimate_manual_cut_metrics(solution.sheets, kerf=project.options.kerf)
     references = [ref for batch in work.setting_batches for ref in batch.sheets]
     assert len({ref.stock_id for ref in references}) > 1

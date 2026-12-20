@@ -416,7 +416,7 @@ def test_project_file_controls_are_at_top_and_options_start_collapsed(tmp_path, 
     expected = ["Upload a TOML project", "Save to (absolute path)", "Save", "Units", "View"]
 
     def control_order():
-        return [element.label for element in at if getattr(element, "label", None) in expected]
+        return [label for element in at if (label := getattr(element, "label", None)) in expected]
 
     assert control_order() == expected
     assert any(expander.label == "Solver options" for expander in at.expander)
@@ -857,12 +857,12 @@ parts = [{ id = 4, name = "tray", length = 200, width = 100, quantity = 1, stock
     overview = next(
         i
         for i, element in enumerate(elements)
-        if element.type == "caption" and element.value == "Exclude"
+        if element.type == "caption" and getattr(element, "value", None) == "Exclude"
     )
     first_details = next(
         i
         for i, element in enumerate(elements)
-        if element.type == "markdown" and "Assembly:" in element.value
+        if element.type == "markdown" and "Assembly:" in getattr(element, "value", "")
     )
     for uid in (assembly_uid, tray_uid):
         id_index = next(
@@ -1210,6 +1210,7 @@ def test_settings_comparison_uses_best_verified_current_sample(monkeypatch, unve
         assert result.selected.solution.sheets[0].index == 0
     else:
         assert not result.warnings
+        assert result.baseline is not None
         assert result.baseline.solution.sheets[0].index == 1
         assert result.selected.solution.sheets[0].index == 8
         assert len(result.choices) == 2
