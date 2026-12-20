@@ -24,10 +24,9 @@ include it again.
 
 ## Prototyping marked assemblies
 
-Packs one full copy of each `prototype = true` assembly onto the front sheets, so
-the shop can cut and assemble a single unit before committing the full run, then
-packs the rest of the job after it. This happens automatically when an
-assembly is marked as a prototype in the project file or GUI:
+Mark an assembly as a prototype in the project file or GUI to put a complete
+first copy on the opening sheets. You can test the fit before cutting the rest
+of the job.
 
 ```toml
 [assembly.60cm-cabinet]
@@ -51,10 +50,17 @@ Two options shape the prototype run:
 
 Free cutting, or any material group containing grained parts and stock with
 differing grain directions, currently keeps all front sheets prototype-only
-even when filling is selected. Otherwise, for each material, the optimizer
-compares filled and prototype-only plans; it keeps the latter if filling would
-worsen the selected material objective. With repeatable settings enabled,
-equally material-efficient candidates also consider inferred cutting effort.
+even when filling is selected. For other guillotine jobs, CutNest also considers
+packing the entire material together and bringing the sheets needed for the
+prototype to the front. It prioritizes your sheet or cost objective. When the
+material objective and total sheet count tie, it prefers fewer sheets to open
+for the prototype, then considers cutting effort if you enabled repeatable settings.
+
+For example, two 40 mm prototype strips fit together on one 100 mm sheet.
+With two more 60 mm strips to cut, that plan takes three sheets. At zero kerf,
+pairing each 40 mm strip with a 60 mm strip takes just two sheets. You open
+both to build the prototype. The ordering applies to sheets only. Other parts
+can share a prototype sheet, and cuts within a sheet still depend on its layout.
 
 `--prototype-all --no-prototype-fill` therefore lays out one of each assembly
 on its own sheets, followed by the rest of the job. The GUI's **First sheets**
